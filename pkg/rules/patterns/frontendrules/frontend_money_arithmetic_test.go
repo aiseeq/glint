@@ -9,6 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestFrontendMoneyArithmetic_Dd74028CompoundAssignment(t *testing.T) {
+	assert.Empty(t, rulestest.TextFileRuleLines(t, NewFrontendMoneyArithmeticRule(), "src/synthetic.ts", `function sum(items: Item[]) {
+  let total = 0
+  for (const item of items) { total += item.price }
+  return total
+}`))
+}
+
 func TestFrontendMoneyArithmeticRule(t *testing.T) {
 	rule := NewFrontendMoneyArithmeticRule()
 

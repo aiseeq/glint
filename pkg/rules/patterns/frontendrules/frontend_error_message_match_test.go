@@ -95,6 +95,30 @@ func TestFrontendErrorMessageMatch_SubjectForms(t *testing.T) {
 	assert.True(t, containsErrorMessage("(err as Error).message", errors))
 }
 
+func TestFrontendErrorMessageMatch_RegexTestUsesWholeSubject(t *testing.T) {
+	errors := map[string]bool{"err": true}
+	texts := map[string]bool{"messageText": true}
+	assert.True(t, lineTestsText("if (/expired/i.test(err.message)) retry()", errors, texts))
+	assert.False(t, lineTestsText("if (/expired/i.test(messageText + suffix)) retry()", errors, texts))
+}
+
+func TestFrontendErrorMessageMatch_PreservesWordBoundaryAliases(t *testing.T) {
+	const source = `function inspect($value: string) {
+  if ($value.includes('expired')) retry()
+}
+function show(err: Error) {
+  const id = err.message
+  const $id = 'unrelated'
+  inspect($id)
+}`
+	assert.Empty(t, rulestest.TextFileRuleLines(t, NewFrontendErrorMessageMatchRule(), "frontend/src/aliases.ts", source))
+}
+
+func TestFrontendErrorMessageMatch_StrictInequalityBeforeTextProperty(t *testing.T) {
+	texts := map[string]bool{"error": true}
+	assert.True(t, lineTestsText(`"expired" !== error.stack`, map[string]bool{}, texts))
+}
+
 // A helper's first parameter holds a message only when the first argument
 // carries one: a message passed further along the argument list does not make
 // the first argument, and what is read from it, an error message.
@@ -147,5 +171,45 @@ func TestFrontendErrorMessageMatch_LongMinifiedLine(t *testing.T) {
 	lines := rulestest.TextFileRuleLines(t, NewFrontendErrorMessageMatchRule(), "frontend/src/bundle.js", source.String())
 	elapsed := time.Since(started)
 	assert.Equal(t, []int{1}, lines)
-	assert.Less(t, elapsed, 3*time.Second, "long single-line source took %s", elapsed)
+	assert.Less(t, elapsed, 500*time.Millisecond, "long single-line source took %s", elapsed)
+}
+
+func TestFrontendErrorMessageMatch_Dd74028Compatibility(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want []int
+	}{
+		{"first_helper_call", `function show(msg) { if (msg.includes("timeout")) retry() }
+function load() { try { run() } catch (err) { show("x"); show(err.message) } }`, nil},
+		{"dollar_error_suffix", `function load() { try { run() } catch (e) {} if (x$e.message.includes("boom")) retry() }`, []int{1}},
+		{"dollar_alias", `function load() { try { run() } catch (err) { const $m = err.message; if ($m.includes("boom")) retry() } }`, nil},
+		{"dollar_segment", `function load() { try { run() } catch (err) { const id = err.message; if (x$id.includes("boom")) retry() } }`, []int{1}},
+		{"cast_space", `function load() { try { run() } catch (err) { const m = ( err as Error).message; if (m.includes("boom")) retry() } }`, []int{1}},
+		{"generic_comma", `function load() { try { run() } catch (err) { const m = (err as Box<A, B>).message; if (m.includes("boom")) retry() } }`, nil},
+		{"nested_generic", `function load() { try { run() } catch (err) { const m = (err as Box<Inner<Value>>).message; if (m.includes("boom")) retry() } }`, []int{1}},
+		{"semicolon_in_argument", `function show(msg) { if (msg.includes("timeout")) retry() }
+function load() { try { run() } catch (err) { show(ok ? () => { go(); } : err.message) } }`, nil},
+		{"dollar_catch_keyword", `function load() { $catch(problem); if (problem.message.includes("boom")) retry() }`, []int{1}},
+		{"dollar_after_message", `function load() { try { run() } catch (err) { const m = err.message$x; if (m.includes("boom")) retry() } }`, []int{1}},
+		{"nested_function_expression", `const wrap = (function inner(msg) { if (msg.includes("timeout")) retry() })
+function load() { try { run() } catch (err) { inner(err.message) } }`, nil},
+		{"dollar_helper_call", `function show(msg) { if (msg.includes("timeout")) retry() }
+function load() { try { run() } catch (err) { $show(err.message) } }`, []int{1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, rulestest.TextFileRuleLines(t, NewFrontendErrorMessageMatchRule(), "src/synthetic.ts", tc.src))
+		})
+	}
+}
+
+func TestFrontendErrorMessageMatch_NestedHelpersLinear(t *testing.T) {
+	const depth = 8000
+	source := "function inspect(msg) { if (msg.includes('x')) retry() }\nfunction load() { try { run() } catch (err) { inspect("
+	source += strings.Repeat("inspect(", depth-1) + "err.message" + strings.Repeat(")", depth-1) + ") } }"
+	started := time.Now()
+	lines := rulestest.TextFileRuleLines(t, NewFrontendErrorMessageMatchRule(), "src/synthetic.js", source)
+	assert.Equal(t, []int{1}, lines)
+	assert.Less(t, time.Since(started), time.Second)
 }

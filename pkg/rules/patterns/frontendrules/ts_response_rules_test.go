@@ -158,7 +158,7 @@ func TestPayloadObjectsLongMinifiedLine(t *testing.T) {
 // sibling is checked against the allowed values: an old link with SUCCESS
 // empties the list.
 func TestTSURLFilterEnumUnvalidated(t *testing.T) {
-	assert.Equal(t, []string{"src/page.tsx:10", "src/page.tsx:11", "src/page.tsx:17"},
+	assert.Equal(t, []string{"src/page.tsx:10", "src/page.tsx:11", "src/page.tsx:18"},
 		patterntest.DeployFindings(t, "ts-url-filter-enum-unvalidated", map[string]string{
 			"src/page.tsx": `const LINK_FILTER_VALUES = new Set(['', 'yes', 'no'])
 const parseLinkFilter = (raw: string | null | undefined): string =>
@@ -174,6 +174,7 @@ const parseStored = (raw: string) => {
     linked: parseLinkFilter(parsed.linked),
   }
 }
+
 const fromParams = (params: URLSearchParams) => ({
   chain: params.get('chain') ?? '',
   status: params.get('status') ?? '',
@@ -188,6 +189,30 @@ const fromParams = (params: URLSearchParams) => ({
   status: params.get('status') ?? '',
 })
 `,
+	}))
+}
+
+func TestTSCompatibilityWithDd74028(t *testing.T) {
+	assert.Empty(t, patterntest.DeployFindings(t, "ts-form-number-unchecked-in-payload", map[string]string{
+		"src/synthetic.ts": `async function save(form: Form) {
+  await api.update({ id: form.id }, { amount: Number(form.amount) })
+}
+async function retry() { await withRetry(() => { log() }, { amount: Number(form.amount) }) }
+`,
+	}))
+	assert.Equal(t, []string{"src/synthetic.js:2"}, patterntest.DeployFindings(t, "ts-form-number-unchecked-in-payload", map[string]string{
+		"src/synthetic.js": `async function save(form) {
+  $await api.update({ amount: Number(form.amount) })
+}`,
+	}))
+	assert.Equal(t, []string{"src/synthetic.ts:3"}, patterntest.DeployFindings(t, "ts-url-filter-enum-unvalidated", map[string]string{
+		"src/synthetic.ts": `function isKind$x(v: string) { return ALLOWED.has(v) }
+function filters(params: Params) {
+  return { kind: isKind(params.kind), status: params.status }
+}`,
+	}))
+	assert.Empty(t, patterntest.DeployFindings(t, "ts-url-filter-enum-unvalidated", map[string]string{
+		"src/synthetic.ts": "function filters(params: Params) { return { kind: checkKind(params.get('kind')), status:\u00a0params.status } }\nfunction checkKind(v: string) { return ALLOWED.has(v) ? v : '' }",
 	}))
 }
 

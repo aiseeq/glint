@@ -64,3 +64,8 @@ func TestResponseJSONUnguardedLongMinifiedLine(t *testing.T) {
 	assert.Equal(t, []int{1}, rulestest.TextFileRuleLines(t, NewResponseJSONUnguardedRule(), "web/src/bundle.js", code))
 	assert.Less(t, time.Since(started), 3*time.Second)
 }
+
+func TestResponseJSONUnguarded_Dd74028Whitespace(t *testing.T) {
+	source := "async function load() { try\v{ const response = await fetch('/'); return await response.json() } catch (e) { return null } }"
+	assert.Equal(t, []int{1}, rulestest.TextFileRuleLines(t, NewResponseJSONUnguardedRule(), "src/synthetic.js", source))
+}

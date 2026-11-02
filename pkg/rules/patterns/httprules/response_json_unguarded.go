@@ -113,7 +113,7 @@ func notSpace(r rune) bool { return r != ' ' && r != '\t' }
 // whitespace. It examines only that token and its preceding word boundary.
 func tryKeywordBefore(line string, col int) bool {
 	end := col
-	for end > 0 && strings.ContainsRune(" \t\r\n\f\v", rune(line[end-1])) {
+	for end > 0 && strings.ContainsRune(" \t\r\n\f", rune(line[end-1])) {
 		end--
 	}
 	if end < len("try") {

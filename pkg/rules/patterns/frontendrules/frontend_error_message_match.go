@@ -122,11 +122,26 @@ func (r *FrontendErrorMessageMatchRule) errorNames(code []string) []string {
 	}
 	for _, line := range code {
 		forEachJSIdentifier(line, func(name string, start, end int) {
-			if isErrorName(name) {
-				add(name)
-			}
-			if param := errorCallbackParam(line, name, start, end); param != "" {
-				add(param)
+			for partStart := 0; partStart <= len(name); {
+				partEnd := strings.IndexByte(name[partStart:], '$')
+				if partEnd < 0 {
+					partEnd = len(name)
+				} else {
+					partEnd += partStart
+				}
+				if partEnd > partStart {
+					part := name[partStart:partEnd]
+					if isErrorName(part) {
+						add(part)
+					}
+					if param := errorCallbackParam(line, part, start+partStart, start+partEnd); param != "" {
+						add(param)
+					}
+				}
+				if partEnd == len(name) {
+					break
+				}
+				partStart = partEnd + 1
 			}
 		})
 	}
@@ -137,48 +152,108 @@ func (r *FrontendErrorMessageMatchRule) errorNames(code []string) []string {
 // assigned from a message or from another such name, and the first parameter
 // of a helper the file calls with a message.
 func (r *FrontendErrorMessageMatchRule) messageTexts(code []string, errorNames map[string]bool) map[string]bool {
+	helperParams := helperParameters(code)
+	relations := collectMessageRelations(code, helperParams)
+	return propagateMessageRelations(relations, errorNames)
+}
+
+type messageRelation struct {
+	target string
+	expr   string
+}
+
+func helperParameters(code []string) map[string]string {
 	helperParams := make(map[string]string)
 	for _, line := range code {
+		// The previous regexp consumed a parenthesized function expression as
+		// the initializer of its const declaration, so its inner named function
+		// was not indexed as a helper.
+		innerFunctionConsumed := regexp.MustCompile(`\b(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*\(\s*function\b`).MatchString(line)
 		forEachJSIdentifier(line, func(word string, _, end int) {
+			if innerFunctionConsumed && word == "function" {
+				return
+			}
 			name, param, ok := helperFunctionParam(line, word, end)
 			if ok {
 				helperParams[name] = param
 			}
 		})
 	}
-	type relation struct {
-		target string
-		expr   string
-	}
-	var relations []relation
+	return helperParams
+}
+
+func collectMessageRelations(code []string, helperParams map[string]string) []messageRelation {
+	var relations []messageRelation
 	for _, line := range code {
 		if name, expr, ok := findDeclaration(line); ok {
-			relations = append(relations, relation{target: name, expr: expr})
+			relations = append(relations, messageRelation{target: name, expr: expr})
 		}
-		for i := 0; i < len(line); {
-			start := i
-			for i < len(line) && isJSIdentifierByte(line[i], i == start) {
-				i++
-			}
-			if i == start {
-				i++
-				continue
-			}
-			helper := line[start:i]
-			param, ok := helperParams[helper]
-			if !ok {
-				continue
-			}
-			call := i
-			for call < len(line) && (line[call] == ' ' || line[call] == '\t' || line[call] == '\r' || line[call] == '\n') {
-				call++
-			}
-			if call < len(line) && line[call] == '(' {
-				relations = append(relations, relation{target: param, expr: firstArgument(line[call+1:])})
-			}
-		}
+		relations = append(relations, helperCallRelations(line, helperParams)...)
 	}
+	return relations
+}
 
+func helperCallRelations(line string, helperParams map[string]string) []messageRelation {
+	seenHelpers := make(map[string]bool)
+	var relations []messageRelation
+	forEachJSIdentifier(line, func(word string, start, end int) {
+		helper, param, ok := matchingHelperName(line, word, start, helperParams)
+		if !ok || seenHelpers[helper] {
+			return
+		}
+		call := skipJSSpace(line, end)
+		if call >= len(line) || line[call] != '(' {
+			return
+		}
+		relations = append(relations, messageRelation{target: param, expr: firstArgument(line[call+1:])})
+		seenHelpers[helper] = true
+	})
+	return relations
+}
+
+func matchingHelperName(line, word string, start int, helperParams map[string]string) (string, string, bool) {
+	if param, ok := helperParams[word]; ok {
+		return word, param, true
+	}
+	for partStart := 0; partStart < len(word); {
+		relativeEnd := strings.IndexByte(word[partStart:], '$')
+		partEnd := len(word)
+		if relativeEnd >= 0 {
+			partEnd = partStart + relativeEnd
+		}
+		if partEnd > partStart {
+			part := word[partStart:partEnd]
+			if param, ok := helperParams[part]; ok && regexpWordBoundary(line, start+partStart, start+partEnd) {
+				return part, param, true
+			}
+		}
+		partStart = partEnd + 1
+	}
+	return "", "", false
+}
+
+func indexMessageDependents(expr, target string, dependents map[string][]string) {
+	forEachJSIdentifier(expr, func(name string, _, _ int) {
+		dependents[name] = append(dependents[name], target)
+		// Go regexp word boundaries treat '$' as a separator. Index each
+		// identifier segment so propagation remains linear in expression size.
+		segmentStart := 0
+		for i := 0; i <= len(name); i++ {
+			if i != len(name) && name[i] != '$' {
+				continue
+			}
+			if i > segmentStart {
+				segment := name[segmentStart:i]
+				if segment != name {
+					dependents[segment] = append(dependents[segment], target)
+				}
+			}
+			segmentStart = i + 1
+		}
+	})
+}
+
+func propagateMessageRelations(relations []messageRelation, errorNames map[string]bool) map[string]bool {
 	// Build the dependency graph once, then propagate message-bearing names
 	// through it. Re-scanning a minified line once per helper made this phase
 	// proportional to file size times the number of helpers.
@@ -190,9 +265,7 @@ func (r *FrontendErrorMessageMatchRule) messageTexts(code []string, errorNames m
 			texts[rel.target] = true
 			pending = append(pending, rel.target)
 		}
-		forEachJSIdentifier(rel.expr, func(name string, _, _ int) {
-			dependents[name] = append(dependents[name], rel.target)
-		})
+		indexMessageDependents(rel.expr, rel.target, dependents)
 	}
 	for len(pending) > 0 {
 		name := pending[len(pending)-1]
@@ -341,40 +414,80 @@ func findDeclaration(line string) (name, expr string, ok bool) {
 
 func containsErrorMessage(expr string, errorNames map[string]bool) bool {
 	found := false
-	forEachJSIdentifier(expr, func(name string, start, end int) {
-		if !found && errorNames[name] {
-			if _, ok := messagePropertyEnd(expr, end); ok {
+	forEachJSIdentifier(expr, func(name string, start, _ int) {
+		if found {
+			return
+		}
+		for partStart := 0; partStart < len(name); {
+			relativeEnd := strings.IndexByte(name[partStart:], '$')
+			partEnd := len(name)
+			if relativeEnd >= 0 {
+				partEnd = partStart + relativeEnd
+			}
+			if errorNames[name[partStart:partEnd]] && errorPartHasMessage(expr, start, start+partEnd) {
 				found = true
 				return
 			}
-			i := skipJSSpace(expr, end)
-			if i < len(expr) && expr[i] == 'a' && strings.HasPrefix(expr[i:], "as") && (i+2 == len(expr) || !isJSIdentifierByte(expr[i+2], false)) {
-				i = skipJSSpace(expr, i+2)
-				if i < len(expr) && isJSIdentifierByte(expr[i], true) {
-					i++
-					for i < len(expr) && (isJSIdentifierByte(expr[i], false) || expr[i] == '.') {
-						i++
-					}
-					i = skipJSSpace(expr, i)
-					if i < len(expr) && expr[i] == '<' {
-						for i < len(expr) && expr[i] != '>' {
-							i++
-						}
-						if i < len(expr) {
-							i++
-						}
-						i = skipJSSpace(expr, i)
-					}
-				}
-				if i < len(expr) && expr[i] == ')' {
-					if _, ok := messagePropertyEnd(expr, i+1); ok && start > 0 && expr[start-1] == '(' {
-						found = true
-					}
-				}
-			}
+			partStart = partEnd + 1
 		}
 	})
 	return found
+}
+
+func errorPartHasMessage(expr string, identifierStart, partEnd int) bool {
+	if _, ok := messagePropertyEnd(expr, partEnd); ok {
+		return true
+	}
+	return castHasMessage(expr, identifierStart, partEnd)
+}
+
+func castHasMessage(expr string, identifierStart, errorEnd int) bool {
+	i := skipJSSpace(expr, errorEnd)
+	if !strings.HasPrefix(expr[i:], "as") || i+2 < len(expr) && isJSIdentifierByte(expr[i+2], false) {
+		return false
+	}
+	i = skipJSSpace(expr, i+2)
+	if i >= len(expr) || !isJSIdentifierByte(expr[i], true) {
+		return false
+	}
+	i = castTypeEnd(expr, i)
+	if i >= len(expr) || expr[i] != ')' {
+		return false
+	}
+	open := identifierStart - 1
+	for open >= 0 && isJSSpace(expr[open]) {
+		open--
+	}
+	_, hasMessage := messagePropertyEnd(expr, i+1)
+	return hasMessage && open >= 0 && expr[open] == '('
+}
+
+func castTypeEnd(expr string, i int) int {
+	for i < len(expr) && (isJSIdentifierByte(expr[i], false) || expr[i] == '.') {
+		i++
+	}
+	i = skipJSSpace(expr, i)
+	if i >= len(expr) || expr[i] != '<' {
+		return i
+	}
+	depth := 0
+	for i < len(expr) {
+		c := expr[i]
+		if !isJSIdentifierByte(c, false) && c != '.' && c != '<' && c != '>' {
+			return len(expr)
+		}
+		switch c {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return skipJSSpace(expr, i+1)
+			}
+		}
+		i++
+	}
+	return len(expr)
 }
 
 func messagePropertyEnd(line string, end int) (int, bool) {
@@ -390,7 +503,7 @@ func messagePropertyEnd(line string, end int) (int, bool) {
 		return 0, false
 	}
 	i += len("message")
-	if i < len(line) && isJSIdentifierByte(line[i], false) {
+	if i < len(line) && helpers.IsIdentifierChar(line[i]) {
 		return 0, false
 	}
 	return i, true
@@ -409,13 +522,31 @@ func lineTestsText(line string, errorNames, texts map[string]bool) bool {
 		if found {
 			return
 		}
-		if errorNames[name] {
-			if messageEnd, ok := messagePropertyEnd(line, end); ok && isTextTestAt(line, start, messageEnd) {
-				found = true
-				return
+		for partStart := 0; partStart <= len(name); {
+			partEnd := strings.IndexByte(name[partStart:], '$')
+			if partEnd < 0 {
+				partEnd = len(name)
+			} else {
+				partEnd += partStart
 			}
+			if partEnd > partStart && errorNames[name[partStart:partEnd]] {
+				partEndAbs := start + partEnd
+				if messageEnd, ok := messagePropertyEnd(line, partEndAbs); ok && isTextTestAt(line, start+partStart, messageEnd) {
+					found = true
+				}
+			}
+			if partEnd > partStart {
+				alias := name[partStart:partEnd]
+				if texts[alias] && regexpWordBoundary(line, start+partStart, start+partEnd) && isTextTestAt(line, start+partStart, start+partEnd) {
+					found = true
+				}
+			}
+			if partEnd == len(name) {
+				break
+			}
+			partStart = partEnd + 1
 		}
-		if texts[name] && isTextTestAt(line, start, end) {
+		if texts[name] && regexpWordBoundary(line, start, end) && isTextTestAt(line, start, end) {
 			found = true
 		}
 	})
@@ -441,7 +572,7 @@ func isTextTestAt(line string, start, end int) bool {
 	if comparisonAfter(line, end) || comparisonBefore(line, start) {
 		return true
 	}
-	return regexTestBefore(line, start)
+	return regexTestSubject(line, start, end)
 }
 
 func comparisonAfter(line string, end int) bool {
@@ -466,52 +597,69 @@ func comparisonBefore(line string, start int) bool {
 	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
 		i--
 	}
-	if i == 0 || line[i-1] != '=' {
+	operatorEnd := i
+	operatorStart := -1
+	for _, width := range []int{3, 2} {
+		if operatorEnd < width {
+			continue
+		}
+		operator := line[operatorEnd-width : operatorEnd]
+		if operator == "===" || operator == "==" || operator == "!==" || operator == "!=" {
+			operatorStart = operatorEnd - width
+			break
+		}
+	}
+	if operatorStart < 0 {
 		return false
 	}
-	i--
-	if i > 0 && (line[i-1] == '=' || line[i-1] == '!') {
-		i--
-	}
-	if i > 0 && line[i-1] == '=' {
-		i--
-	}
+	i = operatorStart
 	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
 		i--
 	}
 	return i > 0 && (line[i-1] == '\'' || line[i-1] == '"' || line[i-1] == '`')
 }
 
-func regexTestBefore(line string, start int) bool {
-	i := start
-	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
-		i--
+// regexTestSubject matches the whole subject accepted by the old matcher:
+// RegExp.test must receive this value as its sole argument. Matching any
+// identifier somewhere inside a larger argument caused false positives.
+func regexTestSubject(line string, start, end int) bool {
+	callEnd := skipJSSpace(line, end)
+	if callEnd >= len(line) || line[callEnd] != ')' {
+		return false
 	}
+	return regexLiteralBeforeTest(line, start)
+}
+
+func regexLiteralBeforeTest(line string, start int) bool {
+	i := skipJSSpaceBackward(line, start)
 	if i == 0 || line[i-1] != '(' {
 		return false
 	}
-	i--
-	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
-		i--
-	}
+	i = skipJSSpaceBackward(line, i-1)
 	if i < len("test") || line[i-len("test"):i] != "test" {
 		return false
 	}
-	i -= len("test")
-	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
-		i--
-	}
+	i = skipJSSpaceBackward(line, i-len("test"))
 	if i == 0 || line[i-1] != '.' {
 		return false
 	}
-	i--
-	for i > 0 && (line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '\r' || line[i-1] == '\n') {
-		i--
-	}
+	i = skipJSSpaceBackward(line, i-1)
 	for i > 0 && strings.ContainsRune("gimsuy", rune(line[i-1])) {
 		i--
 	}
 	return i > 0 && line[i-1] == '/'
+}
+
+func skipJSSpaceBackward(line string, i int) int {
+	for i > 0 {
+		switch line[i-1] {
+		case ' ', '\t', '\r', '\n':
+			i--
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 // firstArgument returns the first argument of an argument list: the text up
@@ -539,9 +687,21 @@ func firstArgument(args string) string {
 				return args[:i]
 			}
 			depth--
+		case c == ';':
+			return args[:i]
 		case c == ',' && depth == 0:
 			return args[:i]
 		}
 	}
 	return args
+}
+
+func isJSSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+func regexpWordBoundary(line string, start, end int) bool {
+	if start < 0 || end > len(line) || start >= end {
+		return false
+	}
+	return (start == 0 || helpers.IsIdentifierChar(line[start-1]) != helpers.IsIdentifierChar(line[start])) &&
+		(end == len(line) || helpers.IsIdentifierChar(line[end-1]) != helpers.IsIdentifierChar(line[end]))
 }

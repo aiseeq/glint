@@ -7,6 +7,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -246,6 +247,7 @@ type payloadDelimiter struct {
 
 type payloadParen struct {
 	awaitedCall bool
+	barrier     bool
 }
 
 // payloadObjects finds brace pairs and whether an object is a direct argument
@@ -288,6 +290,8 @@ func payloadObjects(code string) []payloadObject {
 			}
 			if code[i] == ')' && len(parens) > 0 {
 				parens = parens[:len(parens)-1]
+			} else if code[i] == '}' && len(parens) > 0 {
+				parens[len(parens)-1].barrier = true
 			}
 		case ',':
 			if len(stack) > 0 {
@@ -311,7 +315,7 @@ func directCallArgument(code string, open int, paren payloadParen) bool {
 	if previous < 0 || code[previous] != '(' && code[previous] != ',' {
 		return false
 	}
-	return paren.awaitedCall
+	return paren.awaitedCall && !paren.barrier
 }
 
 func awaitedCalleeBefore(code string, paren int) bool {
@@ -334,7 +338,7 @@ func awaitedCalleeBefore(code string, paren int) bool {
 	for i > 0 && (code[i-1] == ' ' || code[i-1] == '\t' || code[i-1] == '\n') {
 		i--
 	}
-	return i >= len("await") && code[i-len("await"):i] == "await" && (i == len("await") || !isJSIdentifierByte(code[i-len("await")-1], false))
+	return i >= len("await") && code[i-len("await"):i] == "await" && (i == len("await") || !helpers.IsIdentifierChar(code[i-len("await")-1]))
 }
 
 // hasFallback reports a property value ending in || or ?? fallback.
@@ -375,7 +379,7 @@ func rawEnumFilters(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat, items
 			continue
 		}
 		name := text[key[2]:key[3]]
-		value := strings.TrimSpace(text[key[1]:])
+		value := strings.Trim(text[key[1]:], " \t\n\f\r")
 		if call := validatorCall.FindStringSubmatch(value); call != nil && checksAllowedValues(f, call[1], validators) {
 			checked = true
 			continue
@@ -404,11 +408,26 @@ func allowedValueValidators(f patternkit.JsFlat) map[string]bool {
 	validators := make(map[string]bool)
 	for _, def := range allowedValueDefinition.FindAllStringSubmatchIndex(f.Code, -1) {
 		name := f.Code[def[2]:def[3]]
-		if _, seen := validators[name]; seen {
-			continue
-		}
 		end := min(def[1]+400, len(f.Code))
-		validators[name] = allowedValuesCheck.MatchString(f.Code[def[1]:end])
+		checked := allowedValuesCheck.MatchString(f.Code[def[1]:end])
+		for start := 0; start <= len(name); {
+			stop := strings.IndexByte(name[start:], '$')
+			if stop < 0 {
+				stop = len(name)
+			} else {
+				stop += start
+			}
+			if stop > start {
+				part := name[start:stop]
+				if _, seen := validators[part]; !seen {
+					validators[part] = checked
+				}
+			}
+			if stop == len(name) {
+				break
+			}
+			start = stop + 1
+		}
 	}
 	return validators
 }

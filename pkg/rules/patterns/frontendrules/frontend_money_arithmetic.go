@@ -266,6 +266,7 @@ func (r *FrontendMoneyArithmeticRule) arithmeticFindings(ctx *core.FileContext, 
 		rightMoney := len(vars[rightID]) > 0 && r.isMoneyVariable(f, vars, rightID, op.pos) || r.isMoneyFieldName(rightName) && !counterParameterAt(f, rightName, op.pos)
 		potential := leftMoney || rightMoney
 		if strings.HasSuffix(op.op, "=") {
+			potential = leftMoney
 			if !potential {
 				rhs := op.pos + len(op.op)
 				for _, p := range parsed {
