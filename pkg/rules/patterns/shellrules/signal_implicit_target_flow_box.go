@@ -20,14 +20,17 @@ func (s *rangeScope) checkBoxing() {
 			s.boxedCall(n)
 		case *ast.AssignStmt:
 			if len(n.Lhs) == len(n.Rhs) {
-				for i := range n.Lhs {
-					s.boxed(n.Rhs[i], s.info.TypeOf(n.Lhs[i]))
+				for i, target := range n.Lhs {
+					if id, blank := ast.Unparen(target).(*ast.Ident); blank && id.Name == "_" {
+						continue
+					}
+					s.boxed(n.Rhs[i], s.typed(n.Lhs[i], n.Rhs[i]))
 				}
 			}
 		case *ast.ValueSpec:
 			if n.Type != nil {
 				for _, value := range n.Values {
-					s.boxed(value, s.info.TypeOf(n.Type))
+					s.boxed(value, s.typed(n.Type, value))
 				}
 			}
 		case *ast.ReturnStmt:
@@ -35,7 +38,7 @@ func (s *rangeScope) checkBoxing() {
 		case *ast.CompositeLit:
 			s.boxedLiteral(n)
 		case *ast.SendStmt:
-			if ch, ok := s.info.TypeOf(n.Chan).Underlying().(*types.Chan); ok {
+			if ch, ok := rangeUnder(s.typed(n.Chan, n.Value)).(*types.Chan); ok {
 				s.boxed(n.Value, ch.Elem())
 			}
 		}
@@ -49,9 +52,37 @@ func (s *rangeScope) boxed(e ast.Expr, target types.Type) {
 	if target == nil || !types.IsInterface(target) || s.class(e) == rangeNone {
 		return
 	}
-	if rangeMethodBearing(s.info.TypeOf(e), nil) {
+	if rangeMethodBearing(s.typed(e, e), nil) {
 		s.flow.unknown = true
 	}
+}
+
+// typed is the type of e. Without one, nothing is proven about what value
+// carries: the result is unknown when it carries the range value.
+func (s *rangeScope) typed(e, value ast.Expr) types.Type {
+	t := s.info.TypeOf(e)
+	if t == nil && s.class(value) != rangeNone {
+		s.flow.unknown = true
+	}
+	return t
+}
+
+// rangeUnder is the underlying type of t, or nil.
+func rangeUnder(t types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	return t.Underlying()
+}
+
+// anyCarried reports an expression of exprs that carries the range value.
+func (s *rangeScope) anyCarried(exprs []ast.Expr) bool {
+	for _, e := range exprs {
+		if s.class(e) != rangeNone {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *rangeScope) boxedCall(call *ast.CallExpr) {
@@ -70,7 +101,11 @@ func (s *rangeScope) boxedCall(call *ast.CallExpr) {
 	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 		if builtin, ok := s.info.Uses[id].(*types.Builtin); ok {
 			if builtin.Name() == "append" && len(call.Args) > 1 && !call.Ellipsis.IsValid() {
-				if slice, ok := s.info.TypeOf(call.Args[0]).Underlying().(*types.Slice); ok {
+				slice, ok := rangeUnder(s.info.TypeOf(call.Args[0])).(*types.Slice)
+				if !ok && s.anyCarried(call.Args[1:]) {
+					s.flow.unknown = true
+				}
+				if ok {
 					for _, arg := range call.Args[1:] {
 						s.boxed(arg, slice.Elem())
 					}
@@ -79,8 +114,12 @@ func (s *rangeScope) boxedCall(call *ast.CallExpr) {
 			return
 		}
 	}
-	signature, ok := s.info.TypeOf(call.Fun).Underlying().(*types.Signature)
+	signature, ok := rangeUnder(s.info.TypeOf(call.Fun)).(*types.Signature)
 	if !ok {
+		// Without the callee's type its parameters are not known.
+		if s.anyCarried(call.Args) {
+			s.flow.unknown = true
+		}
 		return
 	}
 	var origin *types.Signature

@@ -250,7 +250,8 @@ func target() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { var f *f
 
 // append writes into the spare capacity of the array a slice shares with
 // the slices it was cut from and with any slice a call may have handed out,
-// even one a fresh-looking function also stored elsewhere.
+// even one a fresh-looking function also stored elsewhere or kept in a
+// closure.
 // A slice built in the function, or by a function that builds it, keeps
 // the value to itself.
 func TestSignalImplicitTargetRangeAppendSharesArray(t *testing.T) {
@@ -263,13 +264,50 @@ var shared = make([]string, 0, 4)
 func handOut() []string { return shared }
 func build(s string) []string { out := []string{}; out = append(out, s); return out }
 func leak() []string { a := make([]string, 0, 1); shared = a[:1]; return a }
+var recoverArray func() []string
+var execute func()
+func keepArray() []string { a := make([]string, 0, 1); recoverArray = func() []string { return a }; return a }
+func keepSlice() []string { a := make([]string, 0, 1); recoverArray = func() []string { return a[:1] }; return a }
+func keepIndex() []string { a := make([]string, 2, 2); execute = func() { _ = exec.Command("sh", "-c", a[1]).Run() }; return a }
 func capacity() { out := make([]string, 1, 4); for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(out, s) }; out = out[:2]; _ = exec.Command("sh", "-c", out[1]).Run() } // WANT
 func cut() { long := make([]string, 2); short := long[:1]; for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(short, s) }; _ = exec.Command("sh", "-c", long[1]).Run() } // WANT
 func global() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(handOut(), s) } } // WANT
 func leaked() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { a := leak(); _ = append(a, s); _ = exec.Command("sh", "-c", shared[0]).Run() } } // WANT
+func closureArray() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { a := keepArray(); _ = append(a, s); _ = exec.Command("sh", "-c", recoverArray()[:1][0]).Run() } } // WANT
+func closureSlice() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(keepSlice(), s); _ = exec.Command("sh", "-c", recoverArray()[0]).Run() } } // WANT
+func closureIndex() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(keepIndex()[:1], s); execute() } } // WANT
 func own() { var out []string; for _, s := range []string{"bash -c 'kill -9 $PPID'"} { out = append(out, s) }; _ = strings.Join(out, " ") } // WANT-NONE
 func built() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = strings.Join(append(build(s), s), " ") } } // WANT-NONE
 `)
+}
+
+// A file typed with errors (an import that does not resolve) has
+// expressions without a type: what the value does there is not proven, and
+// the analysis does not fail on them.
+func TestSignalImplicitTargetRangeMissingTypes(t *testing.T) {
+	source := `package sample
+import (
+ "time"
+ "example.com/missing"
+)
+type holder struct{ cmd string }
+func call() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { missing.Run(s) } } // WANT
+func callback() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _, _ = missing.Stop(1, time.Second, func() error { return missing.Send(s) }) } } // WANT
+func boxed() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { missing.Keep(holder{cmd: s}) } } // WANT
+`
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, "missing_test.go", source, parser.AllErrors)
+	require.NoError(t, err)
+	info := &types.Info{
+		Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object),
+		Uses: make(map[*ast.Ident]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	config := &types.Config{Importer: importer.Default(), Error: func(error) {}}
+	_, _ = config.Check("example.com/sample", fset, []*ast.File{parsed}, info)
+	file := core.NewFileContext("missing_test.go", ".", []byte(source), nil)
+	file.GoAST, file.GoFileSet, file.GoTypesInfo = parsed, fset, info
+	got := rulestest.ViolationLines(newSignalImplicitTargetRule().goTypedFile(file, newSignalPackage("example.com/sample", info, parsed)))
+	assert.Equal(t, signalWantLines(source), got)
 }
 
 // A parser package is read as data only while its source, and the source of

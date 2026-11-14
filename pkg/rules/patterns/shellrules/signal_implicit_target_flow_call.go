@@ -184,7 +184,13 @@ func (s *rangeScope) dataCall(site rangeCallSite) bool {
 		if site.args[i] != rangeNone {
 			continue
 		}
-		if _, pointer := s.info.TypeOf(arg).Underlying().(*types.Pointer); pointer {
+		t := s.info.TypeOf(arg)
+		if t == nil {
+			// It may be a pointer the call writes the value into.
+			s.escapes = true
+			continue
+		}
+		if _, pointer := t.Underlying().(*types.Pointer); pointer {
 			s.writeThrough(arg, rangeWhole, false)
 		}
 	}
@@ -209,7 +215,8 @@ func (s *rangeScope) dataCallbacks(call *ast.CallExpr) bool {
 	for _, arg := range call.Args {
 		t := s.info.TypeOf(arg)
 		if t == nil {
-			continue
+			// It may be a function the call runs with the value.
+			return false
 		}
 		if _, isFunc := t.Underlying().(*types.Signature); !isFunc {
 			continue
