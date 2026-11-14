@@ -1,16 +1,23 @@
 package shellrules
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+
+	"golang.org/x/mod/modfile"
 )
 
 type rangeFuncDecl struct {
@@ -165,11 +172,20 @@ func rangeNamesPackage(t types.Type, pkg *types.Package) bool {
 }
 
 // rangeParserPackages read shell text and return its structure; they are
-// entered only while their own source imports nothing that can start a
+// entered only while their source, and the source of every package they
+// import outside the standard library, imports nothing that can start a
 // process (rangeExecImports). akit shellcmd parses with mvdan.cc/sh syntax
 // and expands with expand.Format and no runner.
 var rangeParserPackages = map[string]bool{
 	"github.com/aiseeq/akit/shellcmd": true,
+}
+
+// rangeParserDeps are packages of another module a parser package may import
+// without their source being checked: mvdan.cc/sh syntax and expand read and
+// expand text, though their own imports include os and syscall.
+var rangeParserDeps = map[string]bool{
+	"mvdan.cc/sh/v3/syntax": true,
+	"mvdan.cc/sh/v3/expand": true,
 }
 
 var rangeExecImports = map[string]bool{
@@ -183,29 +199,172 @@ func (s *rangeScope) parserCall(call *ast.CallExpr) bool {
 	if fn == nil || fn.Pkg() == nil || !rangeParserPackages[fn.Pkg().Path()] || s.a.fset == nil {
 		return false
 	}
-	file := s.a.fset.File(fn.Pos())
-	if file == nil {
-		return false
-	}
-	dir := filepath.Dir(file.Name())
-	inert, ok := s.a.inert[dir]
+	path := fn.Pkg().Path()
+	inert, ok := s.a.inert[path]
 	if !ok {
 		var err error
-		// A directory that cannot be read is not inert.
-		inert, err = rangeReadInert(dir)
+		// A source that cannot be read is not inert.
+		inert, err = s.inertPackage(fn.Pkg())
 		inert = inert && err == nil
-		s.a.inert[dir] = inert
+		s.a.inert[path] = inert
 	}
 	return inert
 }
 
-// rangeReadInert reports a package directory whose Go files (tests aside)
-// import none of rangeExecImports.
-func rangeReadInert(dir string) (bool, error) {
+// inertPackage walks the source of root and of the packages it imports
+// outside the standard library and rangeParserDeps: none may import
+// rangeExecImports. An import whose source cannot be found is not inert.
+func (s *rangeScope) inertPackage(root *types.Package) (bool, error) {
+	dir, ok := s.packageDir(root)
+	if !ok {
+		return false, nil
+	}
+	known := rangeImportClosure(root)
+	seen := map[string]bool{root.Path(): true}
+	queue := []string{dir}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		imports, err := rangeSourceImports(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, path := range imports {
+			if rangeExecImports[path] {
+				return false, nil
+			}
+			if rangeParserDeps[path] || seen[path] {
+				continue
+			}
+			std, err := rangeStdPackage(path)
+			if err != nil {
+				return false, err
+			}
+			if std {
+				continue
+			}
+			depDir, ok := s.importDir(path, known, dir)
+			if !ok {
+				return false, nil
+			}
+			seen[path] = true
+			queue = append(queue, depDir)
+		}
+	}
+	return true, nil
+}
+
+// importDir finds the source of an import of the package in dir: from the
+// types the checker loaded, or inside the module dir belongs to.
+func (s *rangeScope) importDir(path string, known map[string]*types.Package, dir string) (string, bool) {
+	if dep := known[path]; dep != nil {
+		if depDir, ok := s.packageDir(dep); ok {
+			return depDir, true
+		}
+	}
+	module, root, ok := rangeModuleOf(dir)
+	if !ok || !strings.HasPrefix(path, module+"/") {
+		return "", false
+	}
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, module+"/"))), true
+}
+
+// rangeModuleOf is the module path and root directory of the go.mod that
+// encloses dir.
+func rangeModuleOf(dir string) (string, string, bool) {
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err == nil {
+			module := modfile.ModulePath(data)
+			return module, dir, module != ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", "", false
+		}
+		dir = parent
+	}
+}
+
+// rangeImportClosure indexes the packages root imports, directly or not, by
+// path, as the type checker saw them.
+func rangeImportClosure(root *types.Package) map[string]*types.Package {
+	known := make(map[string]*types.Package)
+	queue := []*types.Package{root}
+	for len(queue) > 0 {
+		pkg := queue[0]
+		queue = queue[1:]
+		if known[pkg.Path()] != nil {
+			continue
+		}
+		known[pkg.Path()] = pkg
+		queue = append(queue, pkg.Imports()...)
+	}
+	return known
+}
+
+// packageDir is the directory of the source a package's objects were
+// declared in.
+func (s *rangeScope) packageDir(pkg *types.Package) (string, bool) {
+	for _, name := range pkg.Scope().Names() {
+		obj := pkg.Scope().Lookup(name)
+		if obj == nil || !obj.Pos().IsValid() {
+			continue
+		}
+		if file := s.a.fset.File(obj.Pos()); file != nil {
+			return filepath.Dir(file.Name()), true
+		}
+	}
+	return "", false
+}
+
+// rangeStdPackage reports an import path the standard library of the
+// installed Go provides: a directory of Go files under GOROOT/src. The go
+// command resolves such a path there before any module.
+func rangeStdPackage(path string) (bool, error) {
+	first, _, _ := strings.Cut(path, "/")
+	if strings.Contains(first, ".") || path == "cmd" || strings.HasPrefix(path, "cmd/") {
+		return false, nil
+	}
+	goroot, err := rangeGoRoot()
+	if err != nil {
+		return false, err
+	}
+	entries, err := os.ReadDir(filepath.Join(goroot, "src", filepath.FromSlash(path)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read standard library directory of %s: %w", path, err)
+	}
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go")
+	}), nil
+}
+
+var rangeGoRoot = sync.OnceValues(func() (string, error) {
+	if goroot := os.Getenv("GOROOT"); goroot != "" {
+		return goroot, nil
+	}
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOROOT: %w", err)
+	}
+	goroot := strings.TrimSpace(string(out))
+	if goroot == "" {
+		return "", errors.New("go env GOROOT is empty")
+	}
+	return goroot, nil
+})
+
+// rangeSourceImports lists the imports of a package directory's Go files,
+// tests aside. A directory without Go files is an error.
+func rangeSourceImports(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false, fmt.Errorf("read package directory: %w", err)
+		return nil, fmt.Errorf("read package directory: %w", err)
 	}
+	var imports []string
 	found := false
 	for _, entry := range entries {
 		name := entry.Name()
@@ -214,20 +373,21 @@ func rangeReadInert(dir string) (bool, error) {
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.ImportsOnly)
 		if err != nil {
-			return false, fmt.Errorf("parse imports of %s: %w", name, err)
+			return nil, fmt.Errorf("parse imports of %s: %w", name, err)
 		}
 		for _, spec := range file.Imports {
 			path, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
-				return false, fmt.Errorf("import path in %s: %w", name, err)
+				return nil, fmt.Errorf("import path in %s: %w", name, err)
 			}
-			if rangeExecImports[path] {
-				return false, nil
-			}
+			imports = append(imports, path)
 		}
 		found = true
 	}
-	return found, nil
+	if !found {
+		return nil, fmt.Errorf("no Go files in %s", dir)
+	}
+	return imports, nil
 }
 
 // rangeRootPackage is the package the files of pkg declare, or nil.

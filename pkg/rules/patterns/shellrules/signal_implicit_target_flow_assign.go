@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
@@ -214,7 +215,7 @@ func (s *rangeScope) freshPointer(obj types.Object) bool {
 			if !ok || s.info.ObjectOf(id) != obj {
 				continue
 			}
-			if len(lhs) != len(rhs) || !s.allocates(rhs[i]) {
+			if len(lhs) != len(rhs) || !s.allocates(rhs[i]) && !rangeSelfAppend(rhs[i], obj, s.info) {
 				fresh = false
 			}
 		}
@@ -327,4 +328,337 @@ func (s *rangeScope) writeThrough(e ast.Expr, c rangeClass, addressed bool) {
 	default:
 		s.escapes = true
 	}
+}
+
+// rangeSelfAppend is append(obj, ...): the slice keeps the array it had or
+// gets a new one, and its other aliases are the ones it had.
+func rangeSelfAppend(e ast.Expr, obj types.Object, info *types.Info) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return false
+	}
+	fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if builtin, ok := info.Uses[fun].(*types.Builtin); !ok || builtin.Name() != "append" {
+		return false
+	}
+	first, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+	return ok && info.Uses[first] == obj
+}
+
+func rangeNilExpr(e ast.Expr, info *types.Info) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, isNil := info.Uses[id].(*types.Nil)
+	return isNil
+}
+
+// appendInto records that an append call stored the value in the array x
+// refers to. A local whose array, where the call runs, is either its own or
+// shared only with the slices it was cut from takes the value along with
+// those slices; any other array makes the scope escape, as a write into
+// memory the analysis cannot see readers of.
+func (s *rangeScope) appendInto(x ast.Expr, call *ast.CallExpr, seen map[types.Object]bool) {
+	x = ast.Unparen(x)
+	if slice, ok := x.(*ast.SliceExpr); ok {
+		x = ast.Unparen(slice.X)
+	}
+	id, ok := x.(*ast.Ident)
+	if !ok {
+		if !s.freshCall(x, nil) {
+			s.writeThrough(x, rangeWhole, false)
+		}
+		return
+	}
+	obj := s.info.Uses[id]
+	if obj == nil || seen[obj] {
+		return
+	}
+	seen[obj] = true
+	if _, isParam := s.params[obj]; isParam || !s.declaredInBody(obj) {
+		s.writeThrough(id, rangeWhole, false)
+		return
+	}
+	sources, owned := s.arraySources(obj, call)
+	if !owned {
+		s.escapes = true
+		return
+	}
+	s.propagated[id] = true
+	s.setClass(obj, rangeWhole)
+	for _, source := range sources {
+		s.appendInto(source, call, seen)
+	}
+}
+
+// arraySources lists the slices a local's array may come from at call: the
+// right sides of its definitions that run before the call, or in a loop
+// around it, or in a closure. A definition that allocates, appends to the
+// local or reslices it adds nothing; one cut from another variable adds
+// that variable. Any other definition (a call result, a field) is not owned.
+func (s *rangeScope) arraySources(obj types.Object, call ast.Node) ([]ast.Expr, bool) {
+	loops, inClosure := s.enclosingLoops(call)
+	// After a goto, or from a closure, any definition may run before.
+	everyDef := inClosure || rangeHasGoto(s.body)
+	var sources []ast.Expr
+	owned := true
+	check := func(def ast.Node, rhs ast.Expr) {
+		if !everyDef && def.Pos() > call.Pos() && !s.sharesLoop(def, loops) {
+			return
+		}
+		switch {
+		case rhs == nil:
+			owned = false
+		case s.allocates(rhs), rangeNilExpr(rhs, s.info), rangeSelfAppend(rhs, obj, s.info), rangeSelfSlice(rhs, obj, s.info), s.freshCall(rhs, nil):
+		case rangeSliceOfVar(rhs, s.info):
+			sources = append(sources, rhs)
+		default:
+			owned = false
+		}
+	}
+	ast.Inspect(s.body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, target := range n.Lhs {
+				if id, ok := ast.Unparen(target).(*ast.Ident); ok && s.info.ObjectOf(id) == obj {
+					var rhs ast.Expr
+					if len(n.Lhs) == len(n.Rhs) {
+						rhs = n.Rhs[i]
+					}
+					check(n, rhs)
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range n.Names {
+				if s.info.ObjectOf(name) == obj && len(n.Values) > 0 {
+					var rhs ast.Expr
+					if len(n.Names) == len(n.Values) {
+						rhs = n.Values[i]
+					}
+					check(n, rhs)
+				}
+			}
+		case *ast.RangeStmt:
+			for _, target := range []ast.Expr{n.Key, n.Value} {
+				if id, ok := target.(*ast.Ident); ok && s.info.ObjectOf(id) == obj {
+					check(n, nil)
+				}
+			}
+		case *ast.UnaryExpr:
+			// &x lets a callee give it any array.
+			if id, ok := ast.Unparen(n.X).(*ast.Ident); ok && n.Op == token.AND && s.info.Uses[id] == obj {
+				owned = false
+			}
+		}
+		return true
+	})
+	return sources, owned
+}
+
+func rangeHasGoto(body ast.Node) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if branch, ok := n.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// enclosingLoops are the loops around n, and whether n is in a closure.
+func (s *rangeScope) enclosingLoops(n ast.Node) (map[ast.Node]bool, bool) {
+	loops := make(map[ast.Node]bool)
+	closure := false
+	for node := s.parents[n]; node != nil; node = s.parents[node] {
+		switch node.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			loops[node] = true
+		case *ast.FuncLit:
+			closure = true
+		}
+	}
+	return loops, closure
+}
+
+// sharesLoop reports a definition that may run again after the call: inside
+// a loop around the call, or inside a closure.
+func (s *rangeScope) sharesLoop(def ast.Node, loops map[ast.Node]bool) bool {
+	for node := s.parents[def]; node != nil; node = s.parents[node] {
+		if _, closure := node.(*ast.FuncLit); closure || loops[node] {
+			return true
+		}
+	}
+	return false
+}
+
+// rangeSelfSlice is obj[a:b]: the same array.
+func rangeSelfSlice(e ast.Expr, obj types.Object, info *types.Info) bool {
+	slice, ok := ast.Unparen(e).(*ast.SliceExpr)
+	if !ok {
+		return false
+	}
+	id, ok := ast.Unparen(slice.X).(*ast.Ident)
+	return ok && info.Uses[id] == obj
+}
+
+// rangeSliceOfVar is another variable or a reslice of one.
+func rangeSliceOfVar(e ast.Expr, info *types.Info) bool {
+	e = ast.Unparen(e)
+	if slice, ok := e.(*ast.SliceExpr); ok {
+		e = ast.Unparen(slice.X)
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, isVar := info.Uses[id].(*types.Var)
+	return isVar
+}
+
+// freshCall reports a call of a function of the run every return of which
+// gives a slice no other variable shares: allocated, appended to such a
+// slice, or a local whose array is its own.
+func (s *rangeScope) freshCall(e ast.Expr, seen map[*types.Func]bool) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn := rangeCallFunc(call, s.info)
+	if fn == nil || seen[fn] || len(seen) >= rangeDepthLimit || fn.Signature().Results().Len() != 1 {
+		return false
+	}
+	if fresh, ok := s.a.fresh[fn]; ok {
+		return fresh
+	}
+	decl, ok := s.pkg.rangeFunc(fn)
+	if !ok || decl.decl.Body == nil {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[*types.Func]bool)
+	}
+	seen[fn] = true
+	callee := s.a.newScope(decl.decl.Body, decl.info, decl.pkg, s.depth+1, nil)
+	callee.parents = rangeParents(decl.decl.Body)
+	fresh := true
+	ast.Inspect(decl.decl.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			fresh = fresh && len(n.Results) == 1 && callee.freshExpr(n.Results[0], n, seen)
+		}
+		return fresh
+	})
+	delete(seen, fn)
+	s.a.fresh[fn] = fresh
+	return fresh
+}
+
+// freshExpr reports a slice expression no other variable shares at node at.
+func (s *rangeScope) freshExpr(e ast.Expr, at ast.Node, seen map[*types.Func]bool) bool {
+	e = ast.Unparen(e)
+	if s.allocates(e) || rangeNilExpr(e, s.info) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.SliceExpr:
+		return s.freshExpr(e.X, at, seen)
+	case *ast.CallExpr:
+		if id, ok := ast.Unparen(e.Fun).(*ast.Ident); ok {
+			if builtin, ok := s.info.Uses[id].(*types.Builtin); ok {
+				return builtin.Name() == "append" && len(e.Args) > 0 && s.freshExpr(e.Args[0], at, seen)
+			}
+		}
+		return s.freshCall(e, seen)
+	case *ast.Ident:
+		obj := s.info.Uses[e]
+		if obj == nil || !s.declaredInBody(obj) {
+			return false
+		}
+		if _, isParam := s.params[obj]; isParam {
+			return false
+		}
+		// A slice cut from another one shares that one's array.
+		sources, owned := s.arraySources(obj, at)
+		return owned && len(sources) == 0 && s.arrayKept(obj)
+	}
+	return false
+}
+
+// arrayKept reports a local whose array no other reference reaches: every
+// use reads or writes its elements, measures it, ranges over it, compares
+// it, redefines it, appends to it or reslices it back into itself, or
+// returns it.
+func (s *rangeScope) arrayKept(obj types.Object) bool {
+	kept := true
+	ast.Inspect(s.body, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if ok && s.info.Uses[id] == obj && !s.keptUse(id, obj) {
+			kept = false
+		}
+		return kept
+	})
+	return kept
+}
+
+func (s *rangeScope) keptUse(id *ast.Ident, obj types.Object) bool {
+	switch parent := s.parents[id].(type) {
+	case *ast.AssignStmt:
+		return slices.Contains(parent.Lhs, ast.Expr(id))
+	case *ast.ReturnStmt, *ast.RangeStmt, *ast.BinaryExpr:
+		return true
+	case *ast.IndexExpr:
+		// &x[i] points into the array.
+		unary, addressed := s.parents[parent].(*ast.UnaryExpr)
+		return parent.X != id || !addressed || unary.Op != token.AND
+	case *ast.SliceExpr:
+		return parent.X == id && s.backIntoItself(parent, obj)
+	case *ast.CallExpr:
+		fun, ok := ast.Unparen(parent.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		builtin, ok := s.info.Uses[fun].(*types.Builtin)
+		if !ok {
+			return false
+		}
+		switch builtin.Name() {
+		case "len", "cap", "copy", "clear":
+			return true
+		case "append":
+			if parent.Args[0] == id {
+				return s.backIntoItself(parent, obj)
+			}
+			// Spread, the elements are copied; as one element the slice is
+			// stored in another.
+			return parent.Ellipsis.IsValid() && parent.Args[len(parent.Args)-1] == id
+		}
+	}
+	return false
+}
+
+// backIntoItself reports an expression aliasing obj's array that is only
+// assigned back to obj or returned.
+func (s *rangeScope) backIntoItself(e ast.Expr, obj types.Object) bool {
+	switch parent := s.parents[e].(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.AssignStmt:
+		if len(parent.Lhs) != len(parent.Rhs) {
+			return false
+		}
+		for i, rhs := range parent.Rhs {
+			if rhs == e {
+				target, ok := ast.Unparen(parent.Lhs[i]).(*ast.Ident)
+				return ok && s.info.ObjectOf(target) == obj
+			}
+		}
+	}
+	return false
 }

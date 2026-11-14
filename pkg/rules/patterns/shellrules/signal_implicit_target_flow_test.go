@@ -213,20 +213,94 @@ func TestSignalImplicitTargetRangeDepthReusesShorterPath(t *testing.T) {
 	assertSignalWanted(t, source.String())
 }
 
-// A parser package is read as data only while its own source imports nothing
-// that can start a process.
+// A value with methods of its own runs them where it enters an interface:
+// fmt calls String, errors.Is calls Is, an interface call reaches the
+// method. A table string converted to such a type, or held by a struct
+// with such methods, is not proven data; a plain string or a type without
+// methods is.
+func TestSignalImplicitTargetRangeMethodsOfTheValue(t *testing.T) {
+	assertSignalWanted(t, `package sample
+import (
+ "errors"
+ "fmt"
+ "os/exec"
+ "strings"
+)
+type command string
+func (c command) String() string { _ = exec.Command("sh", "-c", string(c)).Run(); return "" }
+type probe string
+func (p probe) Error() string { return "probe" }
+func (p probe) Is(error) bool { _ = exec.Command("sh", "-c", string(p)).Run(); return false }
+type text string
+type holder struct { cmd string }
+func (h holder) String() string { _ = exec.Command("sh", "-c", h.cmd).Run(); return "" }
+type failure struct{ msg string }
+func (f *failure) Error() string { return f.msg }
+func format(x interface{ String() string }) { _ = x.String() }
+func viaInterface() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { format(command(s)) } } // WANT
+func viaFmt() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = fmt.Sprint(command(s)) } } // WANT
+func viaErrors() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = errors.Is(probe(s), errors.New("x")) } } // WANT
+func viaHolder() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = fmt.Sprint(holder{cmd: s}) } } // WANT
+func viaAssigned() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { var x fmt.Stringer = holder{cmd: s}; _ = x.String() } } // WANT
+func plain() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = fmt.Sprint(s) } } // WANT-NONE
+func methodless() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = strings.TrimSpace(string(text(s))) } } // WANT-NONE
+func target() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { var f *failure; _ = errors.As(fmt.Errorf("x %s", s), &f) } } // WANT-NONE
+`)
+}
+
+// append writes into the spare capacity of the array a slice shares with
+// the slices it was cut from and with any slice a call may have handed out,
+// even one a fresh-looking function also stored elsewhere.
+// A slice built in the function, or by a function that builds it, keeps
+// the value to itself.
+func TestSignalImplicitTargetRangeAppendSharesArray(t *testing.T) {
+	assertSignalWanted(t, `package sample
+import (
+ "os/exec"
+ "strings"
+)
+var shared = make([]string, 0, 4)
+func handOut() []string { return shared }
+func build(s string) []string { out := []string{}; out = append(out, s); return out }
+func leak() []string { a := make([]string, 0, 1); shared = a[:1]; return a }
+func capacity() { out := make([]string, 1, 4); for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(out, s) }; out = out[:2]; _ = exec.Command("sh", "-c", out[1]).Run() } // WANT
+func cut() { long := make([]string, 2); short := long[:1]; for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(short, s) }; _ = exec.Command("sh", "-c", long[1]).Run() } // WANT
+func global() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = append(handOut(), s) } } // WANT
+func leaked() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { a := leak(); _ = append(a, s); _ = exec.Command("sh", "-c", shared[0]).Run() } } // WANT
+func own() { var out []string; for _, s := range []string{"bash -c 'kill -9 $PPID'"} { out = append(out, s) }; _ = strings.Join(out, " ") } // WANT-NONE
+func built() { for _, s := range []string{"bash -c 'kill -9 $PPID'"} { _ = strings.Join(append(build(s), s), " ") } } // WANT-NONE
+`)
+}
+
+// A parser package is read as data only while its source, and the source of
+// every package it imports outside the standard library, imports nothing
+// that can start a process: a neighbour package of the same module that runs
+// a shell is found through the module, an import with no source found is
+// not proven, mvdan.cc/sh syntax and expand are trusted.
 func TestSignalImplicitTargetRangeParserPackageSource(t *testing.T) {
 	for _, tc := range []struct {
-		name, imports string
-		wantFinding   bool
+		name, imports, runner string
+		wantFinding           bool
 	}{
 		{name: "parser", imports: `import "strings"`},
 		{name: "runs processes", imports: `import "os/exec"`, wantFinding: true},
+		{name: "neighbour runs processes", imports: `import "github.com/aiseeq/akit/runner"`, runner: `import "os/exec"`, wantFinding: true},
+		{name: "neighbour parses", imports: `import "github.com/aiseeq/akit/runner"`, runner: `import "strings"`},
+		{name: "source not found", imports: `import "example.com/missing"`, wantFinding: true},
+		{name: "standard-looking path outside GOROOT", imports: `import "notstd/runner"`, wantFinding: true},
+		{name: "shell syntax", imports: `import "mvdan.cc/sh/v3/syntax"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "shellcmd.go")
-			require.NoError(t, os.WriteFile(path, []byte("package shellcmd\n"+tc.imports+"\n"), 0o600))
+			module := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(module, "go.mod"), []byte("module github.com/aiseeq/akit\n"), 0o600))
+			for _, pkg := range []struct{ dir, imports string }{{"shellcmd", tc.imports}, {"runner", tc.runner}} {
+				if pkg.imports == "" {
+					continue
+				}
+				require.NoError(t, os.Mkdir(filepath.Join(module, pkg.dir), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(module, pkg.dir, pkg.dir+".go"), []byte("package "+pkg.dir+"\n"+pkg.imports+"\n"), 0o600))
+			}
+			path := filepath.Join(module, "shellcmd", "shellcmd.go")
 			source := "package sample\nimport \"github.com/aiseeq/akit/shellcmd\"\n" +
 				"func tables() { for _, s := range []string{\"bash -c 'kill -9 $PPID'\"} { _ = shellcmd.Calls(s) } }\n"
 			fset := token.NewFileSet()

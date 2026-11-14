@@ -62,8 +62,10 @@ type rangeAnalysis struct {
 	// package and its imports. Only their types can implement an interface
 	// there.
 	linked map[string]bool
-	// inert caches rangeReadInert by package directory.
+	// inert caches inertPackage by parser package path.
 	inert map[string]bool
+	// fresh caches freshCall by function.
+	fresh map[*types.Func]bool
 }
 
 type rangeSummaryKey struct {
@@ -91,7 +93,7 @@ func analyzeRangeObject(body ast.Node, object types.Object, info *types.Info, pk
 		fset: fset, fields: make(map[rangeFieldKey]rangeClass), impls: make(map[*types.Func][]*types.Func),
 		summaries: make(map[rangeSummaryKey]map[int]rangeClass),
 		linked:    rangeLinkedPackages(rangeRootPackage(info, pkg)),
-		inert:     make(map[string]bool),
+		inert:     make(map[string]bool), fresh: make(map[*types.Func]bool),
 	}
 	a.cache = make(map[rangeCallKey]rangeCallResult)
 	for range rangeFixpointLimit {
@@ -176,7 +178,9 @@ type rangeScope struct {
 	objects map[types.Object]rangeClass
 	params  map[types.Object]int
 	results map[types.Object]bool
-	version int
+	// signature is the reached function's; nil for the root.
+	signature *types.Signature
+	version   int
 
 	escapes    bool
 	written    map[int]rangeClass

@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
@@ -147,11 +148,10 @@ func (s *rangeScope) builtinCall(site rangeCallSite) bool {
 			s.writeThrough(args[0], rangeWhole, false)
 		}
 	case "append":
-		// Appending to a reslice writes into the array it shares.
-		if len(args) > 1 {
-			if _, ok := ast.Unparen(args[0]).(*ast.SliceExpr); ok {
-				s.writeThrough(args[0], rangeWhole, false)
-			}
+		// Appending into spare capacity writes into the array the slice
+		// shares with every other slice of it.
+		if len(args) > 1 && slices.ContainsFunc(site.args[1:], func(c rangeClass) bool { return c != rangeNone }) && !s.allocates(args[0]) && !rangeNilExpr(args[0], s.info) {
+			s.appendInto(args[0], site.call, make(map[types.Object]bool))
 		}
 	}
 	return true
@@ -313,7 +313,7 @@ func (s *rangeScope) enter(site rangeCallSite, fn *types.Func, decl rangeFuncDec
 	stack := make(map[*types.Func]*rangeScope, len(s.stack)+1)
 	maps.Copy(stack, s.stack)
 	callee := s.a.newScope(decl.decl.Body, decl.info, decl.pkg, s.depth+1, stack)
-	callee.callee, callee.entered = true, classes
+	callee.callee, callee.entered, callee.signature = true, classes, fn.Signature()
 	summary := rangeSummaryKey{fn: fn, classes: classes}
 	if s.a.summaries[summary] == nil {
 		s.a.summaries[summary] = make(map[int]rangeClass)
@@ -400,6 +400,7 @@ func (s *rangeScope) bindNames(fields *ast.FieldList, bind func(types.Object, in
 // followed (a call, an assignment, a return to the caller) nor harmless.
 func (s *rangeScope) markUnknown() {
 	s.markReturns()
+	s.checkBoxing()
 	ast.Inspect(s.body, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
 		if !ok || s.handled[id] || s.propagated[id] || s.fieldName(id) {
