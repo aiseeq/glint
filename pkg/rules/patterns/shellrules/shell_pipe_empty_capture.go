@@ -1,6 +1,7 @@
 package shellrules
 
 import (
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -542,7 +543,7 @@ func skipCommandWrapper(words []string, i int) (int, bool) {
 		}
 		return skipSimpleWrapper(words, i), true
 	case "timeout":
-		return skipTimedWrapper(words, i, map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true, "-p": true, "--preserve-status": false, "-f": false, "--foreground": false}), true
+		return skipTimedWrapper(words, i, map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true, "-p": false, "--preserve-status": false, "-f": false, "--foreground": false}), true
 	case "nice":
 		return skipTimedWrapper(words, i, map[string]bool{"-n": true, "--adjustment": true}), true
 	case "sudo":
@@ -569,8 +570,9 @@ func skipTimedWrapper(words []string, i int, takesValue map[string]bool) int {
 			i++
 			continue
 		}
-		// timeout's duration and nice's optional numeric adjustment precede the command.
-		if _, err := strconv.ParseFloat(option, 64); err == nil {
+		// timeout's duration (5, 1.5, 30s, 2m) and nice's optional numeric
+		// adjustment precede the command.
+		if wrapperDuration.MatchString(option) {
 			i++
 			continue
 		}
@@ -619,9 +621,13 @@ func skipSudoWrapper(words []string, i int) int {
 	return i
 }
 
+var wrapperDuration = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)[smhd]?$`)
+
 func sudoOptionTakesValue(option string) bool {
 	switch option {
-	case "-u", "-g", "-h", "-C", "-T", "-p", "-R", "-D", "-r", "-t", "-U":
+	case "-u", "-g", "-h", "-C", "-T", "-p", "-R", "-D", "-r", "-t", "-U",
+		"--user", "--group", "--host", "--close-from", "--command-timeout", "--prompt",
+		"--chroot", "--chdir", "--role", "--type", "--other-user":
 		return true
 	default:
 		return false
