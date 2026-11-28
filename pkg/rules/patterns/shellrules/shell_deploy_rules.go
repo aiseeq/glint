@@ -563,9 +563,15 @@ var envPrefix = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*
 func commandWord(command string) string {
 	command = patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(command), "")
 	command = envPrefix.ReplaceAllString(command, "")
-	command = sudoPrefix.ReplaceAllString(command, "")
-	word, _, _ := strings.Cut(strings.TrimSpace(command), " ")
-	return strings.Trim(word, "({")
+	words := strings.Fields(command)
+	for i := 0; i < len(words); {
+		next, wrapped := skipCommandWrapper(words, i)
+		if !wrapped {
+			return strings.Trim(words[i], "({")
+		}
+		i = next
+	}
+	return ""
 }
 
 // pipeElements splits a command at its unquoted pipes outside groups and

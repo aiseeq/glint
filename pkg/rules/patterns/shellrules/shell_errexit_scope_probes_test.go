@@ -1,16 +1,7 @@
 package shellrules
 
 import (
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
-	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 )
 
 // errexitScopeProbes are scripts whose capture line (# CAP) hides a failed
@@ -20,11 +11,7 @@ import (
 // follow the call: a function gets the state of its call site, not of its
 // declaration; a subshell starts with the state of its parent at the point
 // it runs; a $(…) drops -e; the shebang counts.
-var errexitScopeProbes = []struct {
-	name   string
-	want   bool
-	script string
-}{
+var errexitScopeProbes = []capProbe{
 	{"N-brace-group.sh", false, `#!/bin/bash
 { set -euo pipefail; }
 out=$(git ls-files | sort); test -z "$out" && echo clean # CAP`},
@@ -179,23 +166,5 @@ f`},
 }
 
 func TestShellErrexitScopeProbes(t *testing.T) {
-	for _, p := range errexitScopeProbes {
-		t.Run(p.name, func(t *testing.T) {
-			root := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(root, p.name), []byte(p.script+"\n"), 0o600))
-			line := 0
-			for i, l := range strings.Split(p.script, "\n") {
-				if strings.Contains(l, "# CAP") {
-					line = i + 1
-				}
-			}
-			require.NotZero(t, line)
-			got := patterntest.ShellFindingsIn(t, "shell-status-of-pipe-tail", root, p.name)
-			if p.want {
-				assert.Contains(t, got, p.name+":"+strconv.Itoa(line))
-			} else {
-				assert.Empty(t, got)
-			}
-		})
-	}
+	assertCapProbes(t, errexitScopeProbes)
 }
