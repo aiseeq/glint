@@ -14,13 +14,18 @@ type emptyCaptureUse struct {
 	offset int
 }
 type emptyCaptureKey struct {
-	line int
 	name string
 }
 type emptyTestWord struct {
-	word *syntax.Word
-	pos  int
-	neg  bool
+	word     *syntax.Word
+	pos      int
+	neg      bool
+	producer string
+}
+type emptyMapfileCapture struct {
+	name     string
+	offset   int
+	producer string
 }
 type emptyCaptureReport struct {
 	r     *shellRule
@@ -58,10 +63,24 @@ func (r *emptyCaptureReport) add(offset int, producer, form string, assignment *
 		message = "A failed " + producer + " pipeline can leave an empty substitution that makes the for-loop word list empty, so the loop body is skipped"
 	}
 	hint := "Capture the producer alone and check its status, for example files=$("
+	if r.src.Make {
+		hint = "Capture the producer alone and check its status, for example files=$$("
+	}
 	hint += producer + " ...) || exit 1; filter the captured value afterward"
 	if assignment != nil && r.facts.hasSpan(r.facts.declarations, int(assignment.Pos().Offset())) {
-		hint = "Separate declaration and assignment, for example local " + assignment.Name.Value + "; " + assignment.Name.Value + "=$("
-		hint += producer + " ...) || exit 1; filter the captured value afterward"
+		if strings.Contains(r.unit.Text[max(0, int(assignment.Pos().Offset())-16):int(assignment.Pos().Offset())], "readonly") {
+			hint = assignment.Name.Value + "=$("
+			if r.src.Make {
+				hint = assignment.Name.Value + "=$$("
+			}
+			hint += producer + " ...) || exit 1; readonly " + assignment.Name.Value
+		} else {
+			hint = "Separate declaration and assignment, for example local " + assignment.Name.Value + "; " + assignment.Name.Value + "=$("
+			if r.src.Make {
+				hint = "Separate declaration and assignment, for example local " + assignment.Name.Value + "; " + assignment.Name.Value + "=$$("
+			}
+			hint += producer + " ...) || exit 1; filter the captured value afterward"
+		}
 	} else if form == "an assignment checked for emptiness" {
 		hint += "; errexit together with pipefail before the assignment also checks the pipeline"
 	}
@@ -76,6 +95,7 @@ type emptyLoopUse struct {
 func collectEmptyCaptureConsumers(tree *syntax.File) ([]emptyTestWord, []emptyLoopUse, []textSpan) {
 	var tests []emptyTestWord
 	var loops []emptyLoopUse
+	var mapfiles []emptyMapfileCapture
 	var rejected []textSpan
 	var ancestors []syntax.Node
 	var negatedStack []bool
@@ -92,6 +112,7 @@ func collectEmptyCaptureConsumers(tree *syntax.File) ([]emptyTestWord, []emptyLo
 		}
 		collectRejectedConsumer(node, exitingHelpers, &rejected)
 		collectEmptyTestConsumer(node, negatedDepth > 0, &tests)
+		collectMapfileConsumer(node, &mapfiles)
 		collectForListConsumer(node, ancestors, &loops)
 		isNegated := false
 		if stmt, ok := node.(*syntax.Stmt); ok && stmt.Negated {
@@ -102,6 +123,18 @@ func collectEmptyCaptureConsumers(tree *syntax.File) ([]emptyTestWord, []emptyLo
 		ancestors = append(ancestors, node)
 		return true
 	})
+	for _, test := range tests {
+		if !isLengthTestWord(test.word) {
+			continue
+		}
+		for _, name := range wordVariableNames(test.word) {
+			for _, capture := range mapfiles {
+				if capture.name == name && test.pos > capture.offset {
+					tests = append(tests, emptyTestWord{pos: capture.offset, producer: capture.producer})
+				}
+			}
+		}
+	}
 	return tests, loops, mergeSpans(rejected)
 }
 
@@ -127,7 +160,110 @@ func collectEmptyTestConsumer(node syntax.Node, negated bool, tests *[]emptyTest
 		return
 	}
 	pos := int(node.Pos().Offset())
-	eachEmptyTestWord(node, func(word *syntax.Word) { *tests = append(*tests, emptyTestWord{word, pos, negated}) })
+	eachEmptyTestWord(node, func(word *syntax.Word) {
+		*tests = append(*tests, emptyTestWord{word: word, pos: pos, neg: negated})
+	})
+	collectLengthTestWords(node, pos, negated, tests)
+}
+
+func collectMapfileConsumer(node syntax.Node, captures *[]emptyMapfileCapture) {
+	stmt, ok := node.(*syntax.Stmt)
+	if !ok {
+		return
+	}
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) < 2 {
+		return
+	}
+	name := wordLit(call.Args[0])
+	if name != "mapfile" && name != "readarray" {
+		return
+	}
+	arrayName := wordLit(call.Args[len(call.Args)-1])
+	if strings.HasPrefix(arrayName, "-") || arrayName == "" {
+		arrayName = "MAPFILE"
+	}
+	for _, redir := range stmt.Redirs {
+		if redir.Word == nil {
+			continue
+		}
+		syntax.Walk(redir.Word, func(n syntax.Node) bool {
+			proc, ok := n.(*syntax.ProcSubst)
+			if ok {
+				if producer, found := failedPipelineProducer(proc.Stmts); found {
+					*captures = append(*captures, emptyMapfileCapture{name: arrayName, offset: int(stmt.Pos().Offset()), producer: producer})
+				}
+				return false
+			}
+			return true
+		})
+	}
+}
+
+func collectLengthTestWords(node syntax.Node, pos int, negated bool, tests *[]emptyTestWord) {
+	var words []*syntax.Word
+	switch x := node.(type) {
+	case *syntax.TestClause:
+		if b, ok := x.X.(*syntax.BinaryTest); ok && b.Op == syntax.TsMatch {
+			if isZeroWord(b.X) {
+				if w, ok := b.Y.(*syntax.Word); ok {
+					words = append(words, w)
+				}
+			}
+			if isZeroWord(b.Y) {
+				if w, ok := b.X.(*syntax.Word); ok {
+					words = append(words, w)
+				}
+			}
+		}
+	case *syntax.CallExpr:
+		if len(x.Args) >= 4 && (wordLit(x.Args[0]) == "test" || wordLit(x.Args[0]) == "[") {
+			for i := 1; i+2 < len(x.Args); i++ {
+				if wordLit(x.Args[i+1]) == "-eq" && wordLit(x.Args[i+2]) == "0" && isLengthWord(x.Args[i]) {
+					words = append(words, x.Args[i])
+				}
+				if wordLit(x.Args[i+1]) == "-eq" && wordLit(x.Args[i]) == "0" && isLengthWord(x.Args[i+2]) {
+					words = append(words, x.Args[i+2])
+				}
+			}
+		}
+	}
+	for _, word := range words {
+		*tests = append(*tests, emptyTestWord{word: word, pos: pos, neg: negated})
+	}
+}
+
+func isZeroWord(expr syntax.TestExpr) bool {
+	w, ok := expr.(*syntax.Word)
+	return ok && wordLit(w) == ""
+}
+
+func isLengthWord(word *syntax.Word) bool {
+	if word == nil {
+		return false
+	}
+	length := false
+	syntax.Walk(word, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Length {
+			length = true
+		}
+		return true
+	})
+	return length
+}
+
+func isLengthTestWord(word *syntax.Word) bool {
+	if word == nil {
+		return false
+	}
+	isLength := false
+	syntax.Walk(word, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Length {
+			isLength = true
+		}
+		return true
+	})
+	return isLength
 }
 
 func collectForListConsumer(node syntax.Node, ancestors []syntax.Node, loops *[]emptyLoopUse) {
@@ -158,20 +294,25 @@ func reportEmptyTestConsumers(report *emptyCaptureReport, facts *shellFacts, tes
 		if test.neg || facts.hasSpan(rejected, test.pos) {
 			continue
 		}
-		if subst := findCmdSubst(test.word); subst != nil {
-			if producer, ok := substFailedProducer(subst); ok {
-				report.add(int(subst.Pos().Offset()), producer, "a -z emptiness test", nil)
-			}
+		if test.producer != "" {
+			report.add(test.pos, test.producer, "an emptiness check", nil)
 		}
-		addVariableTestUses(uses, report.unit, test)
+		if test.word != nil {
+			if subst := findCmdSubst(test.word); subst != nil {
+				if producer, ok := substFailedProducer(subst); ok {
+					report.add(int(subst.Pos().Offset()), producer, "a -z emptiness test", nil)
+				}
+			}
+			addVariableTestUses(uses, report.unit, test)
+		}
 	}
 	return uses
 }
 
 func addVariableTestUses(uses map[emptyCaptureKey][]emptyCaptureUse, unit patternkit.ShellLine, test emptyTestWord) {
-	line := unit.LineAt(test.pos)
+	_ = unit
 	for _, name := range wordVariableNames(test.word) {
-		key := emptyCaptureKey{line: line, name: name}
+		key := emptyCaptureKey{name: name}
 		uses[key] = append(uses[key], emptyCaptureUse{offset: test.pos})
 	}
 }
@@ -189,7 +330,7 @@ func reportEmptyAssignments(report *emptyCaptureReport, facts *shellFacts, uses 
 		if !ok || assignmentStatusChecked(report.unit.Text, int(a.End().Offset()), a.Name.Value) || facts.inCondition(int(a.Pos().Offset())) {
 			continue
 		}
-		if assignmentSafeFromErrexit(report, a) || !assignmentHasEmptyTest(uses, report.unit, a) {
+		if assignmentSafeFromErrexit(report, a) || !assignmentHasEmptyTest(uses, a, facts.captures) {
 			continue
 		}
 		report.add(int(a.Pos().Offset()), producer, "an assignment checked for emptiness", a)
@@ -201,10 +342,19 @@ func assignmentSafeFromErrexit(report *emptyCaptureReport, assignment *syntax.As
 	return !report.facts.hasSpan(report.facts.declarations, offset) && report.facts.options.strictAt(offset)
 }
 
-func assignmentHasEmptyTest(uses map[emptyCaptureKey][]emptyCaptureUse, unit patternkit.ShellLine, assignment *syntax.Assign) bool {
-	line := unit.LineAt(int(assignment.Pos().Offset()))
-	for _, use := range uses[emptyCaptureKey{line: line, name: assignment.Name.Value}] {
-		if use.offset > int(assignment.End().Offset()) {
+func assignmentHasEmptyTest(uses map[emptyCaptureKey][]emptyCaptureUse, assignment *syntax.Assign, captures []*syntax.Assign) bool {
+	start := int(assignment.End().Offset())
+	end := int(^uint(0) >> 1)
+	for _, next := range captures {
+		if next != nil && next.Name != nil && next.Name.Value == assignment.Name.Value {
+			offset := int(next.Pos().Offset())
+			if offset > start && offset < end {
+				end = offset
+			}
+		}
+	}
+	for _, use := range uses[emptyCaptureKey{name: assignment.Name.Value}] {
+		if use.offset > start && use.offset < end {
 			return true
 		}
 	}
@@ -280,43 +430,82 @@ func inForWordList(ancestors []*syntax.ForClause, subst *syntax.CmdSubst) bool {
 
 func substFailedProducer(subst *syntax.CmdSubst) (string, bool) {
 	var producer string
-	found := false
 	syntax.Walk(subst, func(n syntax.Node) bool {
-		if found {
+		if producer != "" {
 			return false
 		}
 		b, ok := n.(*syntax.BinaryCmd)
 		if !ok || (b.Op != syntax.Pipe && b.Op != syntax.PipeAll) {
 			return true
 		}
-		left := b.X
-		firstPipe := b.Op
-		for {
-			next, ok := left.Cmd.(*syntax.BinaryCmd)
-			if !ok || (next.Op != syntax.Pipe && next.Op != syntax.PipeAll) {
-				break
+		var stages []*syntax.Stmt
+		flattenPipeline(&syntax.Stmt{Cmd: b}, &stages)
+		for i, stage := range stages {
+			if i < len(stages)-1 && pipelineOperatorAt(b, i+1) == syntax.PipeAll {
+				continue
 			}
-			firstPipe = next.Op
-			left = next.X
+			call, ok := stage.Cmd.(*syntax.CallExpr)
+			if !ok || len(call.Args) == 0 || commandLookup(call.Args) || producerErrorsDiscarded(stage) {
+				continue
+			}
+			name := wrappedCommand(call.Args)
+			if newPipeProducers[name] {
+				producer = name
+				return false
+			}
 		}
-		found = true
-		if firstPipe == syntax.PipeAll {
-			return false
-		}
-		call, _ := left.Cmd.(*syntax.CallExpr)
-		if call == nil || len(call.Args) == 0 {
-			return false
-		}
-		if commandLookup(call.Args) {
-			return false
-		}
-		name := wrappedCommand(call.Args)
-		if newPipeProducers[name] && !producerErrorsDiscarded(left) {
-			producer = name
-		}
-		return false
+		return producer == ""
 	})
 	return producer, producer != ""
+}
+
+func flattenPipeline(stmt *syntax.Stmt, stages *[]*syntax.Stmt) {
+	if b, ok := stmt.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+		flattenPipeline(b.X, stages)
+		flattenPipeline(b.Y, stages)
+		return
+	}
+	*stages = append(*stages, stmt)
+}
+
+func pipelineOperatorAt(stmt *syntax.BinaryCmd, stage int) syntax.BinCmdOperator {
+	var ops []syntax.BinCmdOperator
+	var walk func(*syntax.Stmt)
+	walk = func(s *syntax.Stmt) {
+		if b, ok := s.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+			walk(b.X)
+			ops = append(ops, b.Op)
+			walk(b.Y)
+		}
+	}
+	walk(&syntax.Stmt{Cmd: stmt})
+	if stage <= 0 || stage-1 >= len(ops) {
+		return syntax.Pipe
+	}
+	return ops[stage-1]
+}
+
+func failedPipelineProducer(stmts []*syntax.Stmt) (string, bool) {
+	for _, stmt := range stmts {
+		if b, ok := stmt.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+			var stages []*syntax.Stmt
+			flattenPipeline(stmt, &stages)
+			for i, stage := range stages {
+				if i < len(stages)-1 && pipelineOperatorAt(b, i+1) == syntax.PipeAll {
+					continue
+				}
+				call, ok := stage.Cmd.(*syntax.CallExpr)
+				if !ok || len(call.Args) == 0 || commandLookup(call.Args) || producerErrorsDiscarded(stage) {
+					continue
+				}
+				name := wrappedCommand(call.Args)
+				if newPipeProducers[name] {
+					return name, true
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 func commandLookup(args []*syntax.Word) bool {
@@ -349,6 +538,10 @@ func skipCommandWrapper(words []string, i int) (int, bool) {
 	switch words[i] {
 	case "command":
 		return skipSimpleWrapper(words, i), true
+	case "timeout":
+		return skipTimedWrapper(words, i, map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true, "-p": true, "--preserve-status": false, "-f": false, "--foreground": false}), true
+	case "nice":
+		return skipTimedWrapper(words, i, map[string]bool{"-n": true, "--adjustment": true}), true
 	case "sudo":
 		return skipSudoWrapper(words, i), true
 	case "env":
@@ -356,6 +549,31 @@ func skipCommandWrapper(words []string, i int) (int, bool) {
 	default:
 		return i, false
 	}
+}
+
+func skipTimedWrapper(words []string, i int, takesValue map[string]bool) int {
+	i++
+	for i < len(words) {
+		option := words[i]
+		if option == "--" {
+			return i + 1
+		}
+		if takesValue[option] {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(option, "-") {
+			i++
+			continue
+		}
+		// timeout's duration and nice's optional numeric adjustment precede the command.
+		if _, err := strconv.ParseFloat(option, 64); err == nil {
+			i++
+			continue
+		}
+		break
+	}
+	return i
 }
 
 func skipSimpleWrapper(words []string, i int) int {
@@ -374,7 +592,7 @@ func skipSudoWrapper(words []string, i int) int {
 	for i < len(words) && strings.HasPrefix(words[i], "-") && words[i] != "--" {
 		option := words[i]
 		i++
-		if sudoOptionTakesValue(option) {
+		if sudoOptionTakesValue(option) || strings.HasPrefix(option, "-i") && strings.Contains(option, "u") {
 			i++
 		}
 	}
@@ -460,12 +678,23 @@ func eachEmptyTestWord(node syntax.Node, visit func(*syntax.Word)) {
 			if wordLit(call.Args[i]) == "-z" && wordLit(call.Args[i-1]) != "!" {
 				visit(call.Args[i+1])
 			}
+			if (wordLit(call.Args[i]) == "=" || wordLit(call.Args[i]) == "==") && literalEmptyWord(call.Args[i+1]) {
+				visit(call.Args[i-1])
+			}
+			if (wordLit(call.Args[i]) == "=" || wordLit(call.Args[i]) == "==") && literalEmptyWord(call.Args[i-1]) {
+				visit(call.Args[i+1])
+			}
 		}
 		return
 	}
 	if test, ok := node.(*syntax.TestClause); ok {
 		walkEmptyTestWords(test.X, false, visit)
 	}
+}
+
+func literalEmptyWord(word *syntax.Word) bool {
+	value, ok := wordValue(word)
+	return ok && value == ""
 }
 
 func walkEmptyTestWords(expr syntax.TestExpr, negated bool, visit func(*syntax.Word)) {
@@ -492,10 +721,18 @@ func walkEmptyTestWords(expr syntax.TestExpr, negated bool, visit func(*syntax.W
 func wordVariableNames(word *syntax.Word) []string {
 	var names []string
 	syntax.Walk(word, func(n syntax.Node) bool {
-		if param, ok := n.(*syntax.ParamExp); ok && param.Param != nil && param.Exp == nil {
+		if param, ok := n.(*syntax.ParamExp); ok && param.Param != nil && !nonEmptyDefault(param) {
 			names = append(names, param.Param.Value)
 		}
 		return true
 	})
 	return names
+}
+
+func nonEmptyDefault(param *syntax.ParamExp) bool {
+	if param.Exp == nil || param.Exp.Op != syntax.DefaultUnset && param.Exp.Op != syntax.DefaultUnsetOrNull || param.Exp.Word == nil {
+		return false
+	}
+	value, ok := wordValue(param.Exp.Word)
+	return ok && value != ""
 }
