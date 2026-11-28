@@ -32,12 +32,22 @@ func NewEffortBelowHighRule() *EffortBelowHighRule {
 
 // AnalyzeFile reports model settings below the required reasoning effort.
 func (r *EffortBelowHighRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
-	if !modelCodeFile(ctx) || !effortRelevant(ctx.Content) {
+	if !modelCodeFile(ctx) {
 		return nil
 	}
-	lines := modelCodeLines(ctx)
-	modelFile := hasModelContext(lines)
-	flagValues := effortFlagDefaults(ctx)
+	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
+		if len(ctx.Content) > 256*1024 && !jsEffortRelevant(ctx.Content) {
+			return nil
+		}
+		if !effortRelevant(ctx.Content) {
+			return nil
+		}
+	} else if !effortRelevant(ctx.Content) {
+		return nil
+	}
+	lines := effortCodeLines(ctx)
+	modelFile := hasModelContext(ctx, lines)
+	flagValues := effortFlagDefaults(ctx, modelFile)
 	var settingValues, codexFindings, cliValues map[int]string
 	if ctx.IsShellFile() || ctx.IsMakefile() {
 		settingValues, codexFindings = shellFindings(ctx)
@@ -49,7 +59,7 @@ func (r *EffortBelowHighRule) AnalyzeFile(ctx *core.FileContext) []*core.Violati
 		if ctx.IsGoFile() {
 			codexFindings, cliValues = goLaunchFindings(ctx)
 		} else {
-			codexFindings, cliValues = jsLaunchFindings(lines)
+			codexFindings, cliValues = jsLaunchFindings(ctx)
 		}
 	}
 
@@ -82,16 +92,43 @@ var (
 	// helpers, so lowEffort and low_budget remain variables/other values.
 	effortValuePattern        = regexp.MustCompile(`(?i)^(low|medium|minimal|none)$`)
 	providerContextPattern    = regexp.MustCompile(`(?i)\b(?:claude|codex|opencode|anthropic|openai|reasoning)\b`)
-	modelFamilyContextPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + strings.Replace(modelFamily.String()[len(`(?i)^`):], `(?:$|[-.:_\d\[])`, `(?:$|[^A-Za-z0-9_])`, 1))
+	modelFamilyContextPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:claude|anthropic|sonnet|haiku|opus|fable|gpt|chatgpt|o[1-9]|codex|gemini|gemma|llama|mistral|mixtral|codestral|qwen|deepseek|grok|kimi|glm|sol|luna)(?:$|[^A-Za-z0-9_])`)
 	effortCallPattern         = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
-	jsNullishPattern          = regexp.MustCompile("\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
+	jsEffortNullishPattern    = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern         = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
-	jsArgvEffortPattern       = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[[^\]]*['"]--effort['"][^\]]*['"](low|medium|minimal|none)['"]`)
+	jsArgvEffortPattern       = regexp.MustCompile(`(?i)\bconst\s+args\s*=\s*\[[^]]*['"]--effort['"]\s*,\s*['"](low|medium|minimal|none)['"]`)
 )
 
 // effortRelevant cheaply rejects files with no effort or codex references.
 func effortRelevant(content []byte) bool {
 	return containsFold(string(content), "effort") || containsFold(string(content), "codex")
+}
+
+func jsEffortRelevant(content []byte) bool {
+	lower := strings.ToLower(string(content))
+	for _, keyword := range []string{"effort", "codex", "claude", "anthropic", "openai", "opencode"} {
+		for start := 0; start < len(lower); {
+			relative := strings.Index(lower[start:], keyword)
+			if relative < 0 {
+				break
+			}
+			position := start + relative
+			lineStart := strings.LastIndexByte(lower[:position], '\n') + 1
+			prefix := strings.TrimSpace(lower[lineStart:position])
+			if !strings.HasPrefix(prefix, "//") && !strings.HasPrefix(prefix, "/*") {
+				return true
+			}
+			start = position + len(keyword)
+		}
+	}
+	return false
+}
+
+func effortCodeLines(ctx *core.FileContext) []string {
+	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
+		return helpers.FileJSCode(ctx)
+	}
+	return modelCodeLines(ctx)
 }
 
 // lineRelevant cheaply rejects lines before rule-specific parsing.
@@ -124,22 +161,139 @@ func containsFold(s, keyword string) bool {
 }
 
 // hasModelContext finds a model/provider marker anywhere in the source file.
-func hasModelContext(lines []string) bool {
-	for _, line := range lines {
-		if !lineRelevant(line) && !modelContextHint(line) {
-			continue
-		}
+func hasModelContext(ctx *core.FileContext, lines []string) bool {
+	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsModelSDKImport(ctx.Lines) {
+		return true
+	}
+	if ctx.IsGoFile() && goModelSDKImport(ctx.GoAST) {
+		return true
+	}
+	if ctx.IsGoFile() && ctx.GoAST != nil {
+		return goASTHasModelContext(ctx.GoAST)
+	}
+	code := lines
+	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
+		code = helpers.FileJSCode(ctx)
+	}
+	for _, line := range code {
 		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) {
+			return true
+		}
+	}
+	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsHasModelLaunch(ctx) {
+		return true
+	}
+	return false
+}
+
+func goASTHasModelContext(file *ast.File) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if goNodeHasModelContext(n) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func goNodeHasModelContext(n ast.Node) bool {
+	if call, ok := n.(*ast.CallExpr); ok {
+		launch, err := goModelLaunchCall(call)
+		if err != nil || launch {
+			return true
+		}
+	}
+	if pair, ok := n.(*ast.KeyValueExpr); ok {
+		if key, ok := pair.Key.(*ast.Ident); ok && (strings.EqualFold(key.Name, "Model") || strings.EqualFold(key.Name, "Name")) {
+			if value, ok := pair.Value.(*ast.BasicLit); ok && value.Kind == token.STRING {
+				if name, err := strconv.Unquote(value.Value); err == nil && modelFamilyContextPattern.MatchString(name) {
+					return true
+				}
+			}
+		}
+	}
+	if spec, ok := n.(*ast.ValueSpec); ok {
+		for i, name := range spec.Names {
+			if strings.Contains(strings.ToLower(name.Name), "model") && i < len(spec.Values) {
+				if value, ok := spec.Values[i].(*ast.BasicLit); ok && value.Kind == token.STRING {
+					if model, err := strconv.Unquote(value.Value); err == nil && modelFamilyContextPattern.MatchString(model) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if id, ok := n.(*ast.Ident); ok && modelFamilyContextPattern.MatchString(id.Name) {
+		return true
+	}
+	return false
+}
+
+func goModelLaunchCall(call *ast.CallExpr) (bool, error) {
+	if !strings.Contains(goCallName(call.Fun), "Command") || len(call.Args) == 0 {
+		return false, nil
+	}
+	name, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || name.Kind != token.STRING {
+		return false, nil
+	}
+	binary, err := strconv.Unquote(name.Value)
+	if err != nil {
+		return false, fmt.Errorf("unquote command name: %w", err)
+	}
+	base := strings.ToLower(binary[strings.LastIndexAny(binary, "/\\")+1:])
+	return base == "claude" || base == "claude.exe" || base == "codex" || base == "codex.exe" || base == "opencode" || strings.Contains(base, "anthropic") || strings.Contains(base, "openai"), nil
+}
+
+func jsModelSDKImport(lines []string) bool {
+	for _, line := range lines {
+		lower := strings.ToLower(strings.TrimSpace(line))
+		if strings.HasPrefix(lower, "import ") && (strings.Contains(lower, "from 'openai'") || strings.Contains(lower, `from "openai"`) || strings.Contains(lower, "from '@anthropic-ai/sdk'") || strings.Contains(lower, `from "@anthropic-ai/sdk"`)) {
 			return true
 		}
 	}
 	return false
 }
 
-// modelContextHint cheaply identifies lines worth checking for model markers.
-func modelContextHint(line string) bool {
-	for _, hint := range []string{"claude", "opencode", "anthropic", "openai", "reasoning", "sonnet", "haiku", "opus", "fable", "gpt", "chatgpt", "gemini", "gemma", "llama", "mistral", "mixtral", "codestral", "qwen", "deepseek", "grok", "kimi", "glm", "luna", "sol", "o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9"} {
-		if containsFold(line, hint) {
+func jsHasModelLaunch(ctx *core.FileContext) bool {
+	masked := strings.Join(helpers.FileJSCode(ctx), "\n")
+	raw := strings.Join(ctx.Lines, "\n")
+	for _, loc := range processLaunch.FindAllStringIndex(masked, -1) {
+		command, ok := jsLaunchCommand(raw, masked, loc[1]-1)
+		if !ok || !isModelCLI(command) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func jsLaunchCommand(raw, masked string, open int) (string, bool) {
+	start := open + 1
+	if start >= len(masked) {
+		return "", false
+	}
+	comma := strings.IndexByte(masked[start:], ',')
+	if comma < 0 {
+		return "", false
+	}
+	return jsStringValue(raw[start : start+comma])
+}
+
+func isModelCLI(command string) bool {
+	name := strings.ToLower(command)
+	return name == "claude" || name == "claude.exe" || name == "codex" || name == "codex.exe" || name == "opencode" || strings.Contains(name, "anthropic") || strings.Contains(name, "openai")
+}
+
+func goModelSDKImport(file *ast.File) bool {
+	if file == nil {
+		return false
+	}
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err == nil && (strings.Contains(strings.ToLower(path), "openai") || strings.Contains(strings.ToLower(path), "anthropic")) {
 			return true
 		}
 	}
@@ -147,58 +301,84 @@ func modelContextHint(line string) bool {
 }
 
 // effortFlagDefaults reads defaults from effort-named command flags.
-func effortFlagDefaults(ctx *core.FileContext) map[int]string {
+func effortFlagDefaults(ctx *core.FileContext, modelContext bool) map[int]string {
 	defaults := map[int]string{}
 	if ctx.IsGoFile() && ctx.GoAST != nil {
+		cobraEffortFlag := hasCobraEffortFlag(ctx.GoAST)
 		ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			name := ""
-			switch f := call.Fun.(type) {
-			case *ast.Ident:
-				name = f.Name
-			case *ast.SelectorExpr:
-				name = f.Sel.Name
-			}
-			flagString := false
-			if name == "String" {
-				if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-					if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "flag" {
-						flagString = true
-					}
-				}
-			}
-			if (!effortCallPattern.MatchString(name+"(") && !flagString) || len(call.Args) == 0 {
-				return true
-			}
-			nameIndex, valueIndex, valid := effortFlagArgIndexes(name)
-			if !valid {
-				return true
-			}
-			if nameIndex >= len(call.Args) || valueIndex >= len(call.Args) {
-				return true
-			}
-			flag, _ := call.Args[nameIndex].(*ast.BasicLit)
-			if flag == nil || flag.Kind != token.STRING {
-				return true
-			}
-			flagName, err := strconv.Unquote(flag.Value)
-			if err != nil || !strings.Contains(strings.ToLower(flagName), "effort") {
-				return true
-			}
-			v, _ := call.Args[valueIndex].(*ast.BasicLit)
-			if v != nil && v.Kind == token.STRING {
-				s, e := strconv.Unquote(v.Value)
-				if e == nil && effortValuePattern.MatchString(s) {
-					defaults[ctx.GoFileSet.Position(v.Pos()).Line] = strings.ToLower(s)
-				}
+			if ok {
+				effortFlagDefault(ctx, call, modelContext || cobraEffortFlag, defaults)
 			}
 			return true
 		})
 	}
 	return defaults
+}
+
+func hasCobraEffortFlag(file *ast.File) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name := goCallName(call.Fun)
+		index, _, valid := effortFlagArgIndexes(name)
+		if !valid || (name != "StringVar" && name != "StringVarP" && name != "StringP") || index >= len(call.Args) {
+			return true
+		}
+		literal, ok := call.Args[index].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		value, err := strconv.Unquote(literal.Value)
+		if err == nil && strings.Contains(strings.ToLower(value), "effort") {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func effortFlagDefault(ctx *core.FileContext, call *ast.CallExpr, allowStdlib bool, defaults map[int]string) {
+	name := goCallName(call.Fun)
+	flagString := name == "String" && isStdlibFlagString(call.Fun)
+	if flagString && !allowStdlib {
+		return
+	}
+	if (!effortCallPattern.MatchString(name+"(") && !flagString) || len(call.Args) == 0 {
+		return
+	}
+	nameIndex, valueIndex, valid := effortFlagArgIndexes(name)
+	if !valid || nameIndex >= len(call.Args) || valueIndex >= len(call.Args) {
+		return
+	}
+	flag, ok := call.Args[nameIndex].(*ast.BasicLit)
+	if !ok || flag.Kind != token.STRING {
+		return
+	}
+	flagName, err := strconv.Unquote(flag.Value)
+	if err != nil || !strings.Contains(strings.ToLower(flagName), "effort") {
+		return
+	}
+	value, ok := call.Args[valueIndex].(*ast.BasicLit)
+	if !ok || value.Kind != token.STRING {
+		return
+	}
+	text, err := strconv.Unquote(value.Value)
+	if err == nil && effortValuePattern.MatchString(text) {
+		defaults[ctx.GoFileSet.Position(value.Pos()).Line] = strings.ToLower(text)
+	}
+}
+
+func isStdlibFlagString(fun ast.Expr) bool {
+	selector, ok := fun.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "String" {
+		return false
+	}
+	packageName, ok := selector.X.(*ast.Ident)
+	return ok && packageName.Name == "flag"
 }
 
 // literalEffort returns a supported below-high literal value.
@@ -302,7 +482,7 @@ func goLaunchCallFindings(ctx *core.FileContext, call *ast.CallExpr, codex, cli 
 	}
 	values, literals := goCallArguments(call.Args)
 	line := ctx.GoFileSet.Position(call.Pos()).Line
-	if goCodexLaunchFinding(values, literals, line, codex) {
+	if goCodexLaunchFinding(values, literals, name, line, codex) {
 		return
 	}
 	goCLIlaunchFinding(values, literals, name, line, cli)
@@ -337,19 +517,17 @@ func goCallArguments(args []ast.Expr) ([]string, []bool) {
 	return values, literals
 }
 
-func goCodexLaunchFinding(values []string, literals []bool, line int, codex map[int]string) bool {
-	start := -1
-	for i, value := range values {
-		if !literals[i] || (value != "codex" && value != "codex.exe") {
-			continue
-		}
-		idx, sub := codexSubcommand(values, literals, i+1)
-		if idx >= 0 && (sub == "exec" || sub == "e") {
-			start = i + 1
-			break
-		}
+func goCodexLaunchFinding(values []string, literals []bool, callName string, line int, codex map[int]string) bool {
+	command := 0
+	if callName == "CommandContext" {
+		command = 1
 	}
-	if start < 0 {
+	if command >= len(values) || !literals[command] || (values[command] != "codex" && values[command] != "codex.exe") {
+		return false
+	}
+	start := command + 1
+	idx, sub := codexSubcommand(values, literals, start)
+	if idx < 0 || (sub != "exec" && sub != "e") {
 		return false
 	}
 	if hasArg(values[start:], literals[start:], "--help") || hasArg(values[start:], literals[start:], "-h") {
@@ -430,10 +608,8 @@ func jsSettingFindings(ctx *core.FileContext) map[int]string {
 		}
 		// Nullish fallback is a setting only when attached to an effort expression.
 		if strings.Contains(masked, "??") {
-			for _, m := range jsNullishPattern.FindAllStringSubmatch(line, -1) {
-				if strings.Contains(strings.ToLower(masked), "effort") && effortValuePattern.MatchString(m[1]) {
-					out[i+1] = strings.ToLower(m[1])
-				}
+			if m := jsEffortNullishPattern.FindStringSubmatch(line); m != nil {
+				out[i+1] = strings.ToLower(m[1])
 			}
 		}
 	}
@@ -496,11 +672,32 @@ func goSettingFindings(ctx *core.FileContext) map[int]string {
 		case *ast.AssignStmt:
 			goSettingAssignment(x, line, out)
 		case *ast.ValueSpec:
-			goSettingValueSpec(x, line, out)
+			if !goConstValueSpec(file, x) {
+				goSettingValueSpec(x, line, out)
+			}
 		}
 		return true
 	})
 	return out
+}
+
+func goConstValueSpec(file *ast.File, spec *ast.ValueSpec) bool {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, item := range gen.Specs {
+			if item == spec {
+				for _, name := range spec.Names {
+					if strings.HasPrefix(strings.ToLower(name.Name), "effort") {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func goSettingLiteral(expr ast.Expr) string {
@@ -589,11 +786,25 @@ func shellFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 
 func makeEffortFindings(lines []string) map[int]string {
 	settings := map[int]string{}
+	defineDepth := 0
 	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.HasPrefix(trim, "define ") {
+			defineDepth++
+			continue
+		}
+		if defineDepth > 0 {
+			if trim == "endef" {
+				defineDepth--
+			}
+			continue
+		}
 		if strings.Contains(line, "\t") {
 			continue
 		}
-		trim := strings.TrimSpace(line)
 		key, rhs, found := strings.Cut(trim, "?=")
 		if !found {
 			key, rhs, found = strings.Cut(trim, ":=")
@@ -611,14 +822,11 @@ func makeEffortFindings(lines []string) map[int]string {
 }
 
 func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, codex map[int]string) {
-	heredocParams, outputParams := shellExcludedParams(file)
 	syntax.Walk(file, func(n syntax.Node) bool {
 		if n == nil {
 			return false
 		}
 		switch node := n.(type) {
-		case *syntax.ParamExp:
-			analyzeShellParam(node, unit, heredocParams, outputParams, settings)
 		case *syntax.Assign:
 			analyzeShellAssign(node, unit, settings)
 		case *syntax.CallExpr:
@@ -626,48 +834,6 @@ func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, co
 		}
 		return true
 	})
-}
-
-func shellExcludedParams(file *syntax.File) (map[int]bool, map[int]bool) {
-	heredocParams, outputParams := map[int]bool{}, map[int]bool{}
-	syntax.Walk(file, func(n syntax.Node) bool {
-		if call, ok := n.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-			name, literal := wordValue(call.Args[0])
-			if literal && (name == "echo" || name == "printf") {
-				for _, arg := range call.Args[1:] {
-					syntax.Walk(arg, func(part syntax.Node) bool {
-						if param, ok := part.(*syntax.ParamExp); ok {
-							outputParams[int(param.Pos().Offset())] = true
-						}
-						return true
-					})
-				}
-			}
-		}
-		redirect, ok := n.(*syntax.Redirect)
-		if !ok || redirect.Hdoc == nil {
-			return true
-		}
-		syntax.Walk(redirect.Hdoc, func(part syntax.Node) bool {
-			if param, ok := part.(*syntax.ParamExp); ok {
-				heredocParams[int(param.Pos().Offset())] = true
-			}
-			return true
-		})
-		return true
-	})
-	return heredocParams, outputParams
-}
-
-func analyzeShellParam(param *syntax.ParamExp, unit patternkit.ShellLine, heredocParams, outputParams map[int]bool, settings map[int]string) {
-	if heredocParams[int(param.Pos().Offset())] || outputParams[int(param.Pos().Offset())] || param.Param == nil || !strings.Contains(strings.ToLower(param.Param.Value), "effort") || !isDefaultExpansion(param) || param.Exp.Word == nil {
-		return
-	}
-	if value, literal := wordValue(param.Exp.Word); literal {
-		if low := literalEffort(value); low != "" {
-			settings[unit.LineAt(int(param.Pos().Offset()))] = low
-		}
-	}
 }
 
 func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settings map[int]string) {
@@ -678,7 +844,7 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 			}
 		}
 	}
-	if assign.Value == nil || assign.Name == nil || !strings.Contains(strings.ToLower(assign.Name.Value), "effort") {
+	if assign.Value == nil {
 		return
 	}
 	syntax.Walk(assign.Value, func(child syntax.Node) bool {
@@ -696,6 +862,21 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 
 func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings, codex map[int]string) {
 	words, literals := shellCallWords(call)
+	if len(words) > 0 && literals[0] && words[0] == ":" {
+		for _, arg := range call.Args[1:] {
+			syntax.Walk(arg, func(node syntax.Node) bool {
+				param, ok := node.(*syntax.ParamExp)
+				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil {
+					if raw, literal := wordValue(param.Exp.Word); literal {
+						if value := literalEffort(raw); value != "" {
+							settings[unit.LineAt(int(param.Pos().Offset()))] = value
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
 	command := effortShellCommandIndex(call)
 	if command < 0 || command >= len(words) {
 		return
@@ -830,80 +1011,201 @@ func skipEnvAssignments(args []*syntax.Word, i int) int {
 }
 
 // jsLaunchFindings inspects process launches and their literal command arguments.
-func jsLaunchFindings(lines []string) (map[int]string, map[int]string) {
+func jsLaunchFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 	codex, cli := map[int]string{}, map[int]string{}
-	for i, line := range lines {
-		if !lineRelevant(line) {
-			continue
-		}
-		if m := jsArgvEffortPattern.FindStringSubmatch(line); m != nil && effortValuePattern.MatchString(m[1]) {
-			cli[i+1] = strings.ToLower(m[1])
-		}
-	}
-	joined := strings.Join(lines, "\n")
+	maskedLines := helpers.FileJSCode(ctx)
+	joined := strings.Join(maskedLines, "\n")
+	raw := strings.Join(ctx.Lines, "\n")
 	lastOffset, line := 0, 1
 	for _, loc := range processLaunch.FindAllStringIndex(joined, -1) {
 		open := loc[1] - 1
-		args, end := scanCallArgs(joined, open)
-		if end < 0 || len(args) < 2 {
+		command, ok := jsLaunchCommand(raw, joined, open)
+		if !ok || !isModelCLI(command) {
+			continue
+		}
+		argv, literals, ok := jsLaunchArgv(raw, joined, open)
+		if !ok {
 			continue
 		}
 		line += strings.Count(joined[lastOffset:loc[0]], "\n")
 		lastOffset = loc[0]
-		command, ok := jsStringValue(args[0])
-		if !ok {
+		codexLine, cliLine := jsLaunchArgumentFindings(command, argv, literals)
+		if codexLine != "" {
+			codex[line] = codexLine
+		}
+		if cliLine != "" {
+			cli[line] = cliLine
+		}
+	}
+	for i, sourceLine := range ctx.Lines {
+		if !lineRelevant(sourceLine) || i >= len(maskedLines) {
 			continue
 		}
-		argv := []string{}
-		literals := []bool{}
-		for _, arg := range args[1:] {
-			trim := strings.TrimSpace(arg)
-			if strings.HasPrefix(trim, "[") {
-				for _, token := range jsLiteralPattern.FindAllStringSubmatch(trim, -1) {
-					value, _ := unquoteToken(token[0])
-					argv = append(argv, value)
-					literals = append(literals, true)
-				}
-			} else if value, literal := jsStringValue(trim); literal {
-				argv = append(argv, value)
-				literals = append(literals, true)
-			} else {
-				argv = append(argv, "")
-				literals = append(literals, false)
-			}
-		}
-		name := strings.ToLower(command)
-		if name == "codex" || name == "codex.exe" {
-			idx, sub := codexSubcommand(argv, literals, 0)
-			if idx >= 0 && (sub == "exec" || sub == "e") && !hasArg(argv, literals, "--help") && !hasArg(argv, literals, "-h") {
-				value, explicit := shellCodexOptions(argv, literals, 0)
-				if message := codexEffortMessage(value, explicit); message != "" {
-					codex[line] = message
-				}
-			}
-		}
-		if name == "claude" || name == "opencode" || strings.Contains(name, "anthropic") || strings.Contains(name, "openai") {
-			for i, arg := range argv {
-				var next string
-				nextLiteral := i+1 < len(argv) && literals[i+1]
-				if nextLiteral {
-					next = argv[i+1]
-				}
-				if value := effortArgumentValue(arg, next, nextLiteral); value != "" {
-					cli[line] = value
-				}
+		if match := jsArgvEffortPattern.FindStringSubmatch(sourceLine); match != nil {
+			lineCode := maskedLines[i]
+			if strings.Contains(lineCode, "[") {
+				cli[i+1] = strings.ToLower(match[1])
 			}
 		}
 	}
 	return codex, cli
 }
 
-var jsLiteralPattern = regexp.MustCompile(`'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|` + "`(?:\\\\.|[^`\\\\])*`")
+func jsLaunchArgv(raw, masked string, open int) ([]string, []bool, bool) {
+	ranges, end := scanCallArgRanges(masked, open)
+	if end < 0 || len(ranges) < 2 {
+		return nil, nil, false
+	}
+	argv, literals := []string{}, []bool{}
+	for _, span := range ranges[1:] {
+		arg, mask := raw[span[0]:span[1]], masked[span[0]:span[1]]
+		trim := strings.TrimSpace(arg)
+		if strings.HasPrefix(trim, "[") {
+			values, literal := jsArrayValues(arg, mask)
+			argv, literals = append(argv, values...), append(literals, literal...)
+			continue
+		}
+		value, literal := jsStringValue(trim)
+		argv = append(argv, value)
+		literals = append(literals, literal)
+	}
+	return argv, literals, true
+}
 
-// scanCallArgs splits one JavaScript call while respecting nested delimiters
-// and quoted strings; it returns the closing parenthesis offset.
-func scanCallArgs(source string, open int) ([]string, int) {
-	args := []string{}
+func jsLaunchArgumentFindings(command string, argv []string, literals []bool) (string, string) {
+	name := strings.ToLower(command)
+	var codexLine, cliLine string
+	if name == "codex" || name == "codex.exe" {
+		idx, sub := codexSubcommand(argv, literals, 0)
+		if idx >= 0 && (sub == "exec" || sub == "e") && !hasArg(argv, literals, "--help") && !hasArg(argv, literals, "-h") {
+			value, explicit := shellCodexOptions(argv, literals, 0)
+			codexLine = codexEffortMessage(value, explicit)
+		}
+	}
+	if isEffortCLIName(name) {
+		for i, arg := range argv {
+			var next string
+			nextLiteral := i+1 < len(argv) && literals[i+1]
+			if nextLiteral {
+				next = argv[i+1]
+			}
+			if arg == "--effort" && i+1 < len(argv) && argv[i+1] == jsConditionalLowArg {
+				cliLine = "low"
+				continue
+			}
+			if value := effortArgumentValue(arg, next, nextLiteral); value != "" {
+				cliLine = value
+			}
+		}
+	}
+	return codexLine, cliLine
+}
+
+func isEffortCLIName(name string) bool {
+	return name == "claude" || name == "opencode" || strings.Contains(name, "anthropic") || strings.Contains(name, "openai")
+}
+
+func jsArrayValues(raw, masked string) ([]string, []bool) {
+	values, literals := []string{}, []bool{}
+	open := strings.IndexByte(masked, '[')
+	if open < 0 {
+		return values, literals
+	}
+	start, depth := open+1, 0
+	for i := open + 1; i < len(masked); i++ {
+		switch masked[i] {
+		case '[', '{', '(':
+			depth++
+		case ']', '}', ')':
+			if masked[i] == ']' && depth == 0 {
+				values, literals = jsAppendArrayValue(raw[start:i], masked[start:i], values, literals)
+				return values, literals
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				values, literals = jsAppendArrayValue(raw[start:i], masked[start:i], values, literals)
+				start = i + 1
+			}
+		}
+	}
+	return values, literals
+}
+
+const jsConditionalLowArg = "\x00conditional-low-effort\x00"
+
+func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([]string, []bool) {
+	value, literal := jsStringValue(strings.TrimSpace(raw))
+	if !literal && jsConditionalHasLowEffort(raw, masked) {
+		value = jsConditionalLowArg
+	}
+	values = append(values, value)
+	literals = append(literals, literal)
+	return values, literals
+}
+
+func jsConditionalHasLowEffort(raw, masked string) bool {
+	if value, literal := jsStringValue(strings.TrimSpace(raw)); literal {
+		return effortValuePattern.MatchString(value)
+	}
+	consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked)
+	if !ok {
+		return false
+	}
+	return jsConditionalHasLowEffort(consequent, consequentMask) || jsConditionalHasLowEffort(alternate, alternateMask)
+}
+
+// jsConditionalBranches returns the branches of a top-level ternary. Offsets
+// are scanned in masked source so delimiters inside literals are ignored.
+func jsConditionalBranches(raw, masked string) (string, string, string, string, bool) {
+	depth, question := 0, -1
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '?':
+			if depth != 0 || i+1 < len(masked) && (masked[i+1] == '?' || masked[i+1] == '.') {
+				continue
+			}
+			question = i
+		}
+		if question >= 0 {
+			break
+		}
+	}
+	if question < 0 {
+		return "", "", "", "", false
+	}
+	depth, nested := 0, 0
+	for i := question + 1; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '?':
+			if depth == 0 && (i+1 >= len(masked) || masked[i+1] != '?' && masked[i+1] != '.') {
+				nested++
+			}
+		case ':':
+			if depth != 0 {
+				continue
+			}
+			if nested > 0 {
+				nested--
+				continue
+			}
+			branch := question + 1
+			return raw[branch:i], masked[branch:i], raw[i+1:], masked[i+1:], true
+		}
+	}
+	return "", "", "", "", false
+}
+
+func scanCallArgRanges(source string, open int) ([][2]int, int) {
+	ranges := [][2]int{}
 	start, depth := open+1, 0
 	var quote byte
 	for i := open + 1; i < len(source); i++ {
@@ -925,15 +1227,15 @@ func scanCallArgs(source string, open int) ([]string, int) {
 			depth++
 		case ')':
 			if depth == 0 {
-				args = append(args, strings.TrimSpace(source[start:i]))
-				return args, i
+				ranges = append(ranges, [2]int{start, i})
+				return ranges, i
 			}
 			depth--
 		case ']', '}':
 			depth--
 		case ',':
 			if depth == 0 {
-				args = append(args, strings.TrimSpace(source[start:i]))
+				ranges = append(ranges, [2]int{start, i})
 				start = i + 1
 			}
 		}
@@ -943,18 +1245,16 @@ func scanCallArgs(source string, open int) ([]string, int) {
 
 // jsStringValue decodes one quoted JavaScript string literal.
 func jsStringValue(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if len(s) < 2 || !strings.ContainsRune("'\"`", rune(s[0])) || s[len(s)-1] != s[0] {
-		return "", false
-	}
-	value, quoted := unquoteToken(s)
-	return value, quoted
+	return unquoteToken(strings.TrimSpace(s))
 }
 
 // wrapperName reports shell utilities that can precede a model executable.
 func wrapperName(s string) bool {
+	if directKillWrappers[s] {
+		return true
+	}
 	switch s {
-	case "sudo", "nice", "xargs", "timeout", "env", "nohup", "command", "exec":
+	case "xargs", "command", "exec":
 		return true
 	}
 	return false
