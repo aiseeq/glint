@@ -537,6 +537,9 @@ func wrappedCommand(args []*syntax.Word) string {
 func skipCommandWrapper(words []string, i int) (int, bool) {
 	switch words[i] {
 	case "command":
+		if commandLooksUp(words, i) {
+			return i, false
+		}
 		return skipSimpleWrapper(words, i), true
 	case "timeout":
 		return skipTimedWrapper(words, i, map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true, "-p": true, "--preserve-status": false, "-f": false, "--foreground": false}), true
@@ -574,6 +577,20 @@ func skipTimedWrapper(words []string, i int, takesValue map[string]bool) int {
 		break
 	}
 	return i
+}
+
+// commandLooksUp tells command -v and command -V, which print what a name
+// is and run nothing, from command NAME, which runs it.
+func commandLooksUp(words []string, i int) bool {
+	for _, option := range words[i+1:] {
+		if option == "--" || !strings.HasPrefix(option, "-") {
+			return false
+		}
+		if strings.ContainsAny(option, "vV") {
+			return true
+		}
+	}
+	return false
 }
 
 func skipSimpleWrapper(words []string, i int) int {
