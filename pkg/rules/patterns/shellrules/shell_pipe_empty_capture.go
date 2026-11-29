@@ -657,7 +657,7 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 		switch {
 		case option == "--":
 			return i + 1, true // the command, even FOO=1, follows
-		case wordIsAssignment(option):
+		case wordIsAssignment(option) && !strings.HasPrefix(option, "/"):
 			i++
 		case strings.HasPrefix(option, "-"):
 			if sudoRunsNothing(option) {
@@ -705,22 +705,19 @@ func sudoOptionTakesValue(option string) bool {
 	}
 }
 
+// skipEnvWrapper skips the options of env, its --, and the assignments after
+// them: the next word is the command, even -- after an assignment.
 func skipEnvWrapper(words []string, i int) int {
 	i++
-	for i < len(words) {
-		option := words[i]
-		if option == "--" {
-			return i + 1
-		}
-		if envOptionTakesValue(option) {
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(option, "-") || wordIsAssignment(option) {
+	for i < len(words) && strings.HasPrefix(words[i], "-") {
+		if words[i] == "--" {
 			i++
-			continue
+			break
 		}
-		break
+		i += optionWords(words[i], envOptionTakesValue)
+	}
+	for i < len(words) && wordIsAssignment(words[i]) {
+		i++
 	}
 	return i
 }
@@ -729,23 +726,36 @@ func envOptionTakesValue(option string) bool {
 	return option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"
 }
 
-var assignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-
+// wordIsAssignment tells a word that env and sudo take for an assignment of
+// the command's environment: any word with = that is not an option, quoted
+// ('A=1') or with a name shell would not take (FOO-BAR=1) too.
 func wordIsAssignment(word string) bool {
-	return assignmentName.MatchString(word)
+	return !strings.HasPrefix(word, "-") && strings.Contains(word, "=")
 }
 
-// assignmentPrefix returns NAME= of an assignment whose value is not a
-// literal, as FOO="$X", or "".
+// assignmentPrefix returns the literal start up to = of an assignment whose
+// value is not a literal, as FOO="$X" or "PATH=/opt:$PATH", or "".
 func assignmentPrefix(w *syntax.Word) string {
 	if len(w.Parts) == 0 {
 		return ""
 	}
-	lit, ok := w.Parts[0].(*syntax.Lit)
-	if !ok {
-		return ""
+	var text string
+	switch p := w.Parts[0].(type) {
+	case *syntax.Lit:
+		text = p.Value
+	case *syntax.SglQuoted:
+		text = p.Value
+	case *syntax.DblQuoted:
+		if len(p.Parts) > 0 {
+			if lit, ok := p.Parts[0].(*syntax.Lit); ok {
+				text = lit.Value
+			}
+		}
 	}
-	return assignmentName.FindString(lit.Value)
+	if at := strings.IndexByte(text, '='); at > 0 && wordIsAssignment(text) {
+		return text[:at+1]
+	}
+	return ""
 }
 
 func producerErrorsDiscarded(stmt *syntax.Stmt) bool {
