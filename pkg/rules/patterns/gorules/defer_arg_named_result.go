@@ -25,38 +25,51 @@ func NewDeferArgNamedResultRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil || scope.Info == nil {
 			return nil
 		}
-		results := namedResults(scope.Info, fn)
-		if len(results) == 0 {
-			return nil
-		}
-		var out []patternkit.FuncFinding
-		patternkit.InspectOwnBody(fn.Body, func(n ast.Node) {
-			deferStmt, ok := n.(*ast.DeferStmt)
-			if !ok {
-				return
+		out := deferredStaleResults(scope.Info, fn.Type, fn.Body)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok {
+				out = append(out, deferredStaleResults(scope.Info, lit.Type, lit.Body)...)
 			}
-			for _, obj := range deferredResultArgs(scope.Info, deferStmt.Call, results) {
-				if resultSetAfter(scope.Info, fn, obj, results, deferStmt.End()) {
-					out = append(out, patternkit.FuncFinding{Node: deferStmt,
-						Message: "The deferred call takes named result " + obj.Name() + " as an argument: it is evaluated at the defer, so the call sees its value then, not the one the function returns"})
-					return
-				}
-			}
+			return true
 		})
 		return out
 	}
 	return r
 }
 
+// deferredStaleResults reports the defers of one function body whose call
+// takes a named result that the function sets after the defer.
+func deferredStaleResults(info *types.Info, ftype *ast.FuncType, body *ast.BlockStmt) []patternkit.FuncFinding {
+	results := namedResults(info, ftype)
+	if len(results) == 0 {
+		return nil
+	}
+	var out []patternkit.FuncFinding
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
+		deferStmt, ok := n.(*ast.DeferStmt)
+		if !ok {
+			return
+		}
+		for _, obj := range deferredResultArgs(info, deferStmt.Call, results) {
+			if resultSetAfter(info, body, obj, results, deferStmt) {
+				out = append(out, patternkit.FuncFinding{Node: deferStmt,
+					Message: "The deferred call takes named result " + obj.Name() + " as an argument: it is evaluated at the defer, so the call sees its value then, not the one the function returns"})
+				return
+			}
+		}
+	})
+	return out
+}
+
 // namedResults returns the results of a function in their order, nil for a
 // blank one, or nil if none is named.
-func namedResults(info *types.Info, fn *ast.FuncDecl) []types.Object {
+func namedResults(info *types.Info, ftype *ast.FuncType) []types.Object {
 	var out []types.Object
-	if fn.Type.Results == nil {
+	if ftype.Results == nil {
 		return nil
 	}
 	named := false
-	for _, field := range fn.Type.Results.List {
+	for _, field := range ftype.Results.List {
 		for _, name := range field.Names {
 			var obj types.Object
 			if name.Name != "_" {
@@ -99,37 +112,76 @@ func deferredResultArgs(info *types.Info, call *ast.CallExpr, results []types.Ob
 	return out
 }
 
-// resultSetAfter reports whether the function sets a named result after pos:
-// an assignment or increment of it, or a return whose value for it is
-// another expression.
-func resultSetAfter(info *types.Info, fn *ast.FuncDecl, obj types.Object, results []types.Object, pos token.Pos) bool {
+// resultSetAfter reports whether the function sets a named result after a
+// defer, or anywhere in a loop around the defer, which runs again: an
+// assignment or increment of it, its address taken, or a return whose value
+// for it is another expression. Closures called on the spot or deferred run
+// within the function and count; their own returns do not.
+func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, results []types.Object, deferStmt *ast.DeferStmt) bool {
+	from := deferStmt.End()
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			if n.Pos() < from && deferStmt.Pos() >= n.Pos() && deferStmt.End() <= n.End() {
+				from = n.Pos()
+			}
+		}
+	})
 	index := slices.Index(results, obj)
+	isObj := func(expr ast.Expr) bool {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		return ok && info.ObjectOf(id) == obj
+	}
 	set := false
-	patternkit.InspectOwnBody(fn.Body, func(n ast.Node) {
-		if set || n.Pos() < pos {
+	inspectRunBody(body, false, func(n ast.Node, nested bool) {
+		if set || n.Pos() < from {
 			return
 		}
 		switch x := n.(type) {
 		case *ast.AssignStmt:
-			for _, lhs := range x.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && info.ObjectOf(id) == obj {
-					set = true
-				}
-			}
+			set = slices.ContainsFunc(x.Lhs, isObj)
 		case *ast.IncDecStmt:
-			if id, ok := x.X.(*ast.Ident); ok && info.ObjectOf(id) == obj {
-				set = true
-			}
+			set = isObj(x.X)
+		case *ast.UnaryExpr:
+			set = x.Op == token.AND && isObj(x.X)
 		case *ast.ReturnStmt:
+			if nested {
+				return
+			}
 			if len(x.Results) != len(results) || index < 0 {
 				// a call returning all results at once sets them
 				set = len(x.Results) > 0
 				return
 			}
-			if id, ok := ast.Unparen(x.Results[index]).(*ast.Ident); !ok || info.ObjectOf(id) != obj {
-				set = true
-			}
+			set = !isObj(x.Results[index])
 		}
 	})
 	return set
+}
+
+// inspectRunBody visits the nodes of a function body that run as part of it:
+// outside function literals, except one called on the spot or deferred, whose
+// nodes come with nested set. A go statement runs apart and is passed over.
+func inspectRunBody(node ast.Node, nested bool, visit func(n ast.Node, nested bool)) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case nil:
+			return false
+		case *ast.GoStmt:
+			return false
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if lit, ok := ast.Unparen(x.Fun).(*ast.FuncLit); ok {
+				visit(x, nested)
+				for _, arg := range x.Args {
+					inspectRunBody(arg, nested, visit)
+				}
+				inspectRunBody(lit.Body, true, visit)
+				return false
+			}
+		}
+		visit(n, nested)
+		return true
+	})
 }

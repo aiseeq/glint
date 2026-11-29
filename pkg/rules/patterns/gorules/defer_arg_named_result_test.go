@@ -31,6 +31,19 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "blank first result, the named one returned with a value", body: `func run() (_ int, err error) { defer finish(err); return 0, do() }`, want: true},
 		{name: "the result returned in parentheses", body: `func run() (err error) { defer finish(err); return (err) }`},
 		{name: "unnamed results", body: `func run() error { err := do(); defer finish(err); return nil }`},
+		{name: "defer in a loop, the result set again on the next pass", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err) }; return }`, want: true},
+		{name: "result set in a closure called on the spot", body: `func run() (err error) { defer finish(err); func() { err = do() }(); return }`, want: true},
+		{name: "result set by a later deferred closure, which runs first", body: `func run() (err error) { defer finish(err); defer func() { err = do() }(); return }`, want: true},
+		{name: "named result of a function literal", body: `func run() { _ = func() (err error) { defer finish(err); return do() } }`, want: true},
+		{name: "result set through a pointer after defer", body: `func run() (err error) { defer finish(err); setErr(&err); return }`, want: true},
+		{name: "result assigned in parentheses", body: `func run() (err error) { defer finish(err); (err) = do(); return }`, want: true},
+		{name: "address of the result passed to a closure called on the spot", body: `func run() (err error) { defer finish(err); func(e *error) {}(&err); return }`, want: true},
+		{name: "return inside a closure called on the spot is its own", body: `func run() (err error) { defer finish(err); _ = func() error { return do() }(); return }`},
+		{name: "result set in a goroutine, which runs apart", body: `func run() (err error) { defer finish(err); go func() { err = do() }(); return }`},
+		{name: "defer in a loop, the result set only before the loop", body: `func run(xs []int) (err error) { err = do(); for range xs { defer finish(err) }; return }`},
+		{name: "pointer to the result taken before defer", body: `func run() (err error) { setErr(&err); defer finish(err); return }`},
+		{name: "function literal with a shadowing result of its own", body: `func run() (err error) { err = do(); defer finish(err); _ = func() error { err := do(); return err }; return }`},
+		{name: "function literal whose named result is not changed after defer", body: `func run() { _ = func() (err error) { err = do(); defer finish(err); return err } }`},
 		{name: "assignment only inside a later closure that never runs before return", body: `func run() (err error) { defer finish(err); keep(func() { err = do() }); return }`},
 	}
 	for _, tc := range tests {
@@ -51,7 +64,7 @@ func record(int)                     {}
 func keep(func())                    {}
 func do() error                      { return nil }
 
-` + tc.body + "\n"
+` + tc.body + "\n\nfunc setErr(*error) {}\n"
 			violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": source})
 			if tc.want {
 				require.Len(t, violations, 1, tc.name+"\n"+source)
