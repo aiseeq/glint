@@ -155,88 +155,98 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 
 // repeatFrom returns where the code that runs after the defer starts: the
 // end of the defer, or the repeated part of the outermost loop around it that
-// goes on after it, past the init of a for, which runs once. A return, a
-// panic or a break right after the defer in its block leaves the loops it
+// a pass started before the defer goes on with, past the init of a for,
+// which runs once. A return, a call that does not return, a goto or a break
+// that every path after the defer takes ends that pass for the loops it
 // leaves.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
-	path := pathTo(body, deferStmt)
-	repeated := len(path)
-	if len(path) > 0 {
-		for _, stmt := range stmtsAfter(path[len(path)-1], deferStmt) {
-			repeated = min(repeated, loopsLeftBy(info, path, stmt))
+	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}}
+	walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
+	walker.Walk(body, deferLoopState{live: true}, struct{}{})
+	for _, n := range pathTo(body, deferStmt) {
+		loop, isLoop := n.(ast.Stmt)
+		if !isLoop || !flow.repeats[loop] {
+			continue
 		}
-	}
-	for _, n := range path[:repeated] {
-		switch loop := n.(type) {
-		case *ast.ForStmt:
-			if loop.Init != nil {
-				return loop.Init.End()
-			}
-			return loop.Pos()
-		case *ast.RangeStmt:
-			return loop.Pos()
+		if f, isFor := loop.(*ast.ForStmt); isFor && f.Init != nil {
+			return f.Init.End()
 		}
+		return loop.Pos()
 	}
 	return deferStmt.End()
 }
 
-// stmtsAfter returns the statements that follow target in the statement list
-// of parent.
-func stmtsAfter(parent ast.Node, target ast.Stmt) []ast.Stmt {
-	var list []ast.Stmt
-	switch p := parent.(type) {
-	case *ast.BlockStmt:
-		list = p.List
-	case *ast.CaseClause:
-		list = p.Body
-	case *ast.CommClause:
-		list = p.Body
-	}
-	if at := slices.Index(list, target); at >= 0 {
-		return list[at+1:]
-	}
-	return nil
+// deferLoopState is a path of the function body: live, and whether it has
+// passed the defer.
+type deferLoopState struct{ live, deferred bool }
+
+// deferLoopFlow marks the loops whose next pass a path that passed the
+// defer goes on with.
+type deferLoopFlow struct {
+	info      *types.Info
+	deferStmt *ast.DeferStmt
+	repeats   map[ast.Stmt]bool
 }
 
-// loopsLeftBy returns how many of the outer nodes of path keep running after
-// stmt: none after a return or a panic, those outside its target after a
-// break, all after anything else.
-func loopsLeftBy(info *types.Info, path []ast.Node, stmt ast.Stmt) int {
+func (f *deferLoopFlow) CloneState(state deferLoopState) deferLoopState { return state }
+
+func (f *deferLoopFlow) JoinStates(left, right deferLoopState) deferLoopState {
+	return deferLoopState{live: left.live || right.live, deferred: left.deferred || right.deferred}
+}
+
+func (f *deferLoopFlow) LiveState(state deferLoopState) bool { return state.live }
+
+func (f *deferLoopFlow) DeadState() deferLoopState { return deferLoopState{} }
+
+func (f *deferLoopFlow) EnterScope(_ patternkit.FlowScopeKind, _ ast.Node, parent struct{}, state deferLoopState) (struct{}, deferLoopState) {
+	return parent, state
+}
+
+func (f *deferLoopFlow) LeaveScope(patternkit.FlowScopeKind, struct{}, *patternkit.FlowEdges[deferLoopState]) {
+}
+
+func (f *deferLoopFlow) SimpleStmt(stmt ast.Stmt, state deferLoopState, _ struct{}) (deferLoopState, bool) {
 	switch s := stmt.(type) {
+	case *ast.DeferStmt:
+		state.deferred = state.deferred || s == f.deferStmt
 	case *ast.ReturnStmt:
-		return 0
-	case *ast.ExprStmt:
-		if call, ok := s.X.(*ast.CallExpr); ok {
-			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
-				if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() == "panic" {
-					return 0
-				}
-			}
-		}
-	case *ast.BranchStmt:
-		if s.Tok == token.BREAK {
-			return breakTarget(path, s.Label)
-		}
+		return deferLoopState{}, true
 	}
-	return len(path)
+	return state, patternkit.StmtNoReturn(stmt, f.info, nil) != patternkit.CallReturns
 }
 
-// breakTarget returns the index in path of the statement a break leaves: the
-// one its label names, or the innermost for, range, switch or select.
-func breakTarget(path []ast.Node, label *ast.Ident) int {
-	for i := len(path) - 1; i >= 0; i-- {
-		if label != nil {
-			if l, ok := path[i].(*ast.LabeledStmt); ok && l.Label.Name == label.Name {
-				return i + 1
-			}
-			continue
-		}
-		switch path[i].(type) {
-		case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			return i
-		}
+func (f *deferLoopFlow) IfCondition(_ *ast.IfStmt, state deferLoopState, _ struct{}) (deferLoopState, deferLoopState) {
+	return state, state
+}
+
+func (f *deferLoopFlow) FlowExpr(_ ast.Expr, state deferLoopState, _ struct{}) deferLoopState {
+	return state
+}
+
+func (f *deferLoopFlow) RangeVars(_ *ast.RangeStmt, state deferLoopState, _ struct{}) deferLoopState {
+	return state
+}
+
+func (f *deferLoopFlow) TypeSwitchGuard(_ ast.Stmt, state deferLoopState, _ struct{}) deferLoopState {
+	return state
+}
+
+func (f *deferLoopFlow) CaseClause(_ ast.Stmt, _ *ast.CaseClause, state deferLoopState, parent struct{}) (deferLoopState, struct{}) {
+	return state, parent
+}
+
+func (f *deferLoopFlow) CommClause(_ *ast.CommClause, state deferLoopState, parent struct{}) (deferLoopState, struct{}) {
+	return state, parent
+}
+
+func (f *deferLoopFlow) Normalize(*patternkit.FlowEdges[deferLoopState]) {}
+
+// FlowLoopIteration marks a loop whose next pass a path after the defer
+// starts.
+func (f *deferLoopFlow) FlowLoopIteration(loop ast.Stmt, state deferLoopState) {
+	if state.deferred {
+		f.repeats[loop] = true
 	}
-	return len(path)
 }
 
 // inspectRunBody visits the nodes of a function body that run as part of it:
