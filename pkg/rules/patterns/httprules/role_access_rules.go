@@ -58,7 +58,7 @@ func NewRoleRouteDenylistRule() *patternkit.TypedFuncRule {
 			if !branchesOnRole(body) {
 				continue
 			}
-			inspectOwnBody(body, func(n ast.Node) {
+			patternkit.InspectOwnBody(body, func(n ast.Node) {
 				loop, ok := n.(*ast.RangeStmt)
 				if !ok || !isPathList(scope.Info, fn, loop.X) || !forbids(loop.Body) || !servesAfter(body, loop.End()) {
 					return
@@ -102,25 +102,11 @@ func isHandlerType(info *types.Info, ft *ast.FuncType) bool {
 	return writer && request
 }
 
-// inspectOwnBody visits the nodes of a body, not those of function literals
-// inside it.
-func inspectOwnBody(body *ast.BlockStmt, visit func(ast.Node)) {
-	ast.Inspect(body, func(n ast.Node) bool {
-		if _, nested := n.(*ast.FuncLit); nested {
-			return false
-		}
-		if n != nil {
-			visit(n)
-		}
-		return true
-	})
-}
-
 // branchesOnRole reports a body with an if on a kind of user: a predicate
 // named after a role (IsPartnerUser) or a role field.
 func branchesOnRole(body *ast.BlockStmt) bool {
 	found := false
-	inspectOwnBody(body, func(n ast.Node) {
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
 		check, ok := n.(*ast.IfStmt)
 		if !ok || found {
 			return
@@ -202,7 +188,7 @@ func forbids(body *ast.BlockStmt) bool {
 // servesAfter reports a ServeHTTP call of the body after pos.
 func servesAfter(body *ast.BlockStmt, pos token.Pos) bool {
 	found := false
-	inspectOwnBody(body, func(n ast.Node) {
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
 		if call, ok := n.(*ast.CallExpr); ok && call.Pos() > pos && patternkit.CalledName(call) == "ServeHTTP" {
 			found = true
 		}
@@ -458,7 +444,7 @@ func NewRoleClaimTrustedWithoutRecheckRule() *patternkit.TypedFuncRule {
 			}
 			var findings []patternkit.FuncFinding
 			for _, body := range handlerBodies(scope.Info, fn) {
-				inspectOwnBody(body, func(n ast.Node) {
+				patternkit.InspectOwnBody(body, func(n ast.Node) {
 					call, ok := n.(*ast.CallExpr)
 					if !ok || !patternkit.IsPkgFunc(scope.Info, call, "context", "WithValue") || len(call.Args) != 3 {
 						return
