@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -466,27 +467,126 @@ func goLaunchFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 	if ctx.GoAST == nil || ctx.GoFileSet == nil {
 		return codex, cli
 	}
+	var bodies []*ast.BlockStmt
 	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
-		c, ok := n.(*ast.CallExpr)
-		if ok {
-			goLaunchCallFindings(ctx, c, codex, cli)
+		switch fn := n.(type) {
+		case *ast.FuncDecl:
+			bodies = append(bodies, fn.Body)
+		case *ast.FuncLit:
+			bodies = append(bodies, fn.Body)
+		case *ast.CallExpr:
+			goLaunchCallFindings(ctx, fn, innermostBody(bodies, fn), codex, cli)
 		}
 		return true
 	})
 	return codex, cli
 }
 
-func goLaunchCallFindings(ctx *core.FileContext, call *ast.CallExpr, codex, cli map[int]string) {
+// innermostBody returns the function body of bodies that holds n most
+// closely, or nil outside any.
+func innermostBody(bodies []*ast.BlockStmt, n ast.Node) *ast.BlockStmt {
+	var inner *ast.BlockStmt
+	for _, body := range bodies {
+		if body != nil && body.Pos() <= n.Pos() && n.End() <= body.End() && (inner == nil || body.Pos() > inner.Pos()) {
+			inner = body
+		}
+	}
+	return inner
+}
+
+func goLaunchCallFindings(ctx *core.FileContext, call *ast.CallExpr, body *ast.BlockStmt, codex, cli map[int]string) {
 	name := goCallName(call.Fun)
 	if !strings.Contains(name, "Command") {
 		return
 	}
-	values, literals := goCallArguments(call.Args)
+	args := call.Args
+	if call.Ellipsis.IsValid() && len(args) > 0 {
+		last := len(args) - 1
+		args = append(slices.Clone(args[:last]), goSliceElements(body, args[last], call.Pos(), 0)...)
+	}
+	values, literals := goCallArguments(args)
 	line := ctx.GoFileSet.Position(call.Pos()).Line
 	if goCodexLaunchFinding(values, literals, name, line, codex) {
 		return
 	}
 	goCLIlaunchFinding(values, literals, name, line, cli)
+}
+
+// goSliceElements returns the elements a []string expression spread into a
+// call gives before at: a slice literal, append to a slice, or a variable
+// of body with the slice its assignments before at leave in it. An element
+// it cannot follow is left out.
+func goSliceElements(body *ast.BlockStmt, expr ast.Expr, at token.Pos, depth int) []ast.Expr {
+	if depth > 4 {
+		return nil
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CompositeLit:
+		return e.Elts
+	case *ast.CallExpr:
+		if id, ok := e.Fun.(*ast.Ident); !ok || id.Name != "append" || len(e.Args) == 0 {
+			return nil
+		}
+		elems := goSliceElements(body, e.Args[0], at, depth+1)
+		return append(slices.Clone(elems), goAppendedElements(body, e, at, depth)...)
+	case *ast.Ident:
+		return goVariableElements(body, e.Name, at, depth)
+	}
+	return nil
+}
+
+// goAppendedElements returns what an append call adds after its first
+// argument, with a spread last argument followed.
+func goAppendedElements(body *ast.BlockStmt, call *ast.CallExpr, at token.Pos, depth int) []ast.Expr {
+	added := call.Args[1:]
+	if !call.Ellipsis.IsValid() || len(added) == 0 {
+		return added
+	}
+	last := len(added) - 1
+	return append(slices.Clone(added[:last]), goSliceElements(body, added[last], at, depth+1)...)
+}
+
+// goVariableElements follows the assignments to a slice variable of body
+// before at: a new value replaces the elements, append(name, …) adds to them.
+func goVariableElements(body *ast.BlockStmt, name string, at token.Pos, depth int) []ast.Expr {
+	if body == nil {
+		return nil
+	}
+	var elems []ast.Expr
+	set := func(rhs ast.Expr) {
+		if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok && len(call.Args) > 0 {
+			if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "append" {
+				if first, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok && first.Name == name {
+					elems = append(elems, goAppendedElements(body, call, at, depth)...)
+					return
+				}
+			}
+		}
+		elems = goSliceElements(body, rhs, at, depth+1)
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil || n.Pos() >= at {
+			return false
+		}
+		switch s := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for i, lhs := range s.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && id.Name == name && len(s.Lhs) == len(s.Rhs) {
+					set(s.Rhs[i])
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range s.Names {
+				if id.Name == name && i < len(s.Values) {
+					set(s.Values[i])
+				}
+			}
+		}
+		return true
+	})
+	return elems
 }
 
 func goCallName(fun ast.Expr) string {
@@ -863,9 +963,10 @@ func makeEffortFindings(lines []string) map[int]string {
 			}
 			continue
 		}
-		if strings.Contains(line, "\t") {
-			continue
+		if strings.HasPrefix(line, "\t") {
+			continue // a recipe line, read as shell
 		}
+		trim = makeWithoutComment(trim)
 		key, rhs, found := strings.Cut(trim, "?=")
 		if !found {
 			key, rhs, found = strings.Cut(trim, ":=")
@@ -880,6 +981,20 @@ func makeEffortFindings(lines []string) map[int]string {
 		}
 	}
 	return settings
+}
+
+// makeWithoutComment cuts a make line at its comment: a # anywhere, unless a
+// backslash escapes it.
+func makeWithoutComment(line string) string {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '#':
+			return line[:i]
+		}
+	}
+	return line
 }
 
 func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, codex map[int]string) {
@@ -1110,14 +1225,27 @@ func skipWrapperOptions(args []*syntax.Word, i int, wrapper string) int {
 }
 
 func skipEnvAssignments(args []*syntax.Word, i int) int {
-	for i < len(args) {
-		arg, literal := wordValue(args[i])
-		if !literal || !isAssignmentWord(arg) {
-			break
-		}
+	for i < len(args) && envAssignmentWord(args[i]) {
 		i++
 	}
 	return i
+}
+
+// envAssignmentWord reports a NAME=value word for env: its value may be an
+// expansion or quoted, only NAME= has to be a literal at the start.
+func envAssignmentWord(w *syntax.Word) bool {
+	if arg, literal := wordValue(w); literal {
+		return isAssignmentWord(arg)
+	}
+	if len(w.Parts) == 0 {
+		return false
+	}
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	if !ok {
+		return false
+	}
+	name, _, found := strings.Cut(lit.Value, "=")
+	return found && isAssignmentWord(name+"=")
 }
 
 // jsLaunchFindings inspects process launches and their literal command arguments.
@@ -1166,9 +1294,47 @@ func jsLaunchArgv(raw, masked string, open int) ([]string, []bool, bool) {
 			argv, literals = jsConcatValues(raw, masked, span, argv, literals)
 			continue
 		}
+		if jsIdentifier.MatchString(trim) {
+			if values, valueLiterals, ok := jsVariableArgv(raw, masked, trim, span[0]); ok {
+				argv, literals = append(argv, values...), append(literals, valueLiterals...)
+				continue
+			}
+		}
 		value, literal := jsStringValue(trim)
 		argv = append(argv, value)
 		literals = append(literals, literal)
+	}
+	return argv, literals, true
+}
+
+var jsIdentifier = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+
+// jsVariableArgv returns the argv an array variable holds where a launch
+// passes it: the array last assigned to it before, with or without a type,
+// and the values push adds to it between. An args, argv or options array is
+// read where it is written, by jsArgvVariableFindings.
+func jsVariableArgv(raw, masked, name string, before int) ([]string, []bool, bool) {
+	assigned := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*(?::[^=;]*)?=\s*\[`)
+	locs := assigned.FindAllStringIndex(masked[:before], -1)
+	if len(locs) == 0 {
+		return nil, nil, false
+	}
+	loc := locs[len(locs)-1]
+	if jsArgvVariable.MatchString(masked[loc[0]:loc[1]]) {
+		return nil, nil, false
+	}
+	at := loc[1] - 1
+	end := patternkit.MatchingClose(masked, at)
+	if end < 0 || end >= before {
+		return nil, nil, false
+	}
+	argv, literals := jsArrayValues(raw[at:end+1], masked[at:end+1])
+	push := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*\.\s*push\s*\(`)
+	for _, call := range push.FindAllStringIndex(masked[end:before], -1) {
+		ranges, _ := scanCallArgRanges(masked, end+call[1]-1)
+		for _, arg := range ranges {
+			argv, literals = jsAppendConcatArg(raw[arg[0]:arg[1]], masked[arg[0]:arg[1]], argv, literals)
+		}
 	}
 	return argv, literals, true
 }
