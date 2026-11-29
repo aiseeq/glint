@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -96,7 +97,7 @@ var (
 	effortCallPattern         = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
 	jsEffortNullishPattern    = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern         = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
-	jsArgvEffortPattern       = regexp.MustCompile(`(?i)\bconst\s+args\s*=\s*\[[^]]*['"]--effort['"]\s*,\s*['"](low|medium|minimal|none)['"]`)
+	jsArgvVariable            = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[`)
 )
 
 // effortRelevant cheaply rejects files with no effort or codex references.
@@ -1146,17 +1147,7 @@ func jsLaunchFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 			cli[line] = cliLine
 		}
 	}
-	for i, sourceLine := range ctx.Lines {
-		if !lineRelevant(sourceLine) || i >= len(maskedLines) {
-			continue
-		}
-		if match := jsArgvEffortPattern.FindStringSubmatch(sourceLine); match != nil {
-			lineCode := maskedLines[i]
-			if strings.Contains(lineCode, "[") {
-				cli[i+1] = strings.ToLower(match[1])
-			}
-		}
-	}
+	maps.Copy(cli, jsArgvVariableFindings(raw, joined))
 	return codex, cli
 }
 
@@ -1172,6 +1163,7 @@ func jsLaunchArgv(raw, masked string, open int) ([]string, []bool, bool) {
 		if strings.HasPrefix(trim, "[") {
 			values, literal := jsArrayValues(arg, mask)
 			argv, literals = append(argv, values...), append(literals, literal...)
+			argv, literals = jsConcatValues(raw, masked, span, argv, literals)
 			continue
 		}
 		value, literal := jsStringValue(trim)
@@ -1179,6 +1171,81 @@ func jsLaunchArgv(raw, masked string, open int) ([]string, []bool, bool) {
 		literals = append(literals, literal)
 	}
 	return argv, literals, true
+}
+
+// jsConcatValues appends what .concat(...) calls after the array that starts
+// the span add to it: the values of an array argument, or of the array a
+// spread of it would give, and any other argument as one value. Other method
+// calls in the chain, as .filter(Boolean), are passed over.
+func jsConcatValues(raw, masked string, span [2]int, argv []string, literals []bool) ([]string, []bool) {
+	at := span[0] + strings.IndexByte(masked[span[0]:span[1]], '[')
+	end := patternkit.MatchingClose(masked, at)
+	for end > 0 && end < span[1] {
+		rest := masked[end+1 : span[1]]
+		call := jsMethodCall.FindStringSubmatch(rest)
+		if call == nil {
+			break
+		}
+		open := end + len(call[0])
+		ranges, close := scanCallArgRanges(masked, open)
+		if close < 0 {
+			break
+		}
+		end = close
+		if call[1] != "concat" {
+			continue
+		}
+		for _, arg := range ranges {
+			argv, literals = jsAppendConcatArg(raw[arg[0]:arg[1]], masked[arg[0]:arg[1]], argv, literals)
+		}
+	}
+	return argv, literals
+}
+
+// jsAppendConcatArg appends what one concat argument adds to the array: the
+// values of an array, the arguments a spread array literal stands for, the
+// array a spread can give, or else the argument as one value.
+func jsAppendConcatArg(raw, masked string, argv []string, literals []bool) ([]string, []bool) {
+	trim := strings.TrimSpace(masked)
+	if inner, ok := strings.CutPrefix(trim, "..."); ok && strings.HasPrefix(strings.TrimSpace(inner), "[") {
+		at := strings.Index(masked, "...") + 3
+		for _, item := range jsArrayItems(masked[at:]) {
+			argv, literals = jsAppendConcatArg(raw[at+item[0]:at+item[1]], masked[at+item[0]:at+item[1]], argv, literals)
+		}
+		return argv, literals
+	}
+	if branch, branchMask, ok := jsSpreadBranch(raw, masked); ok {
+		values, valueLiterals := jsArrayValues(branch, branchMask)
+		return append(argv, values...), append(literals, valueLiterals...)
+	}
+	if strings.HasPrefix(trim, "[") {
+		values, valueLiterals := jsArrayValues(raw, masked)
+		return append(argv, values...), append(literals, valueLiterals...)
+	}
+	return jsAppendArrayValue(raw, masked, argv, literals)
+}
+
+// jsMethodCall matches a method call that follows an array, up to its opening
+// parenthesis, as .concat( or .filter(.
+var jsMethodCall = regexp.MustCompile(`^\s*\.\s*([\w$]+)\s*\(`)
+
+// jsArgvVariableFindings returns, by line, the effort below high that an argv
+// array kept in args, argv or options passes after --effort; the array is
+// read like the argv of a launch call, from masked code.
+func jsArgvVariableFindings(raw, masked string) map[int]string {
+	out := map[int]string{}
+	for _, loc := range jsArgvVariable.FindAllStringIndex(masked, -1) {
+		open := loc[1] - 1
+		close := patternkit.MatchingClose(masked, open)
+		if close < 0 {
+			continue
+		}
+		argv, literals := jsArrayValues(raw[open:close+1], masked[open:close+1])
+		if _, value := jsLaunchArgumentFindings("claude", argv, literals); value != "" {
+			out[strings.Count(masked[:loc[0]], "\n")+1] = value
+		}
+	}
+	return out
 }
 
 func jsLaunchArgumentFindings(command string, argv []string, literals []bool) (string, string) {
@@ -1216,9 +1283,19 @@ func isEffortCLIName(name string) bool {
 
 func jsArrayValues(raw, masked string) ([]string, []bool) {
 	values, literals := []string{}, []bool{}
+	for _, item := range jsArrayItems(masked) {
+		values, literals = jsAppendArrayValue(raw[item[0]:item[1]], masked[item[0]:item[1]], values, literals)
+	}
+	return values, literals
+}
+
+// jsArrayItems returns the offsets of the elements of the first array literal
+// in masked code, the text between its commas.
+func jsArrayItems(masked string) [][2]int {
+	var items [][2]int
 	open := strings.IndexByte(masked, '[')
 	if open < 0 {
-		return values, literals
+		return items
 	}
 	start, depth := open+1, 0
 	for i := open + 1; i < len(masked); i++ {
@@ -1227,28 +1304,39 @@ func jsArrayValues(raw, masked string) ([]string, []bool) {
 			depth++
 		case ']', '}', ')':
 			if masked[i] == ']' && depth == 0 {
-				values, literals = jsAppendArrayValue(raw[start:i], masked[start:i], values, literals)
-				return values, literals
+				return append(items, [2]int{start, i})
 			}
 			depth--
 		case ',':
 			if depth == 0 {
-				values, literals = jsAppendArrayValue(raw[start:i], masked[start:i], values, literals)
+				items = append(items, [2]int{start, i})
 				start = i + 1
 			}
 		}
 	}
-	return values, literals
+	return items
 }
 
 // jsConditionalLowArg marks an argv element whose expression can give an
 // effort below high; the value follows the mark.
 const jsConditionalLowArg = "\x00conditional-low-effort\x00"
 
+// jsAppendArrayValue appends an argv element. A spread of an array that can
+// pass a low effort appends that array; an element that can be a literal
+// model_reasoning_effort setting below high becomes that literal; another
+// element that can give a low effort carries jsConditionalLowArg.
 func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([]string, []bool) {
-	value, literal := jsStringValue(strings.TrimSpace(raw))
+	if at := strings.Index(masked, "..."); at >= 0 && strings.TrimSpace(masked[:at]) == "" {
+		if branch, branchMask, ok := jsSpreadBranch(raw[at+3:], masked[at+3:]); ok {
+			spread, spreadLiterals := jsArrayValues(branch, branchMask)
+			return append(values, spread...), append(literals, spreadLiterals...)
+		}
+	}
+	value, literal := jsLiteralValue(raw, masked)
 	if !literal {
-		if low := jsLowValue(raw, masked); low != "" {
+		if setting := jsLowCodexSetting(raw, masked); setting != "" {
+			value, literal = setting, true
+		} else if low := jsLowValue(raw, masked); low != "" {
 			value = jsConditionalLowArg + low
 		}
 	}
@@ -1257,34 +1345,195 @@ func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([
 	return values, literals
 }
 
-// jsLowValue returns an effort below high that an expression can give, or "":
-// a literal, either branch of a ternary but not its condition, the right side
-// of ??, || and &&, the inside of parentheses and the argument of a call such
-// as String(x). raw and masked are the same text, masked with literals blanked.
-func jsLowValue(raw, masked string) string {
+// jsTypeKeyword matches the keyword of a type assertion or check, as in 'low'
+// as const or 'low' satisfies Effort.
+var jsTypeKeyword = regexp.MustCompile(`\s(?:as|satisfies)\s`)
+
+// jsTypeAssertionStart returns the offset of a trailing type assertion or
+// check in masked code: the last as or satisfies outside brackets whose type
+// holds no ternary, comma or logical operator outside brackets; or -1.
+func jsTypeAssertionStart(masked string) int {
+	locs := jsTypeKeyword.FindAllStringIndex(masked, -1)
+	for k := len(locs) - 1; k >= 0; k-- {
+		at := locs[k][0]
+		if jsBracketDepth(masked[:at]) != 0 {
+			continue
+		}
+		if typ := masked[locs[k][1]:]; !jsTopLevelOperator(typ) {
+			return at
+		}
+		return -1
+	}
+	return -1
+}
+
+// jsBracketDepth returns how many brackets masked code leaves open.
+func jsBracketDepth(masked string) int {
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		}
+	}
+	return depth
+}
+
+// jsTopLevelOperator tells whether masked code has, outside brackets, an
+// operator a type cannot hold: ?, :, a comma, &&, || or ??.
+func jsTopLevelOperator(masked string) bool {
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		switch c := masked[i]; c {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '?', ':', ',':
+			if depth == 0 {
+				return true
+			}
+		case '&', '|':
+			if depth == 0 && i+1 < len(masked) && masked[i+1] == c {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jsTypeCastEnd returns the offset after a leading cast such as <Effort> or
+// <Level<Effort>> in masked code, or -1.
+func jsTypeCastEnd(masked string) int {
+	if !strings.HasPrefix(masked, "<") {
+		return -1
+	}
+	depth := 0
+	for i := 0; i < len(masked); i++ {
+		switch masked[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// jsAlternatives calls visit with each value an expression can give, until
+// visit returns true: either branch of a ternary but not its condition, the
+// right side of ??, || and &&, the inside of parentheses and the argument of
+// a call such as String(x), without a trailing type assertion. raw and masked
+// are the same text, masked with literals blanked.
+func jsAlternatives(raw, masked string, visit func(raw, masked string) bool) bool {
 	lead := len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
 	raw, masked = raw[lead:], masked[lead:]
 	trimmed := len(strings.TrimRight(masked, " \t\r\n"))
 	raw, masked = raw[:trimmed], masked[:trimmed]
-	if value, literal := jsStringValue(raw); literal {
-		if effortValuePattern.MatchString(value) {
-			return strings.ToLower(value)
+	for {
+		if at := jsTypeAssertionStart(masked); at > 0 {
+			raw, masked = strings.TrimRight(raw[:at], " \t\r\n"), strings.TrimRight(masked[:at], " \t\r\n")
+		} else if end := jsTypeCastEnd(masked); end > 0 {
+			raw, masked = strings.TrimLeft(raw[end:], " \t\r\n"), strings.TrimLeft(masked[end:], " \t\r\n")
+		} else {
+			break
 		}
-		return ""
+	}
+	if _, literal := jsLiteralValue(raw, masked); literal {
+		return visit(raw, masked)
 	}
 	if consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked); ok {
-		if low := jsLowValue(consequent, consequentMask); low != "" {
-			return low
-		}
-		return jsLowValue(alternate, alternateMask)
+		return jsAlternatives(consequent, consequentMask, visit) || jsAlternatives(alternate, alternateMask, visit)
 	}
 	if at := jsTopLevelFallback(masked); at >= 0 {
-		return jsLowValue(raw[at+2:], masked[at+2:])
+		return jsAlternatives(raw[at+2:], masked[at+2:], visit)
 	}
 	if open := jsWholeCallOpen(masked); open >= 0 {
-		return jsLowValue(raw[open+1:len(raw)-1], masked[open+1:len(masked)-1])
+		return jsAlternatives(raw[open+1:len(raw)-1], masked[open+1:len(masked)-1], visit)
 	}
-	return ""
+	return visit(raw, masked)
+}
+
+// jsLowValue returns an effort below high that an expression can give as a
+// literal (jsAlternatives), or "".
+func jsLowValue(raw, masked string) string {
+	low := ""
+	jsAlternatives(raw, masked, func(raw, masked string) bool {
+		if value, literal := jsLiteralValue(raw, masked); literal && effortValuePattern.MatchString(value) {
+			low = strings.ToLower(value)
+			return true
+		}
+		return false
+	})
+	return low
+}
+
+// jsLowCodexSetting returns a literal model_reasoning_effort setting below
+// high that an expression can give, or "".
+func jsLowCodexSetting(raw, masked string) string {
+	setting := ""
+	jsAlternatives(raw, masked, func(raw, masked string) bool {
+		if value, literal := jsLiteralValue(raw, masked); literal && lowCodexSetting(value) {
+			setting = value
+			return true
+		}
+		return false
+	})
+	return setting
+}
+
+// lowCodexSetting tells a codex -c value that sets an effort below high.
+func lowCodexSetting(value string) bool {
+	effort, ok := strings.CutPrefix(strings.ToLower(value), "model_reasoning_effort=")
+	return ok && effortValuePattern.MatchString(strings.Trim(effort, "\"'"))
+}
+
+// jsSpreadBranch returns the array literal of a spread expression to read in
+// place of the spread: one that passes an effort below high, as
+// ...(fast ? ['--effort', 'low'] : []), or else one that sets an effort, so
+// that codex is not taken for running without one.
+func jsSpreadBranch(raw, masked string) (string, string, bool) {
+	if branch, branchMask, ok := jsSpreadBranchWith(raw, masked, true); ok {
+		return branch, branchMask, true
+	}
+	return jsSpreadBranchWith(raw, masked, false)
+}
+
+// jsSpreadBranchWith returns the first array literal a spread expression can
+// give that passes an effort below high (low) or any effort setting.
+func jsSpreadBranchWith(raw, masked string, low bool) (string, string, bool) {
+	var branch, branchMask string
+	found := jsAlternatives(raw, masked, func(raw, masked string) bool {
+		if !strings.HasPrefix(masked, "[") {
+			return false
+		}
+		values, literals := jsArrayValues(raw, masked)
+		for i, value := range values {
+			if !literals[i] {
+				continue
+			}
+			next, nextLiteral := "", i+1 < len(values) && literals[i+1]
+			if nextLiteral {
+				next = values[i+1]
+			}
+			sets := effortArgumentValue(value, next, nextLiteral) != "" || lowCodexSetting(value)
+			if !low {
+				sets = value == "--effort" || strings.HasPrefix(value, "--effort=") ||
+					strings.HasPrefix(strings.ToLower(value), "model_reasoning_effort=")
+			}
+			if sets {
+				branch, branchMask = raw, masked
+				return true
+			}
+		}
+		return false
+	})
+	return branch, branchMask, found
 }
 
 // jsTopLevelFallback returns the offset of the last top-level ??, || or && of
@@ -1423,6 +1672,18 @@ func scanCallArgRanges(source string, open int) ([][2]int, int) {
 		}
 	}
 	return nil, -1
+}
+
+// jsLiteralValue returns the value of an expression that is one string
+// literal: its masked text is blank between the quotes, unlike
+// 'low' as 'low' or 'a' + 'b'.
+func jsLiteralValue(raw, masked string) (string, bool) {
+	value, literal := jsStringValue(raw)
+	inner := strings.TrimSpace(masked)
+	if !literal || len(inner) < 2 || strings.TrimSpace(inner[1:len(inner)-1]) != "" {
+		return value, false
+	}
+	return value, true
 }
 
 // jsStringValue decodes one quoted JavaScript string literal.
