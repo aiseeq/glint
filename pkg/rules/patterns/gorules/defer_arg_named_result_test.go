@@ -1,0 +1,62 @@
+package gorules
+
+import (
+	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
+	"github.com/stretchr/testify/require"
+)
+
+// Arguments of a deferred call are evaluated at the defer statement, so a
+// named result passed to it is the value at that moment, not the one the
+// function returns.
+func TestDeferArgNamedResult(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{name: "minimal: return with a value sets the result after defer", body: `func run() (err error) { defer finish(err); return errors.New("x") }`, want: true},
+		{name: "result assigned after defer", body: `func run() (err error) { defer finish(err); err = do(); return }`, want: true},
+		{name: "method call with the result among arguments", body: `func (r *recorder) run() (err error) { defer r.end("f", err); err = do(); return err }`, want: true},
+		{name: "result inside an argument expression", body: `func run() (err error) { defer report(err != nil); return do() }`, want: true},
+		{name: "result of another type", body: `func count() (n int) { defer record(n); n = 5; return }`, want: true},
+		{name: "result set by := in an if after defer", body: `func run() (err error) { defer finish(err); if err = do(); err != nil { return }; return nil }`, want: true},
+		{name: "closure reads the result when it runs", body: `func run() (err error) { defer func() { finish(err) }(); return do() }`},
+		{name: "pointer to the result", body: `func run() (err error) { defer finishPtr(&err); return do() }`},
+		{name: "result not changed after defer", body: `func run() (err error) { err = do(); defer finish(err); return }`},
+		{name: "return of the result itself", body: `func run() (err error) { err = do(); defer finish(err); return err }`},
+		{name: "shadowing variable of the same name", body: `func run() (err error) { if err := do(); err != nil { defer finish(err); return err }; return nil }`},
+		{name: "unnamed results", body: `func run() error { err := do(); defer finish(err); return nil }`},
+		{name: "assignment only inside a later closure that never runs before return", body: `func run() (err error) { defer finish(err); keep(func() { err = do() }); return }`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `package p
+
+import "errors"
+
+var _ = errors.New
+
+type recorder struct{}
+
+func (r *recorder) end(string, error) {}
+func finish(error)                   {}
+func finishPtr(*error)               {}
+func report(bool)                    {}
+func record(int)                     {}
+func keep(func())                    {}
+func do() error                      { return nil }
+
+` + tc.body + "\n"
+			violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": source})
+			if tc.want {
+				require.Len(t, violations, 1, tc.name+"\n"+source)
+				require.Equal(t, "defer-arg-named-result", violations[0].Rule)
+				require.Equal(t, 17, violations[0].Line, tc.name)
+				return
+			}
+			require.Empty(t, violations, tc.name)
+		})
+	}
+}
