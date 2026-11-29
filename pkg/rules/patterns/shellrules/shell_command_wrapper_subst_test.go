@@ -3,8 +3,9 @@ package shellrules
 import "testing"
 
 // A word with a command substitution, $(...) or backquotes, is one word even
-// with blanks inside, so env NAME=$(id -u) curl runs curl; and a -- that is
-// the value of a sudo option still ends sudo's options.
+// with blanks inside, so env NAME=$(id -u) curl runs curl. A -- that is the
+// value of a sudo option does not end its options, but sudo, like its
+// parse_args.c, takes no VAR=value after a word -- and runs that word.
 func TestShellWrapperSubstitutionWords(t *testing.T) {
 	shellWanted(t, "shell-failure-fallback-value", "wrap.sh", `#!/bin/bash
 a=$(env UID_=$(id -u) curl -s http://x || echo 0) # want
@@ -16,11 +17,20 @@ f=$(env A=${B:-x y} curl -s http://x || echo 0) # want
 g=$(sudo -u -- FOO=1 curl -s http://x || echo 0)
 h=$(sudo -u root -- FOO=1 curl -s http://x || echo 0)
 i=$(sudo -u -- curl -s http://x || echo 0) # want
-echo "$a $b $c $d $e $f $g $h $i"
+j=$(sudo -u -- -n curl -s http://x || echo 0) # want
+k=$(sudo -u -- -- curl -s http://x || echo 0) # want
+l=$(sudo -u -- -E FOO=1 curl -s http://x || echo 0) # want
+m=$(sudo -g -- -u root FOO=1 curl -s http://x || echo 0) # want
+echo "$a $b $c $d $e $f $g $h $i $j $k $l $m"
 `)
 	shellWanted(t, "shell-pipeline-or-true-hides-producer", "pt.sh", `#!/bin/bash
 set -o pipefail
 env U=$(id -u) grep x /f | grep -q y || true
 env U=$(id -u) curl -s http://x | grep -q y || true # want
+sudo -u -- -n grep x /f | grep -q y || true
+sudo -u -- -n curl -s http://x | grep -q y || true # want
+`)
+	shellWanted(t, "shell-status-of-pipe-tail", "tail.sh", `#!/bin/bash
+sudo -u -- -n git log | sort # want
 `)
 }

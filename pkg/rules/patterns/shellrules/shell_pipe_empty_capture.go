@@ -657,17 +657,13 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 		switch {
 		case option == "--":
 			return i + 1, true // the command, even FOO=1, follows
-		case sudoAssignment(option):
-			i++
+		case sudoAssignment(option) && words[i-1] != "--":
+			i++ // sudo takes no VAR=value after a word --, even an option value
 		case strings.HasPrefix(option, "-"):
 			if sudoRunsNothing(option) {
 				return i, false
 			}
-			n := optionWords(option, sudoOptionTakesValue)
-			if n == 2 && i+1 < len(words) && words[i+1] == "--" {
-				return i + 2, true // -- as an option value still ends the options
-			}
-			i += n
+			i += optionWords(option, sudoOptionTakesValue)
 		default:
 			return i, true
 		}
