@@ -155,3 +155,22 @@ func (b *JsBrackets) EnclosingParen(open int) (int, bool) {
 	}
 	return o.pos, true
 }
+
+// MatchingClose returns the offset of the bracket that closes the one at open
+// in code whose literals are masked, or -1. Any of ( [ { opens and any of
+// ) ] } closes.
+func MatchingClose(code string, open int) int {
+	depth := 0
+	for i := open; i < len(code); i++ {
+		switch code[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}

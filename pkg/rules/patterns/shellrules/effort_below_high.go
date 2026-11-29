@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -96,7 +97,7 @@ var (
 	effortCallPattern         = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
 	jsEffortNullishPattern    = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern         = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
-	jsArgvEffortPattern       = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[[^]]*['"]--effort['"]\s*,\s*['"](low|medium|minimal|none)['"]`)
+	jsArgvVariable            = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[`)
 )
 
 // effortRelevant cheaply rejects files with no effort or codex references.
@@ -1146,17 +1147,7 @@ func jsLaunchFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 			cli[line] = cliLine
 		}
 	}
-	for i, sourceLine := range ctx.Lines {
-		if !lineRelevant(sourceLine) || i >= len(maskedLines) {
-			continue
-		}
-		if match := jsArgvEffortPattern.FindStringSubmatch(sourceLine); match != nil {
-			lineCode := maskedLines[i]
-			if strings.Contains(lineCode, "[") {
-				cli[i+1] = strings.ToLower(match[1])
-			}
-		}
-	}
+	maps.Copy(cli, jsArgvVariableFindings(raw, joined))
 	return codex, cli
 }
 
@@ -1184,20 +1175,25 @@ func jsLaunchArgv(raw, masked string, open int) ([]string, []bool, bool) {
 
 // jsConcatValues appends what .concat(...) calls after the array that starts
 // the span add to it: the values of an array argument, or of the array a
-// spread of it would give, and any other argument as one value.
+// spread of it would give, and any other argument as one value. Other method
+// calls in the chain, as .filter(Boolean), are passed over.
 func jsConcatValues(raw, masked string, span [2]int, argv []string, literals []bool) ([]string, []bool) {
 	at := span[0] + strings.IndexByte(masked[span[0]:span[1]], '[')
-	end := jsMatchingClose(masked, at)
+	end := patternkit.MatchingClose(masked, at)
 	for end > 0 && end < span[1] {
 		rest := masked[end+1 : span[1]]
-		call := strings.TrimLeft(rest, " \t\r\n")
-		if !strings.HasPrefix(call, ".concat(") {
+		call := jsMethodCall.FindStringSubmatch(rest)
+		if call == nil {
 			break
 		}
-		open := end + 1 + len(rest) - len(call) + len(".concat")
+		open := end + len(call[0])
 		ranges, close := scanCallArgRanges(masked, open)
 		if close < 0 {
 			break
+		}
+		end = close
+		if call[1] != "concat" {
+			continue
 		}
 		for _, arg := range ranges {
 			argRaw, argMask := raw[arg[0]:arg[1]], masked[arg[0]:arg[1]]
@@ -1213,27 +1209,31 @@ func jsConcatValues(raw, masked string, span [2]int, argv []string, literals []b
 			}
 			argv, literals = jsAppendArrayValue(argRaw, argMask, argv, literals)
 		}
-		end = close
 	}
 	return argv, literals
 }
 
-// jsMatchingClose returns the offset of the bracket that closes the one at
-// open in masked source, or -1.
-func jsMatchingClose(masked string, open int) int {
-	depth := 0
-	for i := open; i < len(masked); i++ {
-		switch masked[i] {
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
-			if depth == 0 {
-				return i
-			}
+// jsMethodCall matches a method call that follows an array, up to its opening
+// parenthesis, as .concat( or .filter(.
+var jsMethodCall = regexp.MustCompile(`^\s*\.\s*([\w$]+)\s*\(`)
+
+// jsArgvVariableFindings returns, by line, the effort below high that an argv
+// array kept in args, argv or options passes after --effort; the array is
+// read like the argv of a launch call, from masked code.
+func jsArgvVariableFindings(raw, masked string) map[int]string {
+	out := map[int]string{}
+	for _, loc := range jsArgvVariable.FindAllStringIndex(masked, -1) {
+		open := loc[1] - 1
+		close := patternkit.MatchingClose(masked, open)
+		if close < 0 {
+			continue
+		}
+		argv, literals := jsArrayValues(raw[open:close+1], masked[open:close+1])
+		if _, value := jsLaunchArgumentFindings("claude", argv, literals); value != "" {
+			out[strings.Count(masked[:loc[0]], "\n")+1] = value
 		}
 	}
-	return -1
+	return out
 }
 
 func jsLaunchArgumentFindings(command string, argv []string, literals []bool) (string, string) {
@@ -1341,11 +1341,14 @@ func jsAlternatives(raw, masked string, visit func(raw, masked string) bool) boo
 	raw, masked = raw[lead:], masked[lead:]
 	trimmed := len(strings.TrimRight(masked, " \t\r\n"))
 	raw, masked = raw[:trimmed], masked[:trimmed]
-	if loc := jsTypeAssertion.FindStringIndex(masked); loc != nil {
-		raw, masked = raw[:loc[0]], masked[:loc[0]]
-	}
-	if loc := jsTypeCast.FindStringIndex(masked); loc != nil {
-		raw, masked = raw[loc[1]:], masked[loc[1]:]
+	for {
+		if loc := jsTypeAssertion.FindStringIndex(masked); loc != nil {
+			raw, masked = raw[:loc[0]], masked[:loc[0]]
+		} else if loc := jsTypeCast.FindStringIndex(masked); loc != nil {
+			raw, masked = raw[loc[1]:], masked[loc[1]:]
+		} else {
+			break
+		}
 	}
 	if _, literal := jsStringValue(raw); literal {
 		return visit(raw, masked)

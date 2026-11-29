@@ -356,7 +356,7 @@ func dFunctionBindings(f patternkit.JsFlat, fn patternkit.JsFunc, body string, r
 	if open < 0 {
 		return bindings
 	}
-	close := dMatchingClose(head, open)
+	close := patternkit.MatchingClose(head, open)
 	if close < 0 {
 		return bindings
 	}
@@ -370,7 +370,7 @@ func dFunctionBindings(f patternkit.JsFlat, fn patternkit.JsFunc, body string, r
 		}
 		info := paramInfo{name: m[1], typ: m[2]}
 		if brace := strings.IndexByte(param, '{'); brace >= 0 {
-			if end := dMatchingClose(param, brace); end > brace {
+			if end := patternkit.MatchingClose(param, brace); end > brace {
 				info.object = param[brace+1 : end]
 			}
 		}
@@ -436,22 +436,6 @@ func dPropNames(body string) map[string]bool {
 		props[p[1]] = true
 	}
 	return props
-}
-
-func dMatchingClose(s string, open int) int {
-	depth := 0
-	for i := open; i < len(s); i++ {
-		switch s[i] {
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
 }
 
 func dSplitParams(s string) []string {
