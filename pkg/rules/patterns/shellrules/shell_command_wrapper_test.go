@@ -37,3 +37,24 @@ echo "$a $b $c $d $e"
 out=$(timeout 30s git log | sort); [ -z "$out" ] && echo clean # want
 `)
 }
+
+// sudo -l lists a command and runs nothing; an assignment after sudo is the
+// environment of the command after it; short options run together
+// (-nu root, -ps KILL) and -- before the duration of timeout still lead to
+// the command.
+func TestShellWrapperSkipListAssignmentsAndJoinedOptions(t *testing.T) {
+	shellWanted(t, "shell-failure-fallback-value", "wrap.sh", `#!/bin/bash
+a=$(sudo -l curl || echo 0)
+b=$(sudo -u root -l curl || echo 0)
+c=$(sudo FOO=1 curl -s http://x || echo 0) # want
+d=$(sudo HTTPS_PROXY=http://p wget -qO- http://x || echo 0) # want
+e=$(sudo -nu root curl -s http://x || echo 0) # want
+f=$(timeout -ps KILL 5 curl -s http://x || echo 0) # want
+g=$(timeout -- 5 curl -s http://x || echo 0) # want
+echo "$a $b $c $d $e $f $g"
+`)
+	shellWanted(t, "shell-status-of-pipe-tail", "cap.sh", `#!/bin/bash
+out=$(sudo -l git | sort); [ -z "$out" ] && echo clean
+out=$(sudo FOO=1 git log | sort); [ -z "$out" ] && echo clean # want
+`)
+}

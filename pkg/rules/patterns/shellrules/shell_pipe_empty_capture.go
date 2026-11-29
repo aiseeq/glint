@@ -543,11 +543,15 @@ func skipCommandWrapper(words []string, i int) (int, bool) {
 		}
 		return skipSimpleWrapper(words, i), true
 	case "timeout":
-		return skipTimedWrapper(words, i, map[string]bool{"-k": true, "--kill-after": true, "-s": true, "--signal": true, "-p": false, "--preserve-status": false, "-f": false, "--foreground": false}), true
+		return skipTimedWrapper(words, i, timeoutOptionTakesValue, true), true
 	case "nice":
-		return skipTimedWrapper(words, i, map[string]bool{"-n": true, "--adjustment": true}), true
+		return skipTimedWrapper(words, i, niceOptionTakesValue, false), true
 	case "sudo":
-		return skipSudoWrapper(words, i), true
+		next, runs := skipSudoWrapper(words, i)
+		if !runs {
+			return i, false
+		}
+		return next, true
 	case "env":
 		return skipEnvWrapper(words, i), true
 	default:
@@ -555,15 +559,54 @@ func skipCommandWrapper(words []string, i int) (int, bool) {
 	}
 }
 
-func skipTimedWrapper(words []string, i int, takesValue map[string]bool) int {
+func timeoutOptionTakesValue(option string) bool {
+	return option == "-k" || option == "--kill-after" || option == "-s" || option == "--signal"
+}
+
+func niceOptionTakesValue(option string) bool {
+	return option == "-n" || option == "--adjustment"
+}
+
+// optionWords tells how many words an option takes with its value: -u root
+// and the cluster -nu root take two, -sKILL, --user=root and -n take one.
+// A cluster ends at a digit, as in nice -5.
+func optionWords(option string, takesValue func(string) bool) int {
+	if takesValue(option) {
+		return 2
+	}
+	if strings.HasPrefix(option, "--") {
+		return 1
+	}
+	for k := 1; k < len(option); k++ {
+		c := option[k]
+		if c >= '0' && c <= '9' {
+			return 1
+		}
+		if takesValue("-" + string(c)) {
+			if k == len(option)-1 {
+				return 2
+			}
+			return 1
+		}
+	}
+	return 1
+}
+
+// skipTimedWrapper skips the options of timeout or nice and the duration of
+// timeout, which follows its options even after --.
+func skipTimedWrapper(words []string, i int, takesValue func(string) bool, duration bool) int {
 	i++
 	for i < len(words) {
 		option := words[i]
 		if option == "--" {
-			return i + 1
+			i++
+			if duration && i < len(words) && wrapperDuration.MatchString(words[i]) {
+				i++
+			}
+			return i
 		}
-		if takesValue[option] {
-			i += 2
+		if strings.HasPrefix(option, "-") && !wrapperDuration.MatchString(option) {
+			i += optionWords(option, takesValue)
 			continue
 		}
 		if strings.HasPrefix(option, "-") {
@@ -606,19 +649,46 @@ func skipSimpleWrapper(words []string, i int) int {
 	return i
 }
 
-func skipSudoWrapper(words []string, i int) int {
+// skipSudoWrapper skips the options of sudo and the assignments of the
+// environment it gives the command. It tells false for -l and -e, with which
+// sudo lists or edits and runs no command.
+func skipSudoWrapper(words []string, i int) (int, bool) {
 	i++
 	for i < len(words) && strings.HasPrefix(words[i], "-") && words[i] != "--" {
 		option := words[i]
-		i++
-		if sudoOptionTakesValue(option) || strings.HasPrefix(option, "-i") && strings.Contains(option, "u") {
-			i++
+		if sudoRunsNothing(option) {
+			return i, false
 		}
+		i += optionWords(option, sudoOptionTakesValue)
 	}
 	if i < len(words) && words[i] == "--" {
 		i++
 	}
-	return i
+	for i < len(words) && wordIsAssignment(words[i]) {
+		i++
+	}
+	return i, true
+}
+
+// sudoRunsNothing tells -l, -e and their long forms, alone or in a cluster of
+// short options before any option with a value.
+func sudoRunsNothing(option string) bool {
+	if option == "--list" || option == "--edit" {
+		return true
+	}
+	if strings.HasPrefix(option, "--") {
+		return false
+	}
+	for k := 1; k < len(option); k++ {
+		c := option[k]
+		if c == 'l' || c == 'e' {
+			return true
+		}
+		if sudoOptionTakesValue("-" + string(c)) {
+			return false
+		}
+	}
+	return false
 }
 
 var wrapperDuration = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)[smhd]?$`)
