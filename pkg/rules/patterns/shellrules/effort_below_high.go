@@ -837,7 +837,8 @@ func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, co
 }
 
 func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settings map[int]string) {
-	if assign.Name != nil && strings.Contains(strings.ToLower(assign.Name.Value), "effort") && assign.Value != nil {
+	named := assign.Name != nil && effortVariable(assign.Name.Value)
+	if named && assign.Value != nil {
 		if value, literal := wordValue(assign.Value); literal {
 			if low := literalEffort(value); low != "" {
 				settings[unit.LineAt(int(assign.Pos().Offset()))] = low
@@ -849,7 +850,7 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 	}
 	syntax.Walk(assign.Value, func(child syntax.Node) bool {
 		param, ok := child.(*syntax.ParamExp)
-		if ok && isDefaultExpansion(param) && param.Exp.Word != nil {
+		if ok && isDefaultExpansion(param) && param.Exp.Word != nil && (named || param.Param != nil && effortVariable(param.Param.Value)) {
 			if value, literal := wordValue(param.Exp.Word); literal {
 				if low := literalEffort(value); low != "" {
 					settings[unit.LineAt(int(param.Pos().Offset()))] = low
@@ -860,13 +861,19 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 	})
 }
 
+// effortVariable tells a variable that holds an effort by its name: a low
+// priority or a verbosity of none sets no effort.
+func effortVariable(name string) bool {
+	return strings.Contains(strings.ToLower(name), "effort")
+}
+
 func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings, codex map[int]string) {
 	words, literals := shellCallWords(call)
 	if len(words) > 0 && literals[0] && words[0] == ":" {
 		for _, arg := range call.Args[1:] {
 			syntax.Walk(arg, func(node syntax.Node) bool {
 				param, ok := node.(*syntax.ParamExp)
-				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil {
+				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil && param.Param != nil && effortVariable(param.Param.Value) {
 					if raw, literal := wordValue(param.Exp.Word); literal {
 						if value := literalEffort(raw); value != "" {
 							settings[unit.LineAt(int(param.Pos().Offset()))] = value
