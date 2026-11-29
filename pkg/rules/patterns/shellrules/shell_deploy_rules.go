@@ -563,7 +563,7 @@ var envPrefix = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*
 func commandWord(command string) string {
 	command = patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(command), "")
 	command = envPrefix.ReplaceAllString(command, "")
-	words := strings.Fields(command)
+	words := quotedFields(command)
 	for i := 0; i < len(words); {
 		next, wrapped := skipCommandWrapper(words, i)
 		if !wrapped {
@@ -572,6 +572,39 @@ func commandWord(command string) string {
 		i = next
 	}
 	return ""
+}
+
+// quotedFields splits a command at its unquoted blanks: FOO="a b" stays one
+// word.
+func quotedFields(command string) []string {
+	var words []string
+	var quote byte
+	start := -1
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if quote == 0 && (c == ' ' || c == '\t' || c == '\n') {
+			if start >= 0 {
+				words = append(words, command[start:i])
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+		switch {
+		case quote != 0 && c == quote:
+			quote = 0
+		case c == '\\' && quote != '\'':
+			i++
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		}
+	}
+	if start >= 0 {
+		words = append(words, command[start:])
+	}
+	return words
 }
 
 // pipeElements splits a command at its unquoted pipes outside groups and

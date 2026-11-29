@@ -520,6 +520,9 @@ func wrappedCommand(args []*syntax.Word) string {
 	words := make([]string, len(args))
 	for i, arg := range args {
 		words[i] = wordLit(arg)
+		if words[i] == "" {
+			words[i] = assignmentPrefix(arg)
+		}
 	}
 	i := 0
 	for i < len(words) {
@@ -600,26 +603,21 @@ func skipTimedWrapper(words []string, i int, takesValue func(string) bool, durat
 		option := words[i]
 		if option == "--" {
 			i++
-			if duration && i < len(words) && wrapperDuration.MatchString(words[i]) {
-				i++
-			}
-			return i
+			break
 		}
-		if strings.HasPrefix(option, "-") && !wrapperDuration.MatchString(option) {
-			i += optionWords(option, takesValue)
-			continue
+		if !strings.HasPrefix(option, "-") {
+			break
 		}
-		if strings.HasPrefix(option, "-") {
-			i++
-			continue
-		}
-		// timeout's duration (5, 1.5, 30s, 2m) and nice's optional numeric
-		// adjustment precede the command.
 		if wrapperDuration.MatchString(option) {
-			i++
+			i++ // nice -5
 			continue
 		}
-		break
+		i += optionWords(option, takesValue)
+	}
+	// timeout takes one duration (5, 1.5, 30s, 2m), then the command; a word
+	// after nice's options is the command.
+	if duration && i < len(words) && wrapperDuration.MatchString(words[i]) {
+		i++
 	}
 	return i
 }
@@ -654,18 +652,21 @@ func skipSimpleWrapper(words []string, i int) int {
 // sudo lists or edits and runs no command.
 func skipSudoWrapper(words []string, i int) (int, bool) {
 	i++
-	for i < len(words) && strings.HasPrefix(words[i], "-") && words[i] != "--" {
+	for i < len(words) {
 		option := words[i]
-		if sudoRunsNothing(option) {
-			return i, false
+		switch {
+		case option == "--":
+			return i + 1, true // the command, even FOO=1, follows
+		case wordIsAssignment(option):
+			i++
+		case strings.HasPrefix(option, "-"):
+			if sudoRunsNothing(option) {
+				return i, false
+			}
+			i += optionWords(option, sudoOptionTakesValue)
+		default:
+			return i, true
 		}
-		i += optionWords(option, sudoOptionTakesValue)
-	}
-	if i < len(words) && words[i] == "--" {
-		i++
-	}
-	for i < len(words) && wordIsAssignment(words[i]) {
-		i++
 	}
 	return i, true
 }
@@ -728,9 +729,23 @@ func envOptionTakesValue(option string) bool {
 	return option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"
 }
 
+var assignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
 func wordIsAssignment(word string) bool {
-	_, _, assignment := strings.Cut(word, "=")
-	return assignment
+	return assignmentName.MatchString(word)
+}
+
+// assignmentPrefix returns NAME= of an assignment whose value is not a
+// literal, as FOO="$X", or "".
+func assignmentPrefix(w *syntax.Word) string {
+	if len(w.Parts) == 0 {
+		return ""
+	}
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	if !ok {
+		return ""
+	}
+	return assignmentName.FindString(lit.Value)
 }
 
 func producerErrorsDiscarded(stmt *syntax.Stmt) bool {
