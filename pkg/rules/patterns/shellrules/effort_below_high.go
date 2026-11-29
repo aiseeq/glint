@@ -689,15 +689,31 @@ func goConstValueSpec(file *ast.File, spec *ast.ValueSpec) bool {
 		}
 		for _, item := range gen.Specs {
 			if item == spec {
-				for _, name := range spec.Names {
-					if strings.HasPrefix(strings.ToLower(name.Name), "effort") {
-						return true
-					}
-				}
+				return goLevelNameConst(spec)
 			}
 		}
 	}
 	return false
+}
+
+// goLevelNameConst tells a constant that names the level it holds, as
+// EffortLow = "low" or ReasoningEffortMedium = "medium" in a list of levels,
+// from a default such as effortDefault = "low" that sets the effort.
+func goLevelNameConst(spec *ast.ValueSpec) bool {
+	for k, name := range spec.Names {
+		if k >= len(spec.Values) {
+			return false
+		}
+		literal, ok := spec.Values[k].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return false
+		}
+		value, err := strconv.Unquote(literal.Value)
+		if err != nil || value == "" || !strings.HasSuffix(strings.ToLower(name.Name), strings.ToLower(value)) {
+			return false
+		}
+	}
+	return len(spec.Names) > 0
 }
 
 func goSettingLiteral(expr ast.Expr) string {
@@ -893,7 +909,7 @@ func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings
 		shellCLIArguments(call, command, words, literals, line, settings)
 	}
 	if words[command] == "codex" {
-		shellCodexArguments(words, literals, command, line, codex)
+		shellCodexArguments(call, words, literals, command, line, codex)
 	}
 }
 
@@ -908,6 +924,11 @@ func shellCallWords(call *syntax.CallExpr) ([]string, []bool) {
 func shellCLIArguments(call *syntax.CallExpr, command int, words []string, literals []bool, line int, settings map[int]string) {
 	for i := command + 1; i < len(words); i++ {
 		if !literals[i] {
+			if strings.HasPrefix(shellWordLiteralPrefix(call.Args[i]), "--effort=") {
+				if low := shellWordFallback(call.Args[i]); low != "" {
+					settings[line] = low
+				}
+			}
 			continue
 		}
 		nextLiteral := i+1 < len(words) && literals[i+1]
@@ -925,15 +946,52 @@ func shellCLIArguments(call *syntax.CallExpr, command int, words []string, liter
 	}
 }
 
-func shellCodexArguments(words []string, literals []bool, command, line int, codex map[int]string) {
+func shellCodexArguments(call *syntax.CallExpr, words []string, literals []bool, command, line int, codex map[int]string) {
 	idx, sub := codexSubcommand(words, literals, command+1)
 	if idx < 0 || (sub != "exec" && sub != "e") || hasArg(words[command+1:], literals[command+1:], "--help") || hasArg(words[command+1:], literals[command+1:], "-h") {
 		return
+	}
+	for i := command + 1; i+1 < len(words); i++ {
+		if !literals[i] || (words[i] != "-c" && words[i] != "--config") || literals[i+1] {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(shellWordLiteralPrefix(call.Args[i+1])), "model_reasoning_effort=") {
+			if low := shellWordFallback(call.Args[i+1]); low != "" {
+				codex[line] = codexEffortMessage(low, true)
+				return
+			}
+		}
 	}
 	value, explicit := shellCodexOptions(words, literals, command+1)
 	if message := codexEffortMessage(value, explicit); message != "" {
 		codex[line] = message
 	}
+}
+
+// shellWordLiteralPrefix returns the literal text a word starts with, inside
+// double quotes too: --effort= of --effort="${E:-low}".
+func shellWordLiteralPrefix(word *syntax.Word) string {
+	var b strings.Builder
+	var parts func([]syntax.WordPart) bool
+	parts = func(list []syntax.WordPart) bool {
+		for _, part := range list {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				b.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				b.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				if !parts(p.Parts) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	parts(word.Parts)
+	return b.String()
 }
 
 // shellWordFallback returns a low default nested in a shell parameter expansion.
@@ -1157,9 +1215,32 @@ func jsConditionalHasLowEffort(raw, masked string) bool {
 	}
 	consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked)
 	if !ok {
+		if at := jsTopLevelFallback(masked); at >= 0 {
+			return jsConditionalHasLowEffort(raw[at+2:], masked[at+2:])
+		}
 		return false
 	}
 	return jsConditionalHasLowEffort(consequent, consequentMask) || jsConditionalHasLowEffort(alternate, alternateMask)
+}
+
+// jsTopLevelFallback returns the offset of the last top-level ?? or || of an
+// expression, whose right side stands for a missing value, or -1.
+func jsTopLevelFallback(masked string) int {
+	depth, at := 0, -1
+	for i := 0; i+1 < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '?', '|':
+			if depth == 0 && masked[i+1] == masked[i] {
+				at = i
+				i++
+			}
+		}
+	}
+	return at
 }
 
 // jsConditionalBranches returns the branches of a top-level ternary. Offsets
