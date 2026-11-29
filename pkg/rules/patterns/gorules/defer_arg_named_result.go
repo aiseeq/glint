@@ -118,15 +118,7 @@ func deferredResultArgs(info *types.Info, call *ast.CallExpr, results []types.Ob
 // for it is another expression. Closures called on the spot or deferred run
 // within the function and count; their own returns do not.
 func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, results []types.Object, deferStmt *ast.DeferStmt) bool {
-	from := deferStmt.End()
-	patternkit.InspectOwnBody(body, func(n ast.Node) {
-		switch n.(type) {
-		case *ast.ForStmt, *ast.RangeStmt:
-			if n.Pos() < from && deferStmt.Pos() >= n.Pos() && deferStmt.End() <= n.End() {
-				from = n.Pos()
-			}
-		}
-	})
+	from := repeatFrom(info, body, deferStmt)
 	index := slices.Index(results, obj)
 	isObj := func(expr ast.Expr) bool {
 		id, ok := ast.Unparen(expr).(*ast.Ident)
@@ -142,6 +134,8 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 			set = slices.ContainsFunc(x.Lhs, isObj)
 		case *ast.IncDecStmt:
 			set = isObj(x.X)
+		case *ast.RangeStmt:
+			set = isObj(x.Key) || isObj(x.Value) // := declares other objects
 		case *ast.UnaryExpr:
 			set = x.Op == token.AND && isObj(x.X)
 		case *ast.ReturnStmt:
@@ -157,6 +151,92 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 		}
 	})
 	return set
+}
+
+// repeatFrom returns where the code that runs after the defer starts: the
+// end of the defer, or the repeated part of the outermost loop around it that
+// goes on after it, past the init of a for, which runs once. A return, a
+// panic or a break right after the defer in its block leaves the loops it
+// leaves.
+func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
+	path := pathTo(body, deferStmt)
+	repeated := len(path)
+	if len(path) > 0 {
+		for _, stmt := range stmtsAfter(path[len(path)-1], deferStmt) {
+			repeated = min(repeated, loopsLeftBy(info, path, stmt))
+		}
+	}
+	for _, n := range path[:repeated] {
+		switch loop := n.(type) {
+		case *ast.ForStmt:
+			if loop.Init != nil {
+				return loop.Init.End()
+			}
+			return loop.Pos()
+		case *ast.RangeStmt:
+			return loop.Pos()
+		}
+	}
+	return deferStmt.End()
+}
+
+// stmtsAfter returns the statements that follow target in the statement list
+// of parent.
+func stmtsAfter(parent ast.Node, target ast.Stmt) []ast.Stmt {
+	var list []ast.Stmt
+	switch p := parent.(type) {
+	case *ast.BlockStmt:
+		list = p.List
+	case *ast.CaseClause:
+		list = p.Body
+	case *ast.CommClause:
+		list = p.Body
+	}
+	if at := slices.Index(list, target); at >= 0 {
+		return list[at+1:]
+	}
+	return nil
+}
+
+// loopsLeftBy returns how many of the outer nodes of path keep running after
+// stmt: none after a return or a panic, those outside its target after a
+// break, all after anything else.
+func loopsLeftBy(info *types.Info, path []ast.Node, stmt ast.Stmt) int {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt:
+		return 0
+	case *ast.ExprStmt:
+		if call, ok := s.X.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+				if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() == "panic" {
+					return 0
+				}
+			}
+		}
+	case *ast.BranchStmt:
+		if s.Tok == token.BREAK {
+			return breakTarget(path, s.Label)
+		}
+	}
+	return len(path)
+}
+
+// breakTarget returns the index in path of the statement a break leaves: the
+// one its label names, or the innermost for, range, switch or select.
+func breakTarget(path []ast.Node, label *ast.Ident) int {
+	for i := len(path) - 1; i >= 0; i-- {
+		if label != nil {
+			if l, ok := path[i].(*ast.LabeledStmt); ok && l.Label.Name == label.Name {
+				return i + 1
+			}
+			continue
+		}
+		switch path[i].(type) {
+		case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			return i
+		}
+	}
+	return len(path)
 }
 
 // inspectRunBody visits the nodes of a function body that run as part of it:

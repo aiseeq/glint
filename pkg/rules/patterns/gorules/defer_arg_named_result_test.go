@@ -45,6 +45,19 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "function literal with a shadowing result of its own", body: `func run() (err error) { err = do(); defer finish(err); _ = func() error { err := do(); return err }; return }`},
 		{name: "function literal whose named result is not changed after defer", body: `func run() { _ = func() (err error) { err = do(); defer finish(err); return err } }`},
 		{name: "assignment only inside a later closure that never runs before return", body: `func run() (err error) { defer finish(err); keep(func() { err = do() }); return }`},
+		{name: "defer in a loop with a conditional break, set again on the next pass", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); if c { break } }; return }`, want: true},
+		{name: "break after defer leaves a switch, the loop goes on", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); switch { case c: defer finish(err); break } }; return }`, want: true},
+		{name: "break after defer leaves the inner loop, the outer one goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); for range xs { defer finish(err); break } }; return }`, want: true},
+		{name: "result set by the range clause on the next pass", body: `func run(errs []error) (err error) { for _, err = range errs { defer finish(err) }; return }`, want: true},
+		{name: "result set by the post statement of the loop", body: `func run() (err error) { for i := 0; i < 2; i, err = i+1, do() { defer finish(err) }; return }`, want: true},
+		{name: "defer in a loop left by break right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); break }; return }`},
+		{name: "defer in a loop left by return right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); return }; return }`},
+		{name: "defer in a loop left by panic right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); panic(err) } ; return }`},
+		{name: "result set in the init of the loop, which runs once", body: `func run() (err error) { i := 0; for err = do(); i < 2; i++ { defer finish(err) }; return }`},
+		{name: "labeled break after defer leaves the outer loop too", body: `func run(xs []int) (err error) { outer: for range xs { err = do(); for range xs { defer finish(err); break outer } }; return }`},
+		{name: "a builtin other than panic after defer, the loop goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); println(err) }; return }`, want: true},
+		{name: "defer in a case left by return right after", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); switch { case c: defer finish(err); return } }; return }`},
+		{name: "range with := declares its own variable", body: `func run(errs []error) (err error) { for _, err := range errs { defer finish(err) }; return }`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
