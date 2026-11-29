@@ -655,9 +655,9 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 	for i < len(words) {
 		option := words[i]
 		switch {
-		case option == "--":
+		case shellWordText(option) == "--":
 			return i + 1, true // the command, even FOO=1, follows
-		case sudoAssignment(option) && words[i-1] != "--":
+		case sudoAssignment(option) && shellWordText(words[i-1]) != "--":
 			i++ // sudo takes no VAR=value after a word --, even an option value
 		case strings.HasPrefix(option, "-"):
 			if sudoRunsNothing(option) {
@@ -735,6 +735,34 @@ func wordIsAssignment(word string) bool {
 
 // sudoAssignment tells a word that sudo takes for an assignment: one with =
 // that starts, past its quotes, with neither /, as a command path, nor =.
+// shellWordText returns the text a shell word of literal parts gives: without
+// its quotes and with backslash escapes resolved, so "--", '--' and \-- are --.
+func shellWordText(word string) string {
+	var b strings.Builder
+	var quote byte
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		switch {
+		case quote == '\'' && c != '\'':
+			b.WriteByte(c)
+		case c == '\'' && quote != '"':
+			quote ^= '\''
+		case c == '"':
+			if quote == '"' {
+				quote = 0
+			} else {
+				quote = '"'
+			}
+		case c == '\\' && i+1 < len(word):
+			i++
+			b.WriteByte(word[i])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func sudoAssignment(word string) bool {
 	bare := strings.TrimLeft(word, `"'`)
 	return wordIsAssignment(word) && !strings.HasPrefix(bare, "/") && !strings.HasPrefix(bare, "=")
