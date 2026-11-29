@@ -27,6 +27,9 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "result not changed after defer", body: `func run() (err error) { err = do(); defer finish(err); return }`},
 		{name: "return of the result itself", body: `func run() (err error) { err = do(); defer finish(err); return err }`},
 		{name: "shadowing variable of the same name", body: `func run() (err error) { if err := do(); err != nil { defer finish(err); return err }; return nil }`},
+		{name: "blank first result, the named one returned as itself", body: `func run() (_ int, err error) { defer finish(err); return 0, err }`},
+		{name: "blank first result, the named one returned with a value", body: `func run() (_ int, err error) { defer finish(err); return 0, do() }`, want: true},
+		{name: "the result returned in parentheses", body: `func run() (err error) { defer finish(err); return (err) }`},
 		{name: "unnamed results", body: `func run() error { err := do(); defer finish(err); return nil }`},
 		{name: "assignment only inside a later closure that never runs before return", body: `func run() (err error) { defer finish(err); keep(func() { err = do() }); return }`},
 	}

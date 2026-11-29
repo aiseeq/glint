@@ -48,18 +48,26 @@ func NewDeferArgNamedResultRule() *patternkit.TypedFuncRule {
 	return r
 }
 
-// namedResults returns the named results of a function in their order.
+// namedResults returns the results of a function in their order, nil for a
+// blank one, or nil if none is named.
 func namedResults(info *types.Info, fn *ast.FuncDecl) []types.Object {
 	var out []types.Object
 	if fn.Type.Results == nil {
 		return nil
 	}
+	named := false
 	for _, field := range fn.Type.Results.List {
 		for _, name := range field.Names {
-			if obj := info.Defs[name]; obj != nil && name.Name != "_" {
-				out = append(out, obj)
+			var obj types.Object
+			if name.Name != "_" {
+				obj = info.Defs[name]
+				named = named || obj != nil
 			}
+			out = append(out, obj) // nil keeps the place of a blank result
 		}
+	}
+	if !named {
+		return nil
 	}
 	return out
 }
@@ -132,7 +140,7 @@ func resultSetAfter(info *types.Info, fn *ast.FuncDecl, obj types.Object, result
 				set = len(x.Results) > 0
 				return
 			}
-			if id, ok := x.Results[index].(*ast.Ident); !ok || info.ObjectOf(id) != obj {
+			if id, ok := ast.Unparen(x.Results[index]).(*ast.Ident); !ok || info.ObjectOf(id) != obj {
 				set = true
 			}
 		}
