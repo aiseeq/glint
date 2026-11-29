@@ -1245,10 +1245,22 @@ func jsArrayValues(raw, masked string) ([]string, []bool) {
 // effort below high; the value follows the mark.
 const jsConditionalLowArg = "\x00conditional-low-effort\x00"
 
+// jsAppendArrayValue appends an argv element. A spread of an array that can
+// pass a low effort appends that array; an element that can be a literal
+// model_reasoning_effort setting below high becomes that literal; another
+// element that can give a low effort carries jsConditionalLowArg.
 func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([]string, []bool) {
+	if at := strings.Index(masked, "..."); at >= 0 && strings.TrimSpace(masked[:at]) == "" {
+		if branch, branchMask, ok := jsLowSpreadBranch(raw[at+3:], masked[at+3:]); ok {
+			spread, spreadLiterals := jsArrayValues(branch, branchMask)
+			return append(values, spread...), append(literals, spreadLiterals...)
+		}
+	}
 	value, literal := jsStringValue(strings.TrimSpace(raw))
 	if !literal {
-		if low := jsLowValue(raw, masked); low != "" {
+		if setting := jsLowCodexSetting(raw, masked); setting != "" {
+			value, literal = setting, true
+		} else if low := jsLowValue(raw, masked); low != "" {
 			value = jsConditionalLowArg + low
 		}
 	}
@@ -1257,34 +1269,94 @@ func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([
 	return values, literals
 }
 
-// jsLowValue returns an effort below high that an expression can give, or "":
-// a literal, either branch of a ternary but not its condition, the right side
-// of ??, || and &&, the inside of parentheses and the argument of a call such
-// as String(x). raw and masked are the same text, masked with literals blanked.
-func jsLowValue(raw, masked string) string {
+// jsTypeAssertion matches a trailing type assertion such as 'low' as const.
+var jsTypeAssertion = regexp.MustCompile(`\s+as\s+[\w$.]+$`)
+
+// jsAlternatives calls visit with each value an expression can give, until
+// visit returns true: either branch of a ternary but not its condition, the
+// right side of ??, || and &&, the inside of parentheses and the argument of
+// a call such as String(x), without a trailing type assertion. raw and masked
+// are the same text, masked with literals blanked.
+func jsAlternatives(raw, masked string, visit func(raw, masked string) bool) bool {
 	lead := len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
 	raw, masked = raw[lead:], masked[lead:]
 	trimmed := len(strings.TrimRight(masked, " \t\r\n"))
 	raw, masked = raw[:trimmed], masked[:trimmed]
-	if value, literal := jsStringValue(raw); literal {
-		if effortValuePattern.MatchString(value) {
-			return strings.ToLower(value)
-		}
-		return ""
+	if loc := jsTypeAssertion.FindStringIndex(masked); loc != nil {
+		raw, masked = raw[:loc[0]], masked[:loc[0]]
+	}
+	if _, literal := jsStringValue(raw); literal {
+		return visit(raw, masked)
 	}
 	if consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked); ok {
-		if low := jsLowValue(consequent, consequentMask); low != "" {
-			return low
-		}
-		return jsLowValue(alternate, alternateMask)
+		return jsAlternatives(consequent, consequentMask, visit) || jsAlternatives(alternate, alternateMask, visit)
 	}
 	if at := jsTopLevelFallback(masked); at >= 0 {
-		return jsLowValue(raw[at+2:], masked[at+2:])
+		return jsAlternatives(raw[at+2:], masked[at+2:], visit)
 	}
 	if open := jsWholeCallOpen(masked); open >= 0 {
-		return jsLowValue(raw[open+1:len(raw)-1], masked[open+1:len(masked)-1])
+		return jsAlternatives(raw[open+1:len(raw)-1], masked[open+1:len(masked)-1], visit)
 	}
-	return ""
+	return visit(raw, masked)
+}
+
+// jsLowValue returns an effort below high that an expression can give as a
+// literal (jsAlternatives), or "".
+func jsLowValue(raw, masked string) string {
+	low := ""
+	jsAlternatives(raw, masked, func(raw, _ string) bool {
+		if value, literal := jsStringValue(raw); literal && effortValuePattern.MatchString(value) {
+			low = strings.ToLower(value)
+			return true
+		}
+		return false
+	})
+	return low
+}
+
+// jsLowCodexSetting returns a literal model_reasoning_effort setting below
+// high that an expression can give, or "".
+func jsLowCodexSetting(raw, masked string) string {
+	setting := ""
+	jsAlternatives(raw, masked, func(raw, _ string) bool {
+		if value, literal := jsStringValue(raw); literal && lowCodexSetting(value) {
+			setting = value
+			return true
+		}
+		return false
+	})
+	return setting
+}
+
+// lowCodexSetting tells a codex -c value that sets an effort below high.
+func lowCodexSetting(value string) bool {
+	effort, ok := strings.CutPrefix(strings.ToLower(value), "model_reasoning_effort=")
+	return ok && effortValuePattern.MatchString(strings.Trim(effort, "\"'"))
+}
+
+// jsLowSpreadBranch returns the array literal that a spread expression can
+// give and that passes an effort below high, as ...(fast ? ['--effort',
+// 'low'] : []).
+func jsLowSpreadBranch(raw, masked string) (string, string, bool) {
+	var branch, branchMask string
+	found := jsAlternatives(raw, masked, func(raw, masked string) bool {
+		if !strings.HasPrefix(masked, "[") {
+			return false
+		}
+		values, literals := jsArrayValues(raw, masked)
+		for i, value := range values {
+			next, nextLiteral := "", i+1 < len(values) && literals[i+1]
+			if nextLiteral {
+				next = values[i+1]
+			}
+			if literals[i] && (effortArgumentValue(value, next, nextLiteral) != "" || lowCodexSetting(value)) {
+				branch, branchMask = raw, masked
+				return true
+			}
+		}
+		return false
+	})
+	return branch, branchMask, found
 }
 
 // jsTopLevelFallback returns the offset of the last top-level ??, || or && of
