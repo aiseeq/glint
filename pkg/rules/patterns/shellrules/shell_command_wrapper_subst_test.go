@@ -28,7 +28,14 @@ r=$(sudo "--" curl -s http://x || echo 0) # want
 s=$(sudo -u "-$U" FOO=1 curl -s http://x || echo 0) # want
 u=$(sudo -u '\--' FOO=1 curl -s http://x || echo 0) # want
 v=$(sudo -u "'--'" FOO=1 curl -s http://x || echo 0) # want
-echo "$a $b $c $d $e $f $g $h $i $j $k $l $m $n $o $q $r $s $u $v"
+w=$(sudo "\--" curl -s http://x || echo 0)
+x=$(sudo -u $'--' FOO=1 curl -s http://x || echo 0)
+y=$(sudo $'--' curl -s http://x || echo 0) # want
+z1=$(sudo -x=1 curl -s http://x || echo 0)
+z2=$(sudo "-x=1" curl -s http://x || echo 0)
+z3=$(sudo -nx curl -s http://x || echo 0)
+z4=$(sudo -nE curl -s http://x || echo 0) # want
+echo "$a $b $c $d $e $f $g $h $i $j $k $l $m $n $o $q $r $s $u $v $w $x $y $z1 $z2 $z3 $z4"
 `)
 	shellWanted(t, "shell-pipeline-or-true-hides-producer", "pt.sh", `#!/bin/bash
 set -o pipefail
@@ -37,9 +44,16 @@ env U=$(id -u) curl -s http://x | grep -q y || true # want
 sudo -u -- -n grep x /f | grep -q y || true
 sudo -u -- -n curl -s http://x | grep -q y || true # want
 sudo -u "--" FOO=1 grep x /f | grep -q y || true # want
+sudo "\--" grep x /f | grep -q y || true # want
+sudo -u $'--' FOO=1 grep x /f | grep -q y || true # want
 `)
 	shellWanted(t, "shell-status-of-pipe-tail", "tail.sh", `#!/bin/bash
 sudo -u -- -n git log | sort # want
 sudo -u "--" FOO=1 git log | sort
+sudo '\--' git log | sort
+sudo "\--" git log | sort
+sudo "'--'" git log | sort
+sudo -u '\--' FOO=1 git log | sort # want
+sudo $'--' git log | sort # want
 `)
 }

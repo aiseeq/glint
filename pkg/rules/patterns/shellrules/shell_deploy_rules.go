@@ -564,8 +564,12 @@ func commandWord(command string) string {
 	command = patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(command), "")
 	command = envPrefix.ReplaceAllString(command, "")
 	words := quotedFields(command)
+	values := make([]string, len(words))
+	for i, raw := range words {
+		values[i] = bashWordText(raw) // the wrappers read the words bash gives them
+	}
 	for i := 0; i < len(words); {
-		next, wrapped := skipCommandWrapper(words, i)
+		next, wrapped := skipCommandWrapper(values, i)
 		if !wrapped {
 			return strings.Trim(words[i], "({")
 		}
