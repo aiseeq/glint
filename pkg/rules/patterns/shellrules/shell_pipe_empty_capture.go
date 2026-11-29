@@ -663,7 +663,11 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 			if sudoRunsNothing(option) {
 				return i, false
 			}
-			i += optionWords(option, sudoOptionTakesValue)
+			n := optionWords(option, sudoOptionTakesValue)
+			if n == 2 && i+1 < len(words) && words[i+1] == "--" {
+				return i + 2, true // -- as an option value still ends the options
+			}
+			i += n
 		default:
 			return i, true
 		}

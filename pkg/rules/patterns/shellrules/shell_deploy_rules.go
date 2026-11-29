@@ -574,15 +574,16 @@ func commandWord(command string) string {
 	return ""
 }
 
-// quotedFields splits a command at its unquoted blanks: FOO="a b" stays one
-// word.
+// quotedFields splits a command at its blanks outside quotes, command
+// substitutions and parameter expansions: FOO="a b", A=$(id -u), A=`id -u`
+// and A=${B:-x y} stay one word.
 func quotedFields(command string) []string {
 	var words []string
-	var quote byte
+	var open []byte // closers of the quotes and substitutions open at i
 	start := -1
 	for i := 0; i < len(command); i++ {
 		c := command[i]
-		if quote == 0 && (c == ' ' || c == '\t' || c == '\n') {
+		if len(open) == 0 && (c == ' ' || c == '\t' || c == '\n') {
 			if start >= 0 {
 				words = append(words, command[start:i])
 				start = -1
@@ -592,13 +593,31 @@ func quotedFields(command string) []string {
 		if start < 0 {
 			start = i
 		}
+		var top byte
+		if len(open) > 0 {
+			top = open[len(open)-1]
+		}
 		switch {
-		case quote != 0 && c == quote:
-			quote = 0
-		case c == '\\' && quote != '\'':
+		case top == '\'':
+			if c == '\'' {
+				open = open[:len(open)-1]
+			}
+		case c == '\\':
 			i++
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote = c
+		case c == top && (c == '"' || c == '`' || c == ')' || c == '}'):
+			open = open[:len(open)-1]
+		case c == '$' && i+1 < len(command) && command[i+1] == '(':
+			open = append(open, ')')
+			i++
+		case c == '$' && i+1 < len(command) && command[i+1] == '{':
+			open = append(open, '}')
+			i++
+		case c == '(' && top == ')':
+			open = append(open, ')')
+		case c == '\'' && top != '"':
+			open = append(open, '\'')
+		case c == '"' || c == '`':
+			open = append(open, c)
 		}
 	}
 	if start >= 0 {
