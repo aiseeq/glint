@@ -657,7 +657,7 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 		switch {
 		case option == "--":
 			return i + 1, true // the command, even FOO=1, follows
-		case wordIsAssignment(option) && !strings.HasPrefix(option, "/"):
+		case sudoAssignment(option):
 			i++
 		case strings.HasPrefix(option, "-"):
 			if sudoRunsNothing(option) {
@@ -730,7 +730,14 @@ func envOptionTakesValue(option string) bool {
 // the command's environment: any word with = that is not an option, quoted
 // ('A=1') or with a name shell would not take (FOO-BAR=1) too.
 func wordIsAssignment(word string) bool {
-	return !strings.HasPrefix(word, "-") && strings.Contains(word, "=")
+	return !strings.HasPrefix(strings.TrimLeft(word, `"'`), "-") && strings.Contains(word, "=")
+}
+
+// sudoAssignment tells a word that sudo takes for an assignment: one with =
+// that starts, past its quotes, with neither /, as a command path, nor =.
+func sudoAssignment(word string) bool {
+	bare := strings.TrimLeft(word, `"'`)
+	return wordIsAssignment(word) && !strings.HasPrefix(bare, "/") && !strings.HasPrefix(bare, "=")
 }
 
 // assignmentPrefix returns the literal start up to = of an assignment whose
