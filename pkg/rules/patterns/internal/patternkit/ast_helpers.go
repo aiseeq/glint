@@ -130,3 +130,17 @@ func FileImports(file *ast.File) []fileImport {
 	}
 	return imports
 }
+
+// InspectOwnBody visits the nodes of a function body outside its function
+// literals, whose defers, returns and assignments are their own.
+func InspectOwnBody(body *ast.BlockStmt, visit func(ast.Node)) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		if n != nil {
+			visit(n)
+		}
+		return true
+	})
+}

@@ -30,7 +30,7 @@ func NewDeferArgNamedResultRule() *patternkit.TypedFuncRule {
 			return nil
 		}
 		var out []patternkit.FuncFinding
-		inspectOwnBody(fn.Body, func(n ast.Node) {
+		patternkit.InspectOwnBody(fn.Body, func(n ast.Node) {
 			deferStmt, ok := n.(*ast.DeferStmt)
 			if !ok {
 				return
@@ -72,20 +72,6 @@ func namedResults(info *types.Info, fn *ast.FuncDecl) []types.Object {
 	return out
 }
 
-// inspectOwnBody visits the nodes of a function body outside its function
-// literals, whose defers and returns are their own.
-func inspectOwnBody(body *ast.BlockStmt, visit func(ast.Node)) {
-	ast.Inspect(body, func(n ast.Node) bool {
-		if _, lit := n.(*ast.FuncLit); lit {
-			return false
-		}
-		if n != nil {
-			visit(n)
-		}
-		return true
-	})
-}
-
 // deferredResultArgs returns the named results read by the arguments of a
 // deferred call, outside a function literal and an address &result.
 func deferredResultArgs(info *types.Info, call *ast.CallExpr, results []types.Object) []types.Object {
@@ -119,7 +105,7 @@ func deferredResultArgs(info *types.Info, call *ast.CallExpr, results []types.Ob
 func resultSetAfter(info *types.Info, fn *ast.FuncDecl, obj types.Object, results []types.Object, pos token.Pos) bool {
 	index := slices.Index(results, obj)
 	set := false
-	inspectOwnBody(fn.Body, func(n ast.Node) {
+	patternkit.InspectOwnBody(fn.Body, func(n ast.Node) {
 		if set || n.Pos() < pos {
 			return
 		}
