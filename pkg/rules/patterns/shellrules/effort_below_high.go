@@ -574,6 +574,32 @@ var (
 )
 
 // jsSettingFindings reads setting forms from masked JavaScript and TypeScript.
+// jsEffortExprForm is an effort key of an object or an effort variable set
+// to an expression: the value starts at the end of the match.
+var jsEffortExprForm = regexp.MustCompile(`(?i)(?:^\s*|[,{(]\s*|\b(?:const|let|var)\s+)["']?([\w$]*effort[\w$]*)["']?\s*(:|=)\s*`)
+
+// jsExpressionEnd returns where an expression starting at start ends: at a
+// top-level comma, semicolon or closing bracket.
+func jsExpressionEnd(masked string, start int) int {
+	depth := 0
+	for i := start; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case ',', ';':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(masked)
+}
+
 func jsSettingFindings(ctx *core.FileContext) map[int]string {
 	out := map[int]string{}
 	code := helpers.FileJSCode(ctx)
@@ -604,6 +630,24 @@ func jsSettingFindings(ctx *core.FileContext) map[int]string {
 			}
 			if effortValuePattern.MatchString(value) {
 				out[i+1] = strings.ToLower(value)
+			}
+		}
+		// An effort key set by an expression: a ternary or a fallback. A
+		// value without ?, | or & is a literal, which the forms above read.
+		if !strings.ContainsAny(masked, "?|&") {
+			continue
+		}
+		for _, m := range jsEffortExprForm.FindAllStringSubmatchIndex(masked, -1) {
+			if !jsSettingKeyInCode(line, masked, m[2], m[3]) || len(masked) != len(line) {
+				continue
+			}
+			// == and => after an effort name compare or start a function.
+			if masked[m[4]] == '=' && m[4]+1 < len(masked) && (masked[m[4]+1] == '=' || masked[m[4]+1] == '>') {
+				continue
+			}
+			stop := jsExpressionEnd(masked, m[1])
+			if low := jsLowValue(line[m[1]:stop], masked[m[1]:stop]); low != "" {
+				out[i+1] = low
 			}
 		}
 		// Nullish fallback is a setting only when attached to an effort expression.
@@ -1154,8 +1198,8 @@ func jsLaunchArgumentFindings(command string, argv []string, literals []bool) (s
 			if nextLiteral {
 				next = argv[i+1]
 			}
-			if arg == "--effort" && i+1 < len(argv) && argv[i+1] == jsConditionalLowArg {
-				cliLine = "low"
+			if arg == "--effort" && i+1 < len(argv) && strings.HasPrefix(argv[i+1], jsConditionalLowArg) {
+				cliLine = strings.TrimPrefix(argv[i+1], jsConditionalLowArg)
 				continue
 			}
 			if value := effortArgumentValue(arg, next, nextLiteral); value != "" {
@@ -1197,34 +1241,54 @@ func jsArrayValues(raw, masked string) ([]string, []bool) {
 	return values, literals
 }
 
+// jsConditionalLowArg marks an argv element whose expression can give an
+// effort below high; the value follows the mark.
 const jsConditionalLowArg = "\x00conditional-low-effort\x00"
 
 func jsAppendArrayValue(raw, masked string, values []string, literals []bool) ([]string, []bool) {
 	value, literal := jsStringValue(strings.TrimSpace(raw))
-	if !literal && jsConditionalHasLowEffort(raw, masked) {
-		value = jsConditionalLowArg
+	if !literal {
+		if low := jsLowValue(raw, masked); low != "" {
+			value = jsConditionalLowArg + low
+		}
 	}
 	values = append(values, value)
 	literals = append(literals, literal)
 	return values, literals
 }
 
-func jsConditionalHasLowEffort(raw, masked string) bool {
-	if value, literal := jsStringValue(strings.TrimSpace(raw)); literal {
-		return effortValuePattern.MatchString(value)
-	}
-	consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked)
-	if !ok {
-		if at := jsTopLevelFallback(masked); at >= 0 {
-			return jsConditionalHasLowEffort(raw[at+2:], masked[at+2:])
+// jsLowValue returns an effort below high that an expression can give, or "":
+// a literal, either branch of a ternary but not its condition, the right side
+// of ??, || and &&, the inside of parentheses and the argument of a call such
+// as String(x). raw and masked are the same text, masked with literals blanked.
+func jsLowValue(raw, masked string) string {
+	lead := len(masked) - len(strings.TrimLeft(masked, " \t\r\n"))
+	raw, masked = raw[lead:], masked[lead:]
+	trimmed := len(strings.TrimRight(masked, " \t\r\n"))
+	raw, masked = raw[:trimmed], masked[:trimmed]
+	if value, literal := jsStringValue(raw); literal {
+		if effortValuePattern.MatchString(value) {
+			return strings.ToLower(value)
 		}
-		return false
+		return ""
 	}
-	return jsConditionalHasLowEffort(consequent, consequentMask) || jsConditionalHasLowEffort(alternate, alternateMask)
+	if consequent, consequentMask, alternate, alternateMask, ok := jsConditionalBranches(raw, masked); ok {
+		if low := jsLowValue(consequent, consequentMask); low != "" {
+			return low
+		}
+		return jsLowValue(alternate, alternateMask)
+	}
+	if at := jsTopLevelFallback(masked); at >= 0 {
+		return jsLowValue(raw[at+2:], masked[at+2:])
+	}
+	if open := jsWholeCallOpen(masked); open >= 0 {
+		return jsLowValue(raw[open+1:len(raw)-1], masked[open+1:len(masked)-1])
+	}
+	return ""
 }
 
-// jsTopLevelFallback returns the offset of the last top-level ?? or || of an
-// expression, whose right side stands for a missing value, or -1.
+// jsTopLevelFallback returns the offset of the last top-level ??, || or && of
+// an expression, whose right side is a value it can give, or -1.
 func jsTopLevelFallback(masked string) int {
 	depth, at := 0, -1
 	for i := 0; i+1 < len(masked); i++ {
@@ -1233,7 +1297,7 @@ func jsTopLevelFallback(masked string) int {
 			depth++
 		case ')', ']', '}':
 			depth--
-		case '?', '|':
+		case '?', '|', '&':
 			if depth == 0 && masked[i+1] == masked[i] {
 				at = i
 				i++
@@ -1241,6 +1305,36 @@ func jsTopLevelFallback(masked string) int {
 		}
 	}
 	return at
+}
+
+// jsWholeCallOpen returns the offset of the opening parenthesis of an
+// expression that is all one parenthesized group or one call with a single
+// argument, as (x) or String(x), or -1.
+func jsWholeCallOpen(masked string) int {
+	if !strings.HasSuffix(masked, ")") {
+		return -1
+	}
+	open := strings.IndexByte(masked, '(')
+	if open < 0 || strings.TrimLeft(masked[:open], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$.") != "" {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(masked); i++ {
+		switch masked[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 && i != len(masked)-1 {
+				return -1
+			}
+		case ',':
+			if depth == 1 {
+				return -1
+			}
+		}
+	}
+	return open
 }
 
 // jsConditionalBranches returns the branches of a top-level ternary. Offsets
