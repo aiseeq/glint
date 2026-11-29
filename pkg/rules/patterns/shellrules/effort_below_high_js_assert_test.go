@@ -37,3 +37,34 @@ export function run(p: string, o: { fast?: boolean }) {
 		require.Contains(t, v.Message, want[v.Line], "line %d", v.Line)
 	}
 }
+
+// A type assertion or cast of any type, generic, union, indexed or literal,
+// leaves the literal under it; a type does not take the branches of a
+// ternary around it. concat of a spread array literal passes its elements.
+func TestEffortBelowHighJSComplexTypes(t *testing.T) {
+	ts := rulestest.TextFile(t, "src/run.ts", `import { spawn } from 'node:child_process';
+type Level<T> = T;
+export function run(p: string, o: { fast?: boolean; level?: string }) {
+  spawn('claude', ['-p', p, '--effort', 'low' as Level<Effort>]);
+  spawn('claude', ['-p', p, '--effort', 'low' as Effort | undefined]);
+  spawn('claude', ['-p', p, '--effort', 'medium' as (typeof LEVELS)[number]]);
+  spawn('claude', ['-p', p, '--effort', 'low' as Opts['level']]);
+  spawn('claude', ['-p', p, '--effort', <Level<Effort>>'low']);
+  spawn('claude', ['-p', p, '--effort', 'minimal' as 'minimal']);
+  const args = ['-p', p, '--effort', 'low' as Level<Effort>];
+  spawn('claude', ['-p', p].concat(...[['--effort', 'low']]));
+  spawn('claude', ['-p', p, '--effort', o.fast ? 'high' as Level<Effort> : 'low']);
+  spawn('claude', ['-p', p, '--effort', o.fast ? 'high' as Effort | undefined : 'xhigh']);
+  spawn('claude', ['-p', p, '--effort', <Level<Effort>>(o.level === 'low' ? 'high' : 'max')]);
+  spawn('claude', ['-p', p].concat(...[['--verbose', 'low'], ['--effort', 'max']]));
+  spawn('claude', ['-p', p, '--effort', o.level as string || 'low']);
+  return args;
+}
+`)
+	violations := NewEffortBelowHighRule().AnalyzeFile(ts)
+	assert.Equal(t, []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 16}, rulestest.ViolationLines(violations))
+	want := map[int]string{4: "low", 5: "low", 6: "medium", 7: "low", 8: "low", 9: "minimal", 10: "low", 11: "low", 12: "low", 16: "low"}
+	for _, v := range violations {
+		require.Contains(t, v.Message, `"`+want[v.Line]+`"`, "line %d", v.Line)
+	}
+}
