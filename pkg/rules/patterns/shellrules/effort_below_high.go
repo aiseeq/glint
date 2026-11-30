@@ -467,32 +467,34 @@ func goLaunchFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 	if ctx.GoAST == nil || ctx.GoFileSet == nil {
 		return codex, cli
 	}
-	argv := &goArgvIndex{assigns: map[*ast.BlockStmt]map[string][]goSliceAssign{}}
+	argv := &goArgvIndex{writes: map[*ast.BlockStmt]goBodyArgv{}}
+	var stack []ast.Node
 	var bodies []*ast.BlockStmt
 	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
+		if n == nil {
+			switch stack[len(stack)-1].(type) {
+			case *ast.FuncDecl, *ast.FuncLit:
+				bodies = bodies[:len(bodies)-1]
+			}
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
 		switch fn := n.(type) {
 		case *ast.FuncDecl:
 			bodies = append(bodies, fn.Body)
 		case *ast.FuncLit:
 			bodies = append(bodies, fn.Body)
 		case *ast.CallExpr:
-			goLaunchCallFindings(ctx, fn, argv.of(innermostBody(bodies, fn)), codex, cli)
+			var body *ast.BlockStmt
+			if len(bodies) > 0 {
+				body = bodies[len(bodies)-1]
+			}
+			goLaunchCallFindings(ctx, fn, argv.of(body), codex, cli)
 		}
 		return true
 	})
 	return codex, cli
-}
-
-// innermostBody returns the function body of bodies that holds n most
-// closely, or nil outside any.
-func innermostBody(bodies []*ast.BlockStmt, n ast.Node) *ast.BlockStmt {
-	var inner *ast.BlockStmt
-	for _, body := range bodies {
-		if body != nil && body.Pos() <= n.Pos() && n.End() <= body.End() && (inner == nil || body.Pos() > inner.Pos()) {
-			inner = body
-		}
-	}
-	return inner
 }
 
 func goLaunchCallFindings(ctx *core.FileContext, call *ast.CallExpr, argv goBodyArgv, codex, cli map[int]string) {
@@ -513,42 +515,48 @@ func goLaunchCallFindings(ctx *core.FileContext, call *ast.CallExpr, argv goBody
 	goCLIlaunchFinding(values, literals, name, line, cli)
 }
 
-// goSliceAssign is an assignment of a value to a variable of a function body:
-// where it stands, the scope a := or var declares it in, and the value.
-type goSliceAssign struct {
-	pos   token.Pos
-	scope ast.Node
-	rhs   ast.Expr
+// goSliceWrite is a write to a variable of a function body: where it
+// stands, the innermost scope that holds it, whether it declares the
+// variable there, and the value it gives, nil for one not followed (a
+// multi-value or range assignment, an element or address of the variable).
+// A write in a closure is held by its body, which holds no launch outside.
+type goSliceWrite struct {
+	pos    token.Pos
+	holder ast.Node
+	decl   bool
+	rhs    ast.Expr
 }
 
-// goArgvIndex holds the assignments of each function body by variable name,
+// goArgvIndex holds the writes of each function body by variable name,
 // collected once per body.
 type goArgvIndex struct {
-	assigns map[*ast.BlockStmt]map[string][]goSliceAssign
+	writes map[*ast.BlockStmt]goBodyArgv
 }
 
 // goBodyArgv follows the argv slices of one function body.
-type goBodyArgv map[string][]goSliceAssign
+type goBodyArgv map[string][]goSliceWrite
+
+// goArgvMaxWrites bounds the writes followed back from a launch: an argv
+// built by more is not read, and the time stays linear in the file.
+const goArgvMaxWrites = 32
 
 func (x *goArgvIndex) of(body *ast.BlockStmt) goBodyArgv {
 	if body == nil {
 		return nil
 	}
-	if byName, ok := x.assigns[body]; ok {
+	if byName, ok := x.writes[body]; ok {
 		return byName
 	}
-	byName := goBodyAssigns(body)
-	x.assigns[body] = byName
+	byName := goBodyWrites(body)
+	x.writes[body] = byName
 	return byName
 }
 
-// goBodyAssigns collects the assignments of body outside function literals,
-// in source order. A := or var assignment keeps the scope it declares its
-// variable in; a plain one keeps none.
-func goBodyAssigns(body *ast.BlockStmt) goBodyArgv {
+// goBodyWrites collects the writes to variables of body in source order.
+func goBodyWrites(body *ast.BlockStmt) goBodyArgv {
 	byName := goBodyArgv{}
 	var stack []ast.Node
-	scope := func() ast.Node {
+	holder := func() ast.Node {
 		for i := len(stack) - 1; i >= 0; i-- {
 			switch stack[i].(type) {
 			case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
@@ -557,39 +565,63 @@ func goBodyAssigns(body *ast.BlockStmt) goBodyArgv {
 		}
 		return body
 	}
-	add := func(id *ast.Ident, rhs ast.Expr, declares bool) {
-		assign := goSliceAssign{pos: id.Pos(), rhs: rhs}
-		if declares {
-			assign.scope = scope()
+	add := func(expr ast.Expr, rhs ast.Expr, decl bool) {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok {
+			// an element or a field: the variable under it changes in ways
+			// not followed
+			if ix, isIndex := ast.Unparen(expr).(*ast.IndexExpr); isIndex {
+				id, ok = ast.Unparen(ix.X).(*ast.Ident)
+			}
+			if !ok {
+				return
+			}
+			rhs, decl = nil, false
 		}
-		byName[id.Name] = append(byName[id.Name], assign)
+		byName[id.Name] = append(byName[id.Name], goSliceWrite{pos: id.Pos(), holder: holder(), decl: decl, rhs: rhs})
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil {
 			stack = stack[:len(stack)-1]
-			return false
-		}
-		if _, isLit := n.(*ast.FuncLit); isLit {
-			return false
+			return true
 		}
 		switch s := n.(type) {
 		case *ast.AssignStmt:
 			for i, lhs := range s.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && len(s.Lhs) == len(s.Rhs) {
-					add(id, s.Rhs[i], s.Tok == token.DEFINE)
+				var rhs ast.Expr
+				if len(s.Lhs) == len(s.Rhs) {
+					rhs = s.Rhs[i]
 				}
+				add(lhs, rhs, s.Tok == token.DEFINE)
 			}
 		case *ast.ValueSpec:
 			for i, id := range s.Names {
-				if i < len(s.Values) {
-					add(id, s.Values[i], true)
+				var rhs ast.Expr
+				if len(s.Names) == len(s.Values) {
+					rhs = s.Values[i]
 				}
+				add(id, rhs, true)
+			}
+		case *ast.UnaryExpr:
+			if s.Op == token.AND {
+				add(s.X, nil, false)
 			}
 		}
 		stack = append(stack, n)
+		if r, isRange := n.(*ast.RangeStmt); isRange {
+			for _, v := range []ast.Expr{r.Key, r.Value} {
+				if v != nil {
+					add(v, nil, r.Tok == token.DEFINE)
+				}
+			}
+		}
 		return true
 	})
 	return byName
+}
+
+func goEncloses(n ast.Node, at token.Pos) bool {
+	return n.Pos() <= at && at < n.End()
 }
 
 // spread returns the elements a []string expression spread into a call
@@ -632,37 +664,64 @@ func (argv goBodyArgv) appended(call *ast.CallExpr, at token.Pos, depth int) []a
 	return append(slices.Clone(added[:last]), argv.spread(added[last], at, depth+1)...)
 }
 
-// variable follows the assignments to a slice variable before at, from the
-// last one back: append(name, …) adds to what the earlier ones leave, any
-// other value replaces it. A := or var of a scope that does not hold at
-// declares another variable and is passed over.
+// variable follows the writes to a slice variable before at, from the
+// declaration in scope there or, for a parameter or a variable of an outer
+// function, from the start of the body: append(name, …) adds to what the
+// earlier ones leave, any other value replaces it, a value not followed
+// leaves an unknown start. A variable declared in a scope that does not hold
+// at is another one, and the writes to it are passed over. A write in a scope
+// that does not hold at (a branch, another case, a loop the launch is after)
+// may or may not have run, and so may a write the bound cuts off: the
+// variable is not read then.
 func (argv goBodyArgv) variable(name string, at token.Pos, depth int) ([]ast.Expr, bool) {
-	assigns := argv[name]
-	var tail []ast.Expr
-	for i := len(assigns) - 1; i >= 0; i-- {
-		a := assigns[i]
-		if a.pos >= at || a.scope != nil && (at < a.scope.Pos() || at >= a.scope.End()) {
+	writes := argv[name]
+	start := -1
+	for i, w := range writes {
+		if w.pos >= at {
+			break
+		}
+		if w.decl && goEncloses(w.holder, at) {
+			start = i
+		}
+	}
+	unknown := []ast.Expr{ast.NewIdent(name)}
+	elems := unknown
+	var shadows []goSliceWrite
+	followed := 0
+	for i := max(start, 0); i < len(writes) && writes[i].pos < at; i++ {
+		w := writes[i]
+		if i != start && slices.ContainsFunc(shadows, func(s goSliceWrite) bool { return goEncloses(s.holder, w.pos) }) {
 			continue
 		}
-		if call, ok := ast.Unparen(a.rhs).(*ast.CallExpr); ok && len(call.Args) > 0 {
-			if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "append" {
-				if first, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok && first.Name == name {
-					tail = append(argv.appended(call, at, depth), tail...)
-					continue
-				}
+		if i != start && w.decl && !goEncloses(w.holder, at) {
+			shadows = append(shadows, w)
+			continue
+		}
+		if followed++; followed > goArgvMaxWrites || !goEncloses(w.holder, at) {
+			return nil, false
+		}
+		elems = argv.written(name, w.rhs, elems, unknown, at, depth)
+	}
+	return elems, true
+}
+
+// written returns what a variable holds after a write of rhs to it, given
+// what it held before.
+func (argv goBodyArgv) written(name string, rhs ast.Expr, before, unknown []ast.Expr, at token.Pos, depth int) []ast.Expr {
+	if rhs == nil {
+		return unknown
+	}
+	if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok && len(call.Args) > 0 {
+		if fun, ok := call.Fun.(*ast.Ident); ok && fun.Name == "append" {
+			if first, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok && first.Name == name {
+				return append(slices.Clone(before), argv.appended(call, at, depth)...)
 			}
 		}
-		head, ok := argv.elements(a.rhs, at, depth+1)
-		if !ok {
-			head = []ast.Expr{a.rhs}
-		}
-		return append(slices.Clone(head), tail...), true
 	}
-	if len(tail) > 0 {
-		// a parameter or a variable of an outer function, appended to here
-		return append([]ast.Expr{ast.NewIdent(name)}, tail...), true
+	if elems, ok := argv.elements(rhs, at, depth+1); ok {
+		return elems
 	}
-	return nil, false
+	return []ast.Expr{rhs}
 }
 
 func goCallName(fun ast.Expr) string {
@@ -1387,31 +1446,43 @@ func jsLaunchArgv(vars *jsArgvVars, open int) ([]string, []bool, bool) {
 
 var (
 	jsIdentifier = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
-	// name = [ or name: Type = [, the type within one line and one parameter
-	jsArrayAssign = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,\n(){}]*)?=\s*\[`)
-	jsArrayPush   = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\.\s*push\s*\(`)
+	// const name = [, let name: Type = [ or a parameter name = [ with its
+	// default, the type within one line and one declarator
+	jsArrayDecl = regexp.MustCompile(`(?:\b(?:const|let|var)\s+|[(,]\s*)([A-Za-z_$][\w$]*)\s*(?::[^=;,\n(){}]*)?=\s*\[`)
+	jsWord      = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
+	jsPushCall  = regexp.MustCompile(`^\s*\.\s*push\s*\(`)
+	jsReassign  = regexp.MustCompile(`^\s*=\s*\[`)
 )
 
+// jsArgvMaxUses bounds the uses of an array variable followed from its
+// declaration to a launch: an argv built by more is not read, and the time
+// stays linear in the file.
+const jsArgvMaxUses = 32
+
 // jsArgvVars finds the arrays that variables of a file hold where a launch
-// passes them. The assignments, pushes and blocks of the file are found once.
+// passes them. The declarations, the uses of each name and the blocks of
+// the file are found once.
 type jsArgvVars struct {
 	raw, masked string
 	indexed     bool
-	assigns     map[string][][]int // name -> [name start, open bracket]
-	pushes      map[string][]int   // name -> open paren of push(
+	decls       map[string][][]int // name -> [declaration start, open bracket]
+	uses        map[string][]int   // name -> offsets of the name, not as a member
 	blockEnd    []int32            // offset -> end of the innermost {} around it
 }
 
 func (v *jsArgvVars) index() {
 	v.indexed = true
-	v.assigns, v.pushes = map[string][][]int{}, map[string][]int{}
-	for _, m := range jsArrayAssign.FindAllStringSubmatchIndex(v.masked, -1) {
+	v.decls, v.uses = map[string][][]int{}, map[string][]int{}
+	for _, m := range jsArrayDecl.FindAllStringSubmatchIndex(v.masked, -1) {
 		name := v.masked[m[2]:m[3]]
-		v.assigns[name] = append(v.assigns[name], []int{m[2], m[1] - 1})
+		v.decls[name] = append(v.decls[name], []int{m[0], m[1] - 1})
 	}
-	for _, m := range jsArrayPush.FindAllStringSubmatchIndex(v.masked, -1) {
-		name := v.masked[m[2]:m[3]]
-		v.pushes[name] = append(v.pushes[name], m[1]-1)
+	for _, m := range jsWord.FindAllStringIndex(v.masked, -1) {
+		if m[0] > 0 && v.masked[m[0]-1] == '.' {
+			continue
+		}
+		name := v.masked[m[0]:m[1]]
+		v.uses[name] = append(v.uses[name], m[0])
 	}
 	v.blockEnd = jsBlockEnds(v.masked)
 }
@@ -1457,16 +1528,20 @@ func jsBlockEnds(code string) []int32 {
 }
 
 // argv returns the argv an array variable holds where a launch at before
-// passes it: the array last assigned to it before in a block still open
-// there, and the values push adds to it between. An args, argv or options
-// array is read where it is written, by jsArgvVariableFindings.
+// passes it: the array of its last declaration in a block still open there,
+// and the values push adds to it in such a block between, or the array it is
+// assigned there anew. Any other use of the name between (another
+// assignment, a parameter or a variable of the same name, a call that may
+// change it, a push or an assignment in a block closed before the launch)
+// leaves it unknown. An args, argv or options array is read where it
+// is written, by jsArgvVariableFindings.
 func (v *jsArgvVars) argv(name string, before int) ([]string, []bool, bool) {
 	if !v.indexed {
 		v.index()
 	}
-	assigns := v.assigns[name]
-	for i := len(assigns) - 1; i >= 0; i-- {
-		start, at := assigns[i][0], assigns[i][1]
+	decls := v.decls[name]
+	for i := len(decls) - 1; i >= 0; i-- {
+		start, at := decls[i][0], decls[i][1]
 		if at >= before || int(v.blockEnd[start]) < before {
 			continue
 		}
@@ -1478,11 +1553,32 @@ func (v *jsArgvVars) argv(name string, before int) ([]string, []bool, bool) {
 			return nil, nil, false
 		}
 		argv, literals := jsArrayValues(v.raw[at:end+1], v.masked[at:end+1])
-		for _, open := range v.pushes[name] {
-			if open <= end || open >= before {
+		uses := v.uses[name]
+		first, _ := slices.BinarySearch(uses, end)
+		for n, use := range uses[first:] {
+			if use >= before {
+				break
+			}
+			if use <= end {
+				continue // inside the array assigned last
+			}
+			if n >= jsArgvMaxUses || int(v.blockEnd[use]) < before {
+				return nil, nil, false
+			}
+			after := v.masked[use+len(name):]
+			if again := jsReassign.FindStringIndex(after); again != nil {
+				open := use + len(name) + again[1] - 1
+				if end = patternkit.MatchingClose(v.masked, open); end < 0 || end >= before {
+					return nil, nil, false
+				}
+				argv, literals = jsArrayValues(v.raw[open:end+1], v.masked[open:end+1])
 				continue
 			}
-			ranges, _ := scanCallArgRanges(v.masked, open)
+			push := jsPushCall.FindStringIndex(after)
+			if push == nil {
+				return nil, nil, false
+			}
+			ranges, _ := scanCallArgRanges(v.masked, use+len(name)+push[1]-1)
 			for _, arg := range ranges {
 				argv, literals = jsAppendConcatArg(v.raw[arg[0]:arg[1]], v.masked[arg[0]:arg[1]], argv, literals)
 			}
