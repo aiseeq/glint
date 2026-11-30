@@ -160,10 +160,12 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 // which runs once, or the label above that a goto after the defer jumps back
 // to, whichever comes first. A return, a call that does not return, a goto or
 // a break that every path after the defer takes ends that pass for the loops
-// it leaves.
+// it leaves. A chain of gotos back, each reached only through the one before,
+// takes a walk per goto: past deferLoopMaxWalks the labels found so far
+// stand, which may miss a setting but finds none that does not run again.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
 	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}, backTo: map[string]bool{}, reenter: map[string]bool{}}
-	for {
+	for range deferLoopMaxWalks {
 		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
 		walker.Walk(body, deferLoopState{live: true}, struct{}{})
 		if len(flow.reenter) == len(flow.backTo) {
@@ -191,6 +193,9 @@ func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt)
 	})
 	return from
 }
+
+// deferLoopMaxWalks bounds the walks of repeatFrom, each over the whole body.
+const deferLoopMaxWalks = 8
 
 // deferLoopState is a path of the function body: live, and whether it has
 // passed the defer.

@@ -1,6 +1,8 @@
 package gorules
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -115,5 +117,26 @@ func do() error                      { return nil }
 			}
 			require.Empty(t, violations, tc.name)
 		})
+	}
+}
+
+// A chain of gotos back, each reached after the defer only through the goto
+// back to the label below it, takes a walk of the body per label: a chain
+// within the bound finds the setting at its top, a longer one is not
+// followed to the end and finds nothing, in time linear in its length.
+func TestDeferArgNamedResultGotoChain(t *testing.T) {
+	chain := func(k int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tc := 0\nL%d:\n\tif c == %d {\n\t\terr = do()\n\t}\n", k, k)
+		for i := k - 1; i > 0; i-- {
+			fmt.Fprintf(&b, "L%d:\n\tif c == %d {\n\t\tc++\n\t\tgoto L%d\n\t}\n", i, i, i+1)
+		}
+		b.WriteString("\tdefer finish(err)\n\tif c == 0 {\n\t\tc++\n\t\tgoto L1\n\t}\n\treturn\n}\n")
+		return b.String()
+	}
+	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks)})
+	require.Len(t, violations, 1)
+	for _, k := range []int{deferLoopMaxWalks + 1, 3000} {
+		require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(k)}), k)
 	}
 }
