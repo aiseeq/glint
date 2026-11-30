@@ -156,4 +156,13 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 	}
 	cased.WriteString("X:\n\tgoto C1\n}\n")
 	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": cased.String()}))
+	// past the bound a chain after the defer passes a label that only a
+	// goto forward before the defer reaches: its goto back is not marked
+	var forward strings.Builder
+	forward.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tc := 0\nB:\n\terr = do()\n\tc++\n\tif c == 1 {\n\t\tgoto F\n\t}\n\tgoto S\nC10:\n\treturn\n")
+	for i := 9; i > 0; i-- {
+		fmt.Fprintf(&forward, "C%d:\n\tgoto C%d\n", i, i+1)
+	}
+	forward.WriteString("S:\n\tdefer finish(err)\n\tgoto C1\nF:\n\tgoto B\n}\n")
+	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": forward.String()}))
 }

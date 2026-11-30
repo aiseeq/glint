@@ -178,11 +178,14 @@ func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt)
 	}
 	if !settled {
 		// past the bound a path goes on past a goto back, as if the jump ran
-		// what follows it, and enters no label: what it finds is so either
-		// way
+		// what follows it, and enters no label: the loops it reaches are
+		// repeated either way, the labels it jumps to may be reached only
+		// by a goto before the defer and stay unmarked
+		backTo := maps.Clone(flow.backTo)
 		flow.flowOn, flow.reenter = true, map[string]bool{}
 		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
 		walker.Walk(body, deferLoopState{live: true}, struct{}{})
+		flow.backTo = backTo
 	}
 	from := deferStmt.End()
 	for _, n := range pathTo(body, deferStmt) {
