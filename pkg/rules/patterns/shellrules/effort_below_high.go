@@ -102,14 +102,14 @@ var (
 	modelNamePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
 	// A name for a model (a variable, key or flag whose name holds model)
 	// where it is set, compared or passed: its value follows.
-	modelValueHead = regexp.MustCompile(`(?i)(?:^|[^\w$.-])(-{0,2})\$?\{?[\w-]*model[\w-]*\}?["']?`)
+	modelValueHead = regexp.MustCompile(`(?i)(?:^|[^\w$-])(-{0,2})\$?\{?[\w-]*model[\w-]*\}?(?:\\?["'])?`)
 	// case "$MODEL" in: the patterns that follow are values of the model.
 	modelCaseHead = regexp.MustCompile(`(?i)^\s*case\s+\S*model\S*\s+in\b`)
 	modelCaseEnd  = regexp.MustCompile(`\besac\b`)
 	// sol, luna and o1-o9 as a word of such a value, with one provider
 	// segment before (openai/o3) but not in a path (./models/luna).
 	modelValueToken        = regexp.MustCompile(`[\w./-]+`)
-	modelValueWord         = regexp.MustCompile(`(?i)^(?:[A-Za-z][\w.-]*/)?(?:o[1-9]|sol|luna)(?:-[\w.-]*|\.\d[\w.-]*)?$`)
+	modelValueWord         = regexp.MustCompile(`(?i)^(?:[A-Za-z][\w.-]*/)?(?:o[1-9]|sol|luna)(?:-[\w.-]*|\.v?\d[\w.-]*)?$`)
 	modelParamDefault      = regexp.MustCompile(`(\$\{\w+):?[-=?+]`)
 	modelJQArg             = regexp.MustCompile(`--arg\s+$`)
 	effortCallPattern      = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
@@ -266,7 +266,7 @@ func modelCasePattern(line string) bool {
 		return false
 	}
 	for word := range strings.SplitSeq(pattern, "|") {
-		if modelValueWord.MatchString(strings.Trim(strings.TrimSpace(word), `"'*?`)) {
+		if modelValueWord.MatchString(strings.TrimRight(strings.Trim(strings.TrimSpace(word), `"'*?`), ".")) {
 			return true
 		}
 	}
@@ -282,10 +282,12 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 				continue
 			}
 		}
-		// a key that starts its line (YAML in a heredoc) or stands in quotes
-		// (JSON) takes : too
+		// a key that starts its line (YAML in a heredoc), stands in quotes
+		// (JSON, escaped too) or after { or , (a jq object) takes : too
 		quoted := m[2] > 0 && strings.ContainsRune(`"'`, rune(line[m[2]-1])) && line[m[1]-1] == line[m[2]-1]
-		key := kind == modelValueJS || quoted || strings.Trim(line[:m[2]], " \t-") == ""
+		name := m[3] + len(line[m[3]:m[1]]) - len(strings.TrimLeft(line[m[3]:m[1]], "${"))
+		before := strings.TrimRight(line[:name], " \t")
+		key := kind == modelValueJS || quoted || strings.Trim(before, " \t-") == "" || strings.HasSuffix(before, "{") || strings.HasSuffix(before, ",")
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, kind); ok && modelValueNames(value) {
@@ -296,8 +298,8 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 }
 
 // modelValueAfter returns the value that follows a name for a model: after
-// =, :=, ?=, +=, == or != (and : of a key in TypeScript or of one that
-// starts its line), or after the space
+// =, :=, ?=, +=, |=, == or != (and : of a key in TypeScript or of one that
+// starts its line, is quoted or follows { or ,), or after the space
 // of a flag. A Makefile value runs to the end of the line, any other to the
 // end of the shell word or literal.
 func modelValueAfter(rest string, flag, key bool, kind modelValueKind) (string, bool) {
@@ -305,7 +307,7 @@ func modelValueAfter(rest string, flag, key bool, kind modelValueKind) (string, 
 	value := ""
 	switch {
 	case strings.HasPrefix(trimmed, "=="), strings.HasPrefix(trimmed, "!="), strings.HasPrefix(trimmed, ":="),
-		strings.HasPrefix(trimmed, "?="), strings.HasPrefix(trimmed, "+="):
+		strings.HasPrefix(trimmed, "?="), strings.HasPrefix(trimmed, "+="), strings.HasPrefix(trimmed, "|="):
 		value = trimmed[2:]
 	case strings.HasPrefix(trimmed, "="):
 		value = trimmed[1:]
