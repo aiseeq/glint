@@ -1,8 +1,10 @@
 package shellrules
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
@@ -498,6 +500,147 @@ func TestEffortBelowHighArgvLargeForms(t *testing.T) {
 	blocks = append(blocks, "}", "")
 	ctx = rulestest.GoFile(t, "internal/judge/blocks.go", strings.Join(blocks, "\n"))
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
+
+	// second declarators, defaults of many functions and many defaults of
+	// one function: each is placed in one pass over the file
+	var decls, fns, defaults strings.Builder
+	defaults.WriteString("export function f(p: string")
+	for i := range 20000 {
+		fmt.Fprintf(&decls, "let a%d = 0, b%d = ['x', 'y'];\n", i, i)
+		fmt.Fprintf(&fns, "export function f%d(p: string, xs = ['-p', '--effort', 'high']): void {\n  spawn('claude', xs);\n}\n", i)
+		fmt.Fprintf(&defaults, ", x%d = ['x']", i)
+	}
+	defaults.WriteString(") {\n  spawn('claude', x19999);\n}\n")
+	for _, src := range []string{decls.String() + "spawn('claude', b7);\n", fns.String(), defaults.String()} {
+		start := time.Now()
+		ctx := rulestest.TextFile(t, "src/many.ts", "import { spawn } from 'node:child_process';\n"+src)
+		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
+		assert.Less(t, time.Since(start), 10*time.Second)
+	}
+}
+
+// A copy of a slice shares its array: a change of an element, a call it is
+// passed to or an append through either name after the copy may change what
+// the other holds, which is not read then; a copy nothing changes is read.
+func TestEffortBelowHighArgvAliases(t *testing.T) {
+	ctx := rulestest.GoFile(t, "internal/judge/alias.go", strings.Join([]string{
+		"package judge",
+		"",
+		`import "os/exec"`,
+		"",
+		"func a(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	saved := args",
+		`	args[2] = "high"`,
+		`	_ = exec.Command("claude", saved...)`,
+		"}",
+		"",
+		"func b(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	saved := args",
+		`	saved[2] = "high"`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func c(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	saved := args",
+		"	setHigh(args)",
+		`	_ = exec.Command("claude", saved...)`,
+		"}",
+		"",
+		"func d(p string) {",
+		"	common := make([]string, 0, 8)",
+		`	common = append(common, "-p", p)`,
+		`	review := append(common, "--effort", "low")`,
+		`	full := append(common, "--effort", "high")`,
+		`	_ = exec.Command("claude", review...)`,
+		"}",
+		"",
+		"func e(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	var saved = args",
+		`	_ = exec.Command("claude", saved...)`,
+		"}",
+		"",
+		"func f(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		`	other := []string{"-p"}`,
+		"	other = args",
+		`	other[2] = "high"`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func g(p string) {",
+		"	common := make([]string, 0, 8)",
+		`	review := append(common, "-p", "--effort", "low")`,
+		`	common = append(common, "-p", "--effort", "high")`,
+		`	_ = exec.Command("claude", review...)`,
+		"}",
+		"",
+		"func h(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		`	spread := append([]string{"-p"}, args...)`,
+		`	args[2] = "high"`,
+		`	_ = exec.Command("claude", spread...)`,
+		"}",
+		"",
+		"func i(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	copied := args",
+		`	moved := []string{"-p", "--effort", "high"}`,
+		"	copied = moved",
+		`	copied[2] = "max"`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{37, 59, 68}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
+
+	ts := rulestest.TextFile(t, "src/scopes.ts", strings.Join([]string{
+		"import { spawn } from 'node:child_process';",
+		"const lflags = ['-p', '--effort', 'high'];",
+		"export function forInit(ps: string[]): void {",
+		"  for (let lflags = ['-p', '--effort', 'low'], i = 0; i < 1; i++) {",
+		"    spawn('claude', lflags);",
+		"  }",
+		"  spawn('claude', lflags);",
+		"  for (let i = 0, lflags = ['-p', '--effort', 'low']; i < 1; i++) {",
+		"    spawn('claude', lflags);",
+		"  }",
+		"  for (let lflags = ['-p', '--effort', 'low']; ps.length > 0; ps.pop()) ps.shift();",
+		"  spawn('claude', lflags);",
+		"}",
+		"export function hoisted(p: string): void {",
+		"  const hflags = ['-p', '--effort', 'low', p];",
+		"  raise();",
+		"  spawn('claude', hflags);",
+		"  function raise(): void {",
+		"    hflags[2] = 'high';",
+		"  }",
+		"}",
+		"const mflags = ['-p', '--effort', 'low'];",
+		"raiseModule();",
+		"spawn('claude', mflags);",
+		"function raiseModule(): void {",
+		"  mflags.splice(2, 1, 'high');",
+		"}",
+		"export function later(p: string): void {",
+		"  const gflags = ['-p', '--effort', 'low', p];",
+		"  spawn('claude', gflags);",
+		"  gflags.push('--effort', 'high');",
+		"  const run = function (): void {};",
+		"  run();",
+		"}",
+		"g(xs = ['-p', '--effort', 'low']);",
+		"function h(): void { spawn('claude', xs); }",
+		"g(ys = ['-p', '--effort', 'low']).then(() => { spawn('claude', ys); });",
+		"const r = g(zs = ['-p', '--effort', 'low']) || { run: spawn('claude', zs) };",
+		"const q = ok ? g(ws = ['-p', '--effort', 'low']) : 0;",
+		"function k(): void { spawn('claude', ws); }",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{5, 9, 30}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
 }
 
 // A value assigned to the slice as a statement replaces it, and one after
