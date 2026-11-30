@@ -224,11 +224,20 @@ const (
 // of the same object is no value of it.
 func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
 	kind, text := modelValueShell, lines
+	// the body of a heredoc is no shell: its quotes open no string
+	body := map[int]bool{}
 	switch {
 	case ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile():
 		kind, text = modelValueJS, helpers.FileJSText(ctx)
 	case ctx.IsMakefile():
 		kind = modelValueMake
+	}
+	if kind == modelValueShell {
+		for _, h := range helpers.ShellHeredocs(lines) {
+			for i := h.Open + 1; i < h.End; i++ {
+				body[i] = true
+			}
+		}
 	}
 	inCase := false
 	for i, line := range text {
@@ -251,7 +260,7 @@ func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
 		if kind == modelValueJS && i < len(code) {
 			codeLine = code[i]
 		}
-		if modelValueLine(line, codeLine, kind) {
+		if modelValueLine(line, codeLine, kind, body[i]) {
 			return true
 		}
 	}
@@ -273,26 +282,43 @@ func modelCasePattern(line string) bool {
 	return false
 }
 
-// shellInString reports whether a shell line that runs to s ends within
-// quotes. A ' between letters, as in O'Brien of a heredoc, is text.
-func shellInString(s string) bool {
-	double, single := false, false
+// shellString returns where the quoted string that a shell line running to
+// s ends within starts, past its quote, or -1 when s ends outside quotes.
+func shellString(s string) int {
+	start, quote := -1, byte(0)
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '\\' && !single:
+		case c == '\\' && quote != '\'':
 			i++
-		case c == '"' && !single:
-			double = !double
-		case c == '\'' && !double && !(i > 0 && i+1 < len(s) && isLetter(s[i-1]) && isLetter(s[i+1])):
-			single = !single
+		case quote == 0 && (c == '"' || c == '\''):
+			start, quote = i+1, c
+		case c == quote:
+			start, quote = -1, 0
 		}
 	}
-	return double || single
+	return start
 }
 
-func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+// openGroup reports whether s leaves a { or a call's ( open: a key past it
+// is one of an object or of keyword arguments (JavaScript, Python, Ruby).
+func openGroup(s string) bool {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '{' || c == '(' && i > 0 && (isWordByte(s[i-1])):
+			depth++
+		case (c == '}' || c == ')') && depth > 0:
+			depth--
+		}
+	}
+	return depth > 0
+}
 
-func modelValueLine(line, codeLine string, kind modelValueKind) bool {
+func isWordByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func modelValueLine(line, codeLine string, kind modelValueKind, body bool) bool {
 	for _, m := range modelValueHead.FindAllStringSubmatchIndex(line, -1) {
 		if kind == modelValueJS {
 			// the name must stand in code, not in a string
@@ -314,10 +340,14 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 		if quoted {
 			start--
 		}
-		strict := kind != modelValueJS && !strings.HasSuffix(before, "${") && shellInString(line[:start])
-		// a key in an open { is one of an object, whose value may be a
-		// string in ' too (JavaScript, Python)
-		object := strings.Count(before, "{") > strings.Count(before, "}")
+		str := -1
+		if kind != modelValueJS && !body && !strings.HasSuffix(before, "${") {
+			str = shellString(line[:start])
+		}
+		strict := str >= 0
+		// a key in a { or a call's ( open within the string is one of an
+		// object or of keyword arguments, whose value may be a string in '
+		object := strict && openGroup(line[str:start])
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, object, kind); ok && modelValueNames(value) {
