@@ -1944,7 +1944,8 @@ func (v *jsArgvVars) index() {
 		v.hoisting[v.blockEnd[m[1]-1]] = true
 		if open := strings.IndexByte(v.masked[m[1]:], '('); open >= 0 {
 			if body, ok := v.paramsBody(int(v.closer[m[1]+open])); ok {
-				v.hoisted[int32(body)] = strings.Trim(v.masked[m[1]:m[1]+open], " \t\r\n*")
+				// the name, past * and before <T>; "" for none
+				v.hoisted[int32(body)] = jsWord.FindString(v.masked[m[1] : m[1]+open])
 			}
 		}
 	}
@@ -2102,27 +2103,34 @@ func (v *jsArgvVars) paramsBody(end int) (int, bool) {
 
 // calledEarly reports whether call is in the body of a function declaration
 // that stands after from and is named before last, or in one named in such
-// a body: the function may run before the writes up to last.
-func (v *jsArgvVars) calledEarly(call, from, last, depth int) bool {
-	for open, n := v.opener[call], 0; int(open) > from; open, n = v.opener[open], n+1 {
-		name, hoisted := v.hoisted[open]
-		if n >= jsArgvMaxDecls || depth >= jsArgvMaxDepth {
-			return true
-		}
-		if !hoisted {
-			continue
-		}
-		refs := v.declRefs()[name]
-		if name == "" || len(refs) > jsArgvMaxDecls {
-			return true
-		}
-		for _, ref := range refs {
-			if ref < last || v.calledEarly(ref, from, last, depth+1) {
+// a body: the function may run before the declaration or the writes up to
+// last. Each body is followed once, and the walk is bounded.
+func (v *jsArgvVars) calledEarly(call, from, last int) bool {
+	seen, steps := map[int32]bool{}, 0
+	var early func(at int) bool
+	early = func(at int) bool {
+		for open, n := v.opener[at], 0; int(open) > from; open, n = v.opener[open], n+1 {
+			if steps++; n >= jsArgvMaxDecls || steps > jsArgvMaxSteps {
 				return true
 			}
+			name, hoisted := v.hoisted[open]
+			if !hoisted || seen[open] {
+				continue
+			}
+			seen[open] = true
+			refs := v.declRefs()[name]
+			if name == "" || len(refs) > jsArgvMaxDecls {
+				return true
+			}
+			for _, ref := range refs {
+				if ref < last || early(ref) {
+					return true
+				}
+			}
 		}
+		return false
 	}
-	return false
+	return early(call)
 }
 
 // declRefs returns the uses of the names of the function declarations,
@@ -2203,9 +2211,8 @@ func jsParamBody(code string, end int) (int, bool) {
 // launch to the one whose block holds it.
 const jsArgvMaxDecls = 64
 
-// jsArgvMaxDepth bounds the function declarations followed one through
-// the uses of another.
-const jsArgvMaxDepth = 8
+// jsArgvMaxSteps bounds the brackets calledEarly passes for one launch.
+const jsArgvMaxSteps = 4096
 
 // judge reads the uses of the name of declaration d in its block after it:
 // launches, push and assignment statements of the block, up to the first use
@@ -2292,8 +2299,13 @@ func (v *jsArgvVars) argv(name string, call, before int) ([]string, []bool, bool
 	if (n < len(vr.mods) || vr.usedAt >= 0) && (v.blockEnd[call] != vr.scope || !jsStatementStart(v.masked, call) || v.hoisting[vr.scope]) {
 		return nil, nil, false
 	}
-	if n > 0 && v.calledEarly(call, vr.start, vr.mods[n-1].pos, 0) {
-		// the function may be called before the writes that precede it
+	last := vr.start
+	if n > 0 {
+		last = vr.mods[n-1].pos
+	}
+	if v.calledEarly(call, vr.start, last) {
+		// the function may be called before the declaration or the writes
+		// that precede it
 		return nil, nil, false
 	}
 	open, end, from := vr.at, vr.end, 0

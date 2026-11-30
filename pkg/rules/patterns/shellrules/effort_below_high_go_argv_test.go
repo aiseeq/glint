@@ -869,7 +869,39 @@ func TestEffortBelowHighArgvRepeatsAndCallers(t *testing.T) {
 		"    default: function raiseK(): void { kflags[2] = 'high'; }",
 		"  }",
 		"}",
+		"let gflags = ['-p', '--effort', 'high'];",
+		"launchG<string>('x');",
+		"gflags = ['-p', '--effort', 'low'];",
+		"function launchG<T>(x: T): void {",
+		"  spawn('claude', gflags);",
+		"}",
+		"launchV();",
+		"var vflags = ['-p', '--effort', 'low'];",
+		"function launchV(): void {",
+		"  spawn('claude', vflags);",
+		"}",
+		"var wflags = ['-p', '--effort', 'low'];",
+		"function launchW(): void {",
+		"  spawn('claude', wflags);",
+		"}",
+		"launchW();",
 		"",
 	}, "\n"))
-	assert.Equal(t, []int{18}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+	assert.Equal(t, []int{18, 61}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+
+	// each function of a chain calls the one before many times: each body
+	// is followed once
+	var chain strings.Builder
+	chain.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void { spawn('claude', flags); }\n")
+	for i := 1; i <= 7; i++ {
+		fmt.Fprintf(&chain, "function f%d(): void {", i)
+		for range 20 {
+			fmt.Fprintf(&chain, " f%d();", i-1)
+		}
+		chain.WriteString(" }\n")
+	}
+	chain.WriteString("f7();\n")
+	start := time.Now()
+	assert.Equal(t, []int{4}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))))
+	assert.Less(t, time.Since(start), 10*time.Second)
 }
