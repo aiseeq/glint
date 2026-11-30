@@ -100,9 +100,16 @@ var (
 	// luna, o1) name a model only where a model is named: the value of a
 	// Model key or of a variable named for a model.
 	modelNamePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
-	// The same names in text as the value of a variable, key or flag named
-	// for a model: MODEL=o3, model: 'sol', --model luna.
-	modelValuePattern      = regexp.MustCompile(`(?i)(?:^|[^\w$.-])-{0,2}[\w$-]*model[\w$-]*["']?\s*(?:[:?+]?=|:|\s)\s*["']?(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
+	// A name for a model (a variable, key or flag whose name holds model)
+	// where it is set, compared or passed: its value follows.
+	modelValueHead = regexp.MustCompile(`(?i)(?:^|[^\w$.-])(-{0,2})\$?\{?[\w-]*model[\w-]*\}?["']?`)
+	// case "$MODEL" in: the patterns that follow are values of the model.
+	modelCaseHead = regexp.MustCompile(`(?i)^\s*case\s+\S*model\S*\s+in\b`)
+	modelCaseEnd  = regexp.MustCompile(`\besac\b`)
+	// sol, luna and o1-o9 as a word of such a value, with one provider
+	// segment before (openai/o3) but not in a path (./models/luna).
+	modelValueToken        = regexp.MustCompile(`[\w./-]+`)
+	modelValueWord         = regexp.MustCompile(`(?i)^(?:[A-Za-z][\w.-]*/)?(?:o[1-9]|sol|luna)(?:[-.][\w.-]*)?$`)
 	effortCallPattern      = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
 	jsEffortNullishPattern = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern      = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
@@ -186,21 +193,169 @@ func hasModelContext(ctx *core.FileContext, lines []string) bool {
 		code = helpers.FileJSCode(ctx)
 	}
 	for _, line := range code {
-		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) || modelValuePattern.MatchString(line) {
+		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) {
 			return true
 		}
 	}
-	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
-		// the value is a string, which the code lines mask: read it in the
-		// source line whose code names a model
-		for i, line := range code {
-			if i < len(ctx.Lines) && strings.Contains(strings.ToLower(line), "model") && modelValuePattern.MatchString(ctx.Lines[i]) {
-				return true
-			}
-		}
+	if modelValueLines(ctx, lines, code) {
+		return true
 	}
 	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsHasModelLaunch(ctx) {
 		return true
+	}
+	return false
+}
+
+type modelValueKind int
+
+const (
+	modelValueShell modelValueKind = iota
+	modelValueMake
+	modelValueJS
+)
+
+// modelValueLines reports whether a line of the file gives a model name
+// that is also a common word (sol, luna, o3) as the value of a name for a
+// model: MODEL=${MODEL:-o3}, MODELS=(o3 sol), [[ $MODEL == o3 ]], --model
+// o4-mini, MODEL := $(or $(M),o3), { model: 'luna' }, or a pattern of case
+// "$MODEL" in. A word of text (echo "model review with o3") or another key
+// of the same object is no value of it.
+func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
+	kind, text := modelValueShell, lines
+	switch {
+	case ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile():
+		kind, text = modelValueJS, helpers.FileJSText(ctx)
+	case ctx.IsMakefile():
+		kind = modelValueMake
+	}
+	inCase := false
+	for i, line := range text {
+		if kind == modelValueShell {
+			switch loc := modelCaseHead.FindStringIndex(line); {
+			case inCase && modelCaseEnd.MatchString(line):
+				inCase = false
+			case inCase:
+				if modelCasePattern(line) {
+					return true
+				}
+			case loc != nil:
+				if modelCasePattern(line[loc[1]:]) {
+					return true
+				}
+				inCase = !modelCaseEnd.MatchString(line[loc[1]:])
+			}
+		}
+		codeLine := ""
+		if kind == modelValueJS && i < len(code) {
+			codeLine = code[i]
+		}
+		if modelValueLine(line, codeLine, kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// modelCasePattern reports whether the pattern of a case item, the text
+// before its ), lists a model.
+func modelCasePattern(line string) bool {
+	pattern, _, found := strings.Cut(strings.TrimLeft(strings.TrimSpace(line), "("), ")")
+	if !found {
+		return false
+	}
+	for word := range strings.SplitSeq(pattern, "|") {
+		if modelValueWord.MatchString(strings.Trim(strings.TrimSpace(word), `"'`)) {
+			return true
+		}
+	}
+	return false
+}
+
+func modelValueLine(line, codeLine string, kind modelValueKind) bool {
+	for _, m := range modelValueHead.FindAllStringSubmatchIndex(line, -1) {
+		if kind == modelValueJS {
+			// the name must stand in code, not in a string
+			at := m[0] + strings.Index(strings.ToLower(line[m[0]:m[1]]), "model")
+			if at >= len(codeLine) || codeLine[at] != line[at] {
+				continue
+			}
+		}
+		// a key that starts its line (YAML in a heredoc) takes : too
+		key := kind == modelValueJS || strings.Trim(line[:m[2]], " \t-") == ""
+		if value, ok := modelValueAfter(line[m[1]:], m[3] > m[2], key, kind); ok && modelValueNames(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// modelValueAfter returns the value that follows a name for a model: after
+// =, :=, ?=, +=, == or != (and : of a key in TypeScript or of one that
+// starts its line), or after the space
+// of a flag. A Makefile value runs to the end of the line, any other to the
+// end of the shell word or literal.
+func modelValueAfter(rest string, flag, key bool, kind modelValueKind) (string, bool) {
+	trimmed := strings.TrimLeft(rest, " \t")
+	value := ""
+	switch {
+	case strings.HasPrefix(trimmed, "=="), strings.HasPrefix(trimmed, "!="), strings.HasPrefix(trimmed, ":="),
+		strings.HasPrefix(trimmed, "?="), strings.HasPrefix(trimmed, "+="):
+		value = trimmed[2:]
+	case strings.HasPrefix(trimmed, "="):
+		value = trimmed[1:]
+	case key && strings.HasPrefix(trimmed, ":"):
+		value = trimmed[1:]
+	case flag && len(trimmed) < len(rest):
+		value = trimmed
+	default:
+		return "", false
+	}
+	value = strings.TrimLeft(value, " \t")
+	if kind == modelValueMake {
+		return value, true
+	}
+	return modelValueWordOf(value), true
+}
+
+// modelValueWordOf returns the shell word or literal value starts with:
+// quotes and brackets kept whole, to a space, ;, &, |, , or a closing
+// bracket outside them.
+func modelValueWordOf(value string) string {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == '(' || c == '{' || c == '[':
+			depth++
+		case c == ')' || c == '}' || c == ']':
+			if depth == 0 {
+				return value[:i]
+			}
+			depth--
+		case depth == 0 && strings.IndexByte(" \t;&|,", c) >= 0:
+			return value[:i]
+		}
+	}
+	return value
+}
+
+// modelValueNames reports whether a word of a value names a model: a
+// variable it expands ($MODEL_DIR/sol) does not.
+func modelValueNames(value string) bool {
+	for _, loc := range modelValueToken.FindAllStringIndex(value, -1) {
+		if loc[0] > 0 && value[loc[0]-1] == '$' {
+			continue
+		}
+		if modelValueWord.MatchString(strings.TrimLeft(value[loc[0]:loc[1]], "-")) {
+			return true
+		}
 	}
 	return false
 }

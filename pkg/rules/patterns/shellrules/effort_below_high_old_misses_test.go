@@ -129,3 +129,48 @@ func TestEffortBelowHighAmbiguousModelWordsAsModelValue(t *testing.T) {
 	ts = rulestest.TextFile(t, "src/stories.ts", "// model: o3 later\nconst story = { owner: 'luna', effort: 'low', note: 'model: o3' };\n")
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ts))
 }
+
+// A line whose code names a model takes sol, luna and o1-o9 for a model in
+// any shell form: a default, an array, a case pattern, a test, $(or …); a
+// part of a path does not.
+func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
+	for _, src := range []string{
+		"#!/bin/bash\nMODEL=${MODEL:-o3}\nEFFORT=low\n",
+		"#!/bin/bash\nMODEL=\"${1:-o4-mini}\"\nEFFORT=low\n",
+		"#!/bin/bash\nMODELS=(o3 sol)\nEFFORT=low\n",
+		"#!/bin/bash\ncase \"$MODEL\" in o3|o4-mini) EFFORT=low ;; esac\n",
+		"#!/bin/bash\n[[ $MODEL == o3 ]] && EFFORT=low\n",
+		"#!/bin/bash\ncase \"$MODEL\" in\n  o3|o4-mini) EFFORT=low ;;\nesac\n",
+		"#!/bin/bash\nCODEX_MODEL=${CODEX_MODEL:-o4-mini}\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<YAML\nmodel: luna\nYAML\nEFFORT=low\n",
+	} {
+		sh := rulestest.TextFile(t, "scripts/judge.sh", src)
+		assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(sh), 1, src)
+	}
+	mk := rulestest.TextFile(t, "Makefile", "MODEL := $(or $(M),o3)\nEFFORT := low\n")
+	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(mk), 1)
+
+	for _, src := range []string{
+		"#!/bin/bash\nMODEL_DIR=./sol\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"the model review is with o3 and luna\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"model: o3 notes\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nMODEL_PATH=$MODEL_DIR/sol\nTASK_EFFORT=low\n",
+		"#!/bin/bash\ncase \"$OWNER\" in\n  sol|luna) TASK_EFFORT=low ;;\nesac\n",
+		"#!/bin/bash\ncase \"$MODEL\" in\n  big) M=x ;;\nesac\ncase \"$OWNER\" in\n  sol) TASK_EFFORT=low ;;\nesac\n",
+		"#!/bin/bash\nMODEL=custom ./review.sh luna\nTASK_EFFORT=low\n",
+	} {
+		sh := rulestest.TextFile(t, "scripts/build.sh", src)
+		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
+	}
+	mk = rulestest.TextFile(t, "Makefile", "OWNER := sol\nEFFORT := low\nrun:\n\t@echo \"model review with o3\"\n")
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(mk))
+	for _, src := range []string{
+		"const modelDir = './models/luna';\nexport const task = { effort: 'low' };\n",
+		"export const cfg = { model: 'custom-bert', owner: 'sol' };\nexport const task = { effort: 'low' };\n",
+		"const model = 'custom';\nlog(model, 'note: o3 and luna');\nexport const task = { effort: 'low' };\n",
+		"const cfg = { model: 'custom', note: 'model: o3' };\nexport const task = { effort: 'low' };\n",
+	} {
+		ts := rulestest.TextFile(t, "src/paths.ts", src)
+		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ts), src)
+	}
+}
