@@ -122,8 +122,9 @@ func do() error                      { return nil }
 
 // A chain of gotos back, each reached after the defer only through the goto
 // back to the label below it, takes a walk of the body per label: a chain
-// within the bound finds the setting at its top, a longer one is not
-// followed to the end and finds nothing, in time linear in its length.
+// within the bound finds the setting at its top, a longer one is followed
+// one label past the bound, in time linear in its length. A chain in a loop
+// past the bound still reaches the next pass.
 func TestDeferArgNamedResultGotoChain(t *testing.T) {
 	chain := func(k int) string {
 		var b strings.Builder
@@ -134,9 +135,16 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 		b.WriteString("\tdefer finish(err)\n\tif c == 0 {\n\t\tc++\n\t\tgoto L1\n\t}\n\treturn\n}\n")
 		return b.String()
 	}
-	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks)})
+	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks + 1)})
 	require.Len(t, violations, 1)
-	for _, k := range []int{deferLoopMaxWalks + 1, 3000} {
+	for _, k := range []int{deferLoopMaxWalks + 2, 3000} {
 		require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(k)}), k)
 	}
+	var loop strings.Builder
+	loop.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\t\tdefer finish(err)\n\t\tgoto L1\n\tL12:\n\t\tcontinue\n")
+	for i := 11; i > 0; i-- {
+		fmt.Fprintf(&loop, "\tL%d:\n\t\tgoto L%d\n", i, i+1)
+	}
+	loop.WriteString("\t}\n\treturn\n}\n")
+	require.Len(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": loop.String()}), 1)
 }

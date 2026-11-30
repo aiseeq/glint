@@ -161,18 +161,27 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 // to, whichever comes first. A return, a call that does not return, a goto or
 // a break that every path after the defer takes ends that pass for the loops
 // it leaves. A chain of gotos back, each reached only through the one before,
-// takes a walk per goto: past deferLoopMaxWalks the labels found so far
-// stand, which may miss a setting but finds none that does not run again.
+// takes a walk per goto: past deferLoopMaxWalks one more walk lets a path
+// go on past a goto back too, which keeps the time linear and the loops it
+// reaches repeated.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
 	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}, backTo: map[string]bool{}, reenter: map[string]bool{}}
+	settled := false
 	for range deferLoopMaxWalks {
 		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
 		walker.Walk(body, deferLoopState{live: true}, struct{}{})
-		if len(flow.reenter) == len(flow.backTo) {
+		if settled = len(flow.reenter) == len(flow.backTo); settled {
 			break
 		}
 		// walk again with the paths of the gotos back entering at their labels
 		maps.Copy(flow.reenter, flow.backTo)
+	}
+	if !settled {
+		// past the bound a path goes on past a goto back, as if the jump ran
+		// what follows it
+		flow.flowOn = true
+		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
+		walker.Walk(body, deferLoopState{live: true}, struct{}{})
 	}
 	from := deferStmt.End()
 	for _, n := range pathTo(body, deferStmt) {
@@ -209,6 +218,7 @@ type deferLoopFlow struct {
 	repeats   map[ast.Stmt]bool
 	backTo    map[string]bool // labels a path after the defer jumps back to
 	reenter   map[string]bool // labels where such a path enters this walk
+	flowOn    bool            // a path goes on past a goto back
 }
 
 func (f *deferLoopFlow) CloneState(state deferLoopState) deferLoopState { return state }
@@ -281,6 +291,9 @@ func (f *deferLoopFlow) FlowBackwardGoto(stmt *ast.BranchStmt, state deferLoopSt
 		return state
 	}
 	f.backTo[stmt.Label.Name] = true
+	if f.flowOn {
+		return state
+	}
 	return deferLoopState{}
 }
 
