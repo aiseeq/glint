@@ -234,6 +234,11 @@ func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
 	}
 	if kind == modelValueShell {
 		for _, h := range helpers.ShellHeredocs(lines) {
+			// a << in a string or with no terminator, as in $((1<<N)),
+			// opens none
+			if h.End == len(lines) || shellString(h.Before) >= 0 {
+				continue
+			}
 			for i := h.Open + 1; i < h.End; i++ {
 				body[i] = true
 			}
@@ -284,34 +289,63 @@ func modelCasePattern(line string) bool {
 
 // shellString returns where the quoted string that a shell line running to
 // s ends within starts, past its quote, or -1 when s ends outside quotes.
+// A $( opens a command of its own, in a string too.
 func shellString(s string) int {
-	start, quote := -1, byte(0)
+	type state struct {
+		start int
+		quote byte
+	}
+	cur, outer := state{start: -1}, []state(nil)
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '\\' && quote != '\'':
+		case c == '\\' && cur.quote != '\'':
 			i++
-		case quote == 0 && (c == '"' || c == '\''):
-			start, quote = i+1, c
-		case c == quote:
-			start, quote = -1, 0
+		case c == '$' && cur.quote != '\'' && i+1 < len(s) && s[i+1] == '(':
+			outer, cur = append(outer, cur), state{start: -1}
+			i++
+		case c == ')' && cur.quote == 0 && len(outer) > 0:
+			cur, outer = outer[len(outer)-1], outer[:len(outer)-1]
+		case cur.quote == 0 && (c == '"' || c == '\''):
+			cur = state{i + 1, c}
+		case c == cur.quote:
+			cur = state{start: -1}
 		}
 	}
-	return start
+	return cur.start
 }
 
-// openGroup reports whether s leaves a { or a call's ( open: a key past it
-// is one of an object or of keyword arguments (JavaScript, Python, Ruby).
+// shellStringCode returns the text of line[start:end] that bash passes, in a
+// string in " that starts at start: \" is a quote of the code.
+func shellStringCode(line string, start, end int) string {
+	if line[start-1] != '"' {
+		return line[start:end]
+	}
+	return strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\$`, `$`, "\\`", "`").Replace(line[start:end])
+}
+
+// openGroup reports whether s, the code of a shell string, leaves a { or a
+// call's ( open: a key past it is one of an object or of keyword arguments
+// (JavaScript, Python, Ruby). Brackets in the code's own strings are text.
 func openGroup(s string) bool {
-	depth := 0
+	var open []bool // each bracket left open: whether it is a { or a call's (
+	var quote byte
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '{' || c == '(' && i > 0 && (isWordByte(s[i-1])):
-			depth++
-		case (c == '}' || c == ')') && depth > 0:
-			depth--
+		case c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '{' || c == '(' || c == '[':
+			open = append(open, c == '{' || c == '(' && i > 0 && isWordByte(s[i-1]))
+		case (c == '}' || c == ')' || c == ']') && len(open) > 0:
+			open = open[:len(open)-1]
 		}
 	}
-	return depth > 0
+	return slices.Contains(open, true)
 }
 
 func isWordByte(c byte) bool {
@@ -347,7 +381,7 @@ func modelValueLine(line, codeLine string, kind modelValueKind, body bool) bool 
 		strict := str >= 0
 		// a key in a { or a call's ( open within the string is one of an
 		// object or of keyword arguments, whose value may be a string in '
-		object := strict && openGroup(line[str:start])
+		object := strict && openGroup(shellStringCode(line, str, start))
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, object, kind); ok && modelValueNames(value) {
