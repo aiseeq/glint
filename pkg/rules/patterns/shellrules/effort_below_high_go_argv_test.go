@@ -511,7 +511,24 @@ func TestEffortBelowHighArgvLargeForms(t *testing.T) {
 		fmt.Fprintf(&defaults, ", x%d = ['x']", i)
 	}
 	defaults.WriteString(") {\n  spawn('claude', x19999);\n}\n")
-	for _, src := range []string{decls.String() + "spawn('claude', b7);\n", fns.String(), defaults.String()} {
+	// many defaults before a long return type, and many assignments in a
+	// call before a long tail: the tail after the parenthesis is read once
+	var typed, call strings.Builder
+	typed.WriteString("export function f(p: string")
+	call.WriteString("export const v = c ? g(0")
+	for i := range 20000 {
+		fmt.Fprintf(&typed, ", x%d = ['x']", i)
+		fmt.Fprintf(&call, ", x%d = ['x']", i)
+	}
+	typed.WriteString("): T0")
+	call.WriteString(") : a0")
+	for i := range 20000 {
+		fmt.Fprintf(&typed, " | T%d", i)
+		fmt.Fprintf(&call, " + a%d", i)
+	}
+	typed.WriteString(" {\n  spawn('claude', x19999);\n}\n")
+	call.WriteString(";\n")
+	for _, src := range []string{decls.String() + "spawn('claude', b7);\n", fns.String(), defaults.String(), typed.String(), call.String()} {
 		start := time.Now()
 		ctx := rulestest.TextFile(t, "src/many.ts", "import { spawn } from 'node:child_process';\n"+src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
@@ -721,4 +738,138 @@ func TestEffortBelowHighArgvWritesAfterLaunch(t *testing.T) {
 		"",
 	}, "\n"))
 	assert.Equal(t, []int{3, 8, 9}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+}
+
+// A write after a launch within a loop that holds the launch and not the
+// declaration, or within the stretch from a label to a goto back to it,
+// may run before the launch on the next pass: the slice is not read then.
+// In TypeScript a launch in a function declaration runs where the function
+// is called, which may be before the writes above the launch.
+func TestEffortBelowHighArgvRepeatsAndCallers(t *testing.T) {
+	ctx := rulestest.GoFile(t, "internal/judge/repeat.go", strings.Join([]string{
+		"package judge",
+		"",
+		`import "os/exec"`,
+		"",
+		"func k1(ps []string) {",
+		`	args := []string{"-p", "--effort", "low"}`,
+		"	for i := range ps {",
+		"		if i > 0 {",
+		`			_ = exec.Command("claude", args...)`,
+		"		}",
+		`		args[2] = "high"`,
+		"	}",
+		"}",
+		"",
+		"func k2(ps []string) {",
+		`	args := []string{"-p", "--effort", "low"}`,
+		"	saved := args",
+		"	for i := range ps {",
+		"		if i > 0 {",
+		`			_ = exec.Command("claude", saved...)`,
+		"		}",
+		`		args[2] = "high"`,
+		"	}",
+		"}",
+		"",
+		"func k3(ps []string) {",
+		`	args := []string{"-p", "--effort", "low"}`,
+		"	for i := 0; i < len(ps); i++ {",
+		`		_ = exec.Command("claude", args...)`,
+		`		args = []string{"-p", "--effort", "high"}`,
+		"	}",
+		"}",
+		"",
+		"func k4(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	done := false",
+		"again:",
+		"	if done {",
+		`		_ = exec.Command("claude", args...)`,
+		"		return",
+		"	}",
+		`	args[2] = "high"`,
+		"	done = true",
+		"	goto again",
+		"}",
+		"",
+		"func kept(ps []string) {",
+		`	args := []string{"-p", "--effort", "low"}`,
+		"	for range ps {",
+		`		_ = exec.Command("claude", args...)`,
+		"	}",
+		`	args = []string{"-p", "--effort", "high"}`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func forward(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	goto run",
+		"run:",
+		`	_ = exec.Command("claude", args...)`,
+		`	args[2] = "high"`,
+		"}",
+		"",
+		"func fresh(ps []string) {",
+		"	for range ps {",
+		`		args := []string{"-p", "--effort", "low"}`,
+		`		_ = exec.Command("claude", args...)`,
+		`		args[2] = "high"`,
+		"	}",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{50, 60, 67}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
+
+	ts := rulestest.TextFile(t, "src/callers.ts", strings.Join([]string{
+		"import { spawn } from 'node:child_process';",
+		"let pflags = ['-p', '--effort', 'high'];",
+		"launchP();",
+		"pflags = ['-p', '--effort', 'low'];",
+		"function launchP(): void {",
+		"  spawn('claude', pflags);",
+		"}",
+		"const qflags = ['-p'];",
+		"launchQ();",
+		"qflags.push('--effort', 'low');",
+		"function launchQ(): void {",
+		"  spawn('claude', qflags);",
+		"}",
+		"const rflags = ['-p'];",
+		"rflags.push('--effort', 'low');",
+		"launchR();",
+		"function launchR(): void {",
+		"  spawn('claude', rflags);",
+		"}",
+		"const sflags = ['-p'];",
+		"outer();",
+		"sflags.push('--effort', 'low');",
+		"function outer(): void { launchS(); }",
+		"function launchS(): void {",
+		"  spawn('claude', sflags);",
+		"}",
+		"let uflags = ['-p', '--effort', 'high'];",
+		"for (let i = 0; i < 1; i++, uflags = ['-p', '--effort', 'low']) {",
+		"  spawn('claude', uflags);",
+		"}",
+		"const cflags = ['-p', '--effort', 'high'];",
+		"export function commentedFor(): void {",
+		"  for /* the retry loop */ (let cflags = ['-p', '--effort', 'low']; ; ) {",
+		"    break;",
+		"  }",
+		"  spawn('claude', cflags);",
+		"}",
+		"export function caseHoist(k: number, p: string): void {",
+		"  switch (k) {",
+		"    case 1:",
+		"      const kflags = ['-p', '--effort', 'low', p];",
+		"      raiseK();",
+		"      spawn('claude', kflags);",
+		"      break;",
+		"    default: function raiseK(): void { kflags[2] = 'high'; }",
+		"  }",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{18}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
 }
