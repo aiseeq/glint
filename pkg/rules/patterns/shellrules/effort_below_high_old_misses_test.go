@@ -95,3 +95,37 @@ func run(p string) {
 `)
 	assert.Equal(t, []int{6, 7}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
 }
+
+// In a shell script, a Makefile and TypeScript sol, luna and o1-o9 name a
+// model as the value of a variable, key or flag named for a model; as an
+// owner, a path or a word of text they name none.
+func TestEffortBelowHighAmbiguousModelWordsAsModelValue(t *testing.T) {
+	for _, src := range []string{
+		"#!/bin/bash\nMODEL=o3\nREASONING_EFFORT=low\n",
+		"#!/bin/bash\nmodel=\"sol\"\nEFFORT=medium\n",
+		"#!/bin/bash\nDEFAULT_MODEL=luna\nEFFORT=low\n",
+		"#!/bin/bash\nEFFORT=low\nllm --model o4-mini \"$p\"\n",
+		"#!/bin/bash\nEFFORT=low\nllm --model=openai/o3 \"$p\"\n",
+	} {
+		sh := rulestest.TextFile(t, "scripts/judge.sh", src)
+		assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(sh), 1, src)
+	}
+	mk := rulestest.TextFile(t, "Makefile", "MODEL := o3\nEFFORT := low\n")
+	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(mk), 1)
+	ts := rulestest.TextFile(t, "src/judge.ts", "const cfg = { model: 'o3', effort: 'low' };\n")
+	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(ts), 1)
+
+	for _, src := range []string{
+		"#!/bin/bash\nOWNER=luna\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nTASK_EFFORT=low\ncp build/sol out/o3\n",
+		"#!/bin/bash\nTASK_EFFORT=low\necho \"sol and luna review it\"\n",
+		"#!/bin/bash\nMODEL_DIR=/srv/models\nTASK_EFFORT=low\ncp x $MODEL_DIR/sol\n",
+	} {
+		sh := rulestest.TextFile(t, "scripts/triage.sh", src)
+		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
+	}
+	mk = rulestest.TextFile(t, "Makefile", "OWNER := luna\nEFFORT := low\n")
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(mk))
+	ts = rulestest.TextFile(t, "src/stories.ts", "// model: o3 later\nconst story = { owner: 'luna', effort: 'low', note: 'model: o3' };\n")
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ts))
+}

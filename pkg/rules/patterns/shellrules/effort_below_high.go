@@ -99,7 +99,10 @@ var (
 	// Model names that are also common words, names and variables (sol,
 	// luna, o1) name a model only where a model is named: the value of a
 	// Model key or of a variable named for a model.
-	modelNamePattern       = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
+	modelNamePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
+	// The same names in text as the value of a variable, key or flag named
+	// for a model: MODEL=o3, model: 'sol', --model luna.
+	modelValuePattern      = regexp.MustCompile(`(?i)(?:^|[^\w$.-])-{0,2}[\w$-]*model[\w$-]*["']?\s*(?:[:?+]?=|:|\s)\s*["']?(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
 	effortCallPattern      = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
 	jsEffortNullishPattern = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern      = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
@@ -183,8 +186,17 @@ func hasModelContext(ctx *core.FileContext, lines []string) bool {
 		code = helpers.FileJSCode(ctx)
 	}
 	for _, line := range code {
-		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) {
+		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) || modelValuePattern.MatchString(line) {
 			return true
+		}
+	}
+	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
+		// the value is a string, which the code lines mask: read it in the
+		// source line whose code names a model
+		for i, line := range code {
+			if i < len(ctx.Lines) && strings.Contains(strings.ToLower(line), "model") && modelValuePattern.MatchString(ctx.Lines[i]) {
+				return true
+			}
 		}
 	}
 	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsHasModelLaunch(ctx) {
