@@ -966,6 +966,23 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		"  spawn('claude', s);",
 		"  return 'a';",
 		"}",
+		"let t = ['-p', '--effort', 'high'];",
+		"launchT();",
+		"t = ['-p', '--effort', 'low'];",
+		"function launchT(): `v${number}` | { a: 1 } {",
+		"  spawn('claude', t);",
+		"  return 'v1';",
+		"}",
+		"let u = ['-p', '--effort', 'high'];",
+		"запуск();",
+		"u = ['-p', '--effort', 'low'];",
+		"function запуск(): void {",
+		"  spawn('claude', u);",
+		"}",
+		"declare namespace api {",
+		"  function first(): void",
+		"  function second(): string",
+		"}",
 		"let q = ['-p', '--effort', 'high'];",
 		"ping(0);",
 		"q = ['-p', '--effort', 'low'];",
@@ -980,6 +997,24 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		"",
 	}, "\n"))
 	assert.Equal(t, []int{45}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+
+	// the walk kept for b passes g, which holds no declaration, so a is
+	// read as called early through g too
+	scoped := rulestest.TextFile(t, "src/scoped.ts", strings.Join([]string{
+		"import { spawn } from 'node:child_process';",
+		"let a = ['-p', '--effort', 'high'];",
+		"g();",
+		"a = ['-p', '--effort', 'low'];",
+		"function g(): void { h(); }",
+		"let b = ['-p', '--effort', 'high'];",
+		"b = ['-p', '--effort', 'low'];",
+		"function h(): void {",
+		"  spawn('claude', b);",
+		"  spawn('claude', a);",
+		"}",
+		"",
+	}, "\n"))
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(scoped))
 
 	// many launches in a function at the end of a long chain: each body is
 	// walked for one launch, not for each
@@ -996,5 +1031,37 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	fmt.Fprintf(&chain, "f%d();\n", n)
 	start := time.Now()
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))
+	assert.Less(t, time.Since(start), 10*time.Second)
+
+	// an array for each launch: the walk is kept for every declaration of
+	// the same scope
+	var arrays strings.Builder
+	arrays.WriteString("import { spawn } from 'node:child_process';\n")
+	const m = 10000
+	for i := range m {
+		fmt.Fprintf(&arrays, "let a%d = ['-p', '--effort', 'high'];\na%d = ['-p', '--effort', 'low'];\n", i, i)
+	}
+	arrays.WriteString("function f0(): void {\n")
+	for i := range m {
+		fmt.Fprintf(&arrays, "  spawn('claude', a%d);\n", i)
+	}
+	arrays.WriteString("}\n")
+	for i := 1; i <= m; i++ {
+		fmt.Fprintf(&arrays, "function f%d(): void { f%d(); }\n", i, i-1)
+	}
+	fmt.Fprintf(&arrays, "f%d();\n", m)
+	start = time.Now()
+	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/arrays.ts", arrays.String()))
+	assert.Less(t, time.Since(start), 10*time.Second)
+
+	// signatures with no ; each end their line
+	var sigs strings.Builder
+	sigs.WriteString("import { spawn } from 'node:child_process';\nconst flags = ['-p', '--effort', 'low'];\nspawn('claude', flags);\ndeclare namespace api {\n")
+	for i := range 40000 {
+		fmt.Fprintf(&sigs, "  function s%d(): void\n", i)
+	}
+	sigs.WriteString("}\n")
+	start = time.Now()
+	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/sigs.ts", sigs.String()))
 	assert.Less(t, time.Since(start), 10*time.Second)
 }

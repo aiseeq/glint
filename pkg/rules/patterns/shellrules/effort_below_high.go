@@ -1914,7 +1914,7 @@ type jsArgvVars struct {
 	refs        map[string][]int   // the name of a function declaration -> the offsets of the other uses of it
 	paramBody   map[int32]int32    // close of a parameter list -> the { of its body, -1 for none
 	forSemi     map[int32]int32    // open of the head of a for -> its first ;
-	reached     map[[2]int32]int   // a body and from -> the first offset its function is reached from
+	reached     map[[2]int32]int   // a body and the scope of a declaration -> the first offset its function is reached from
 }
 
 // jsArgvVar is an array variable of a declaration, with the push and
@@ -2116,7 +2116,12 @@ func (v *jsArgvVars) calledEarly(call, from, last int) bool {
 // kept once its walk is whole. math.MinInt when the walk is bounded.
 func (v *jsArgvVars) reach(at, from int, active map[int32]int, steps *int) (int, int) {
 	first, low := math.MaxInt, math.MaxInt
-	for open, n := v.opener[at], 0; int(open) > from; open, n = v.opener[open], n+1 {
+	// a bracket that holds from is the scope of the declaration: a call
+	// of it declares anew. A use before from is early on its own, so the
+	// walk from it may pass brackets that hold no from and keep its offset
+	// for every declaration in the same scope.
+	scope := v.opener[from]
+	for open, n := v.opener[at], 0; open >= 0 && (int(open) > from || v.closer[open] >= 0 && int(v.closer[open]) < from); open, n = v.opener[open], n+1 {
 		if *steps++; n >= jsArgvMaxDecls || *steps > jsArgvMaxSteps {
 			return math.MinInt, low
 		}
@@ -2124,7 +2129,7 @@ func (v *jsArgvVars) reach(at, from int, active map[int32]int, steps *int) (int,
 		if !hoisted {
 			continue
 		}
-		key := [2]int32{open, int32(from)}
+		key := [2]int32{open, scope}
 		if r, ok := v.reached[key]; ok {
 			first = min(first, r)
 			continue
@@ -2174,6 +2179,10 @@ func (v *jsArgvVars) declBody(at int) (string, int, bool) {
 		j++
 	}
 	name := code[i:j]
+	if strings.IndexFunc(name, func(r rune) bool { return r >= 0x80 }) >= 0 {
+		// a name the uses of jsWord do not find: its calls are unknown
+		name = ""
+	}
 	i = jsSkipSpace(code, j)
 	if i < len(code) && code[i] == '<' {
 		if i = v.angleEnd(i); i < 0 {
@@ -2195,6 +2204,9 @@ func (v *jsArgvVars) declBody(at int) (string, int, bool) {
 	typed := false
 	for i++; i < len(code); i++ {
 		switch c := code[i]; {
+		case c == '\n' && typed && jsWordAt(code, jsSkipSpace(code, i)):
+			// a signature with no ; ends its line before the next one
+			return "", 0, false
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 		case c == '{' && typed:
 			return name, i, true
@@ -2216,6 +2228,9 @@ func (v *jsArgvVars) declBody(at int) (string, int, bool) {
 			typed = !jsTypeOperators[code[i:j]]
 			i = j - 1
 		case c == '\'' || c == '"' || c == '`':
+			// a literal type, a template with its ${…} too
+			for i++; i < len(code) && code[i] != c; i++ {
+			}
 			typed = true
 		case c == ';' || c == '}' || c == ')' || c == ']':
 			return "", 0, false
@@ -2260,8 +2275,11 @@ func jsSkipSpace(code string, i int) int {
 	return i
 }
 
+// jsWordAt reports whether a word starts at i.
+func jsWordAt(code string, i int) bool { return i < len(code) && isJSWordByte(code[i]) }
+
 func isJSWordByte(c byte) bool {
-	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
 }
 
 // declRefs returns the uses of the names of the function declarations,
