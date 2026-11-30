@@ -154,26 +154,34 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 }
 
 // repeatFrom returns where the code that runs after the defer starts: the
-// end of the defer, or the repeated part of the outermost loop around it that
+// end of the defer, the repeated part of the outermost loop around it that
 // a pass started before the defer goes on with, past the init of a for,
-// which runs once. A return, a call that does not return, a goto or a break
-// that every path after the defer takes ends that pass for the loops it
-// leaves.
+// which runs once, or the label above that a goto after the defer jumps back
+// to, whichever comes first. A return, a call that does not return, a goto or
+// a break that every path after the defer takes ends that pass for the loops
+// it leaves.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
-	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}}
+	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}, backTo: map[string]bool{}}
 	walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
 	walker.Walk(body, deferLoopState{live: true}, struct{}{})
+	from := deferStmt.End()
 	for _, n := range pathTo(body, deferStmt) {
 		loop, isLoop := n.(ast.Stmt)
 		if !isLoop || !flow.repeats[loop] {
 			continue
 		}
+		from = loop.Pos()
 		if f, isFor := loop.(*ast.ForStmt); isFor && f.Init != nil {
-			return f.Init.End()
+			from = f.Init.End()
 		}
-		return loop.Pos()
+		break
 	}
-	return deferStmt.End()
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
+		if labeled, ok := n.(*ast.LabeledStmt); ok && flow.backTo[labeled.Label.Name] {
+			from = min(from, labeled.Pos())
+		}
+	})
+	return from
 }
 
 // deferLoopState is a path of the function body: live, and whether it has
@@ -186,6 +194,7 @@ type deferLoopFlow struct {
 	info      *types.Info
 	deferStmt *ast.DeferStmt
 	repeats   map[ast.Stmt]bool
+	backTo    map[string]bool // labels a path after the defer jumps back to
 }
 
 func (f *deferLoopFlow) CloneState(state deferLoopState) deferLoopState { return state }
@@ -247,6 +256,17 @@ func (f *deferLoopFlow) FlowLoopIteration(loop ast.Stmt, state deferLoopState) {
 	if state.deferred {
 		f.repeats[loop] = true
 	}
+}
+
+// FlowBackwardGoto ends a path after the defer at a goto back: the code
+// from its label runs again, and repeatFrom starts there. A path before the
+// defer flows on as the walker lets it.
+func (f *deferLoopFlow) FlowBackwardGoto(stmt *ast.BranchStmt, state deferLoopState) deferLoopState {
+	if !state.deferred {
+		return state
+	}
+	f.backTo[stmt.Label.Name] = true
+	return deferLoopState{}
 }
 
 // inspectRunBody visits the nodes of a function body that run as part of it:

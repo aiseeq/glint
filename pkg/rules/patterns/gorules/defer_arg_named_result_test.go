@@ -70,6 +70,14 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "another defer after the defer, the loop goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); defer keep(nil) }; return }`, want: true},
 		{name: "os.Exit after defer ends the loop", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); os.Exit(1) }; return }`},
 		{name: "a switch after defer whose cases all return", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); switch { case c: return; default: return } }; return }`},
+		{name: "a goto back to the label of the loop runs it again", body: `func run(xs []int) (err error) { i := 0; top: for range xs { err = do(); defer finish(err); break }; i++; if i < 2 { goto top }; return }`, want: true},
+		{name: "a goto back from the loop to a label before it runs it again", body: `func run(xs []int, n int) (err error) { retry: n++; for range xs { err = do(); defer finish(err); if n < 2 { goto retry }; return }; return }`, want: true},
+		{name: "a goto back to a label after the setting runs nothing again", body: `func run(xs []int, n int) (err error) { err = do(); defer finish(err); again: n++; if n < 2 { goto again }; return }`},
+		{name: "a goto back before the defer, then return", body: `func run(xs []int, n int) (err error) { again: n++; err = do(); if n < 2 { goto again }; defer finish(err); return }`},
+		{name: "a goto back that ends the loop body does not run the loop again", body: `func run(xs []int, n int) (err error) { for range xs { err = do(); top: n++; defer finish(err); if n > 1 { return }; goto top }; return }`},
+		{name: "a goto back to a label after the defer in a loop that runs again", body: `func run(xs []int, n int) (err error) { for range xs { err = do(); defer finish(err); again: n++; if n < 2 { goto again } }; return }`, want: true},
+		{name: "the outer loop of two runs the setting again", body: `func run(xs []int) (err error) { for range xs { err = do(); for range xs { defer finish(err) } }; return }`, want: true},
+		{name: "a goto forward after the defer in a loop leaves it", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); goto out }; out: return }`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

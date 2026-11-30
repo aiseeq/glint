@@ -25,7 +25,9 @@ import (
 //     clause body, and a forward `goto L` into the state reaching the label
 //     (which revives a statement list after a return). A backward goto is
 //     treated conservatively as a no-op: the state keeps flowing past it, as
-//     if the jumped-over code ran once more. Deferred labeled branches leave
+//     if the jumped-over code ran once more; a rule with
+//     FlowBackwardGoto(*ast.BranchStmt, S) S chooses the state that flows on
+//     instead. Deferred labeled branches leave
 //     each scope they exit before they join at their target.
 //   - joinStates is called with two live states whenever branches meet:
 //     the if/else join, loop exits (zero-iteration clone, break states,
@@ -292,6 +294,18 @@ func (w *FlowWalker[S, C]) notifyScopeLeft(kind FlowScopeKind, node ast.Node, ed
 	}
 }
 
+// backwardGoto returns the state that flows on past a goto to a label above
+// it: the state itself, or what a rule that observes such gotos makes of it
+// (a dead state ends the path at the jump).
+func (w *FlowWalker[S, C]) backwardGoto(stmt *ast.BranchStmt, state S) S {
+	if observer, ok := any(w.Rule).(interface {
+		FlowBackwardGoto(*ast.BranchStmt, S) S
+	}); ok {
+		return observer.FlowBackwardGoto(stmt, state)
+	}
+	return state
+}
+
 // notifyIteration passes a rule that observes loops the live state that ends
 // one pass of loop and starts the next: the end of the body, its continues
 // and the labeled continues of the loop, before the post statement.
@@ -391,8 +405,9 @@ func (w *FlowWalker[S, C]) branchStmt(stmt *ast.BranchStmt, state S) FlowEdges[S
 		case token.GOTO:
 			if labels.seen[name] {
 				// Backward jump: without iterating to a fixpoint the walker
-				// lets the state flow on instead of losing the path.
-				edges.Next = state
+				// lets the state flow on instead of losing the path, unless
+				// the rule observes the jump.
+				edges.Next = w.backwardGoto(stmt, state)
 				return edges
 			}
 			w.addLabeled(labels.gotos, name, state)
