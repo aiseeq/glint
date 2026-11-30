@@ -153,6 +153,19 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\ncurl -s \"$URL\" -d \"{\\\"model\\\": \\\"o3\\\"}\"\nEFFORT=low\n",
 		"#!/bin/bash\njq '.model = \"o3\"' cfg.json\nEFFORT=low\n",
 		"#!/bin/bash\nyq -i '.judge.model |= \"luna\"' cfg.yaml\nEFFORT=low\n",
+		"#!/bin/bash\ncat > req.json <<EOF\n{\"models\": [\"o3\", \"luna\"]}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\ncurl -d '{\"models\": [\"o3\", \"sol\"]}' \"$URL\"\nEFFORT=low\n",
+		"#!/bin/bash\njq -n '{models: [\"o3\", \"luna\"]}'\nEFFORT=low\n",
+		"#!/bin/bash\ncurl -d \"{\\\"models\\\":[\\\"o3\\\"]}\" \"$URL\"\nEFFORT=low\n",
+		"#!/bin/bash\njq '.models |= [\"o3\"]' cfg.json\nEFFORT=low\n",
+		"#!/bin/bash\ncurl -d '{\"model\": {\"id\": \"o3\"}}' \"$URL\"\nEFFORT=low\n",
+		"#!/bin/bash\njq -n '{model: (\"o3\")}'\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<EOF\n\"model\": o3\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<EOF\njudges:\n  - {model: sol}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<EOF\njudge: {model: o3, effort: high}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<EOF\n{\"quote\": \"\\\"\", \"model\": o3}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\nrun -m \"${AGENT_MODEL:-o3}\"\nEFFORT=low\n",
+		"#!/bin/bash\nrun_judge \"${JUDGE_MODEL:-sol}\"\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{model: \"o3\", input: $p}'\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{input: $p, model: \"sol\"}'\nEFFORT=low\n",
 		"#!/bin/bash\nMODEL=o3.5-mini\nEFFORT=low\n",
@@ -185,6 +198,7 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\necho \"the \\\"model\\\": o3 is default\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nprintf \"%s, model: %s\\n\" \"$n\" o3\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nNOTE=\"model |= sol\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"a, model: 'o3'\"\nTASK_EFFORT=low\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/build.sh", src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
