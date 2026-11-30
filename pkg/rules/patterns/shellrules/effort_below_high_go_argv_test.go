@@ -355,10 +355,10 @@ func TestEffortBelowHighJSArgvUsesBetween(t *testing.T) {
 	assert.Equal(t, []int{6, 24, 41}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
 }
 
-// An element or the address of the slice may change it; an argv built by
-// more writes or pushes than the rule follows is not read.
+// An element or the address of the slice may change it; an argv of up to
+// 256 elements is read, a longer one is not.
 func TestEffortBelowHighArgvUnfollowedWrites(t *testing.T) {
-	lines := []string{
+	ctx := rulestest.GoFile(t, "internal/judge/writes.go", strings.Join([]string{
 		"package judge",
 		"",
 		`import "os/exec"`,
@@ -372,20 +372,210 @@ func TestEffortBelowHighArgvUnfollowedWrites(t *testing.T) {
 		`	_ = exec.Command("claude", more...)`,
 		"}",
 		"",
-		"func b(p string) {",
-		`	args := []string{"-p"}`,
-	}
-	for range 33 {
-		lines = append(lines, `	args = append(args, "-v")`)
-	}
-	lines = append(lines, `	args = append(args, "--effort", "low")`, `	_ = exec.Command("claude", args...)`, "}", "")
-	ctx := rulestest.GoFile(t, "internal/judge/writes.go", strings.Join(lines, "\n"))
+	}, "\n"))
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
 
-	ts := []string{"export function run(p: string) {", "  const flags = ['-p'];"}
-	for range 33 {
-		ts = append(ts, "  flags.push('-v');")
+	for appends, want := range map[int]int{33: 1, 300: 0} {
+		lines := []string{"package judge", "", `import "os/exec"`, "", "func b(p string) {", `	args := []string{"-p"}`}
+		for range appends {
+			lines = append(lines, `	args = append(args, "-v")`)
+		}
+		lines = append(lines, `	args = append(args, "--effort", "low")`, `	_ = exec.Command("claude", args...)`, "}", "")
+		ctx := rulestest.GoFile(t, "internal/judge/many.go", strings.Join(lines, "\n"))
+		assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(ctx), want, appends)
+
+		ts := []string{"export function run(p: string) {", "  const flags = ['-p'];"}
+		for range appends {
+			ts = append(ts, "  flags.push('-v');")
+		}
+		ts = append(ts, "  flags.push('--effort', 'low');", "  spawn('claude', flags);", "}", "")
+		assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/many.ts", strings.Join(ts, "\n"))), want, appends)
 	}
-	ts = append(ts, "  flags.push('--effort', 'low');", "  spawn('claude', flags);", "}", "")
-	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/many.ts", strings.Join(ts, "\n"))))
+}
+
+// A slice copied or appended to another variable holds what it held there,
+// not what is appended to it later. A TypeScript name declared more than
+// once in a file (a parameter default and a module array) or pushed to in a
+// function that may never run is not read.
+func TestEffortBelowHighArgvCopiesAndDefaults(t *testing.T) {
+	ctx := rulestest.GoFile(t, "internal/judge/copies.go", strings.Join([]string{
+		"package judge",
+		"",
+		`import "os/exec"`,
+		"",
+		"func a(p string) {",
+		`	args := []string{"-p", "--effort", "high", p}`,
+		"	saved := args",
+		`	args = append(args, "--effort", "low")`,
+		`	_ = exec.Command("claude", saved...)`,
+		"}",
+		"",
+		"func b(p string) {",
+		`	common := []string{"-p", p}`,
+		`	review := append(common, "--effort", "high")`,
+		`	common = append(common, "--effort", "low")`,
+		`	_ = exec.Command("claude", review...)`,
+		`	_ = exec.Command("claude", common...)`,
+		"}",
+		"",
+		"func c(p string, x bool) {",
+		"	if x {",
+		"		var args []string",
+		`		args = append(args, "-p", "--effort", "low", p)`,
+		`		_ = exec.Command("claude", args...)`,
+		"	}",
+		"}",
+		"",
+		"func d(p string) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		`	run := func() { _ = exec.Command("claude", args...) }`,
+		`	args = append(args, "--effort", "high")`,
+		"	run()",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{17, 24}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
+
+	ts := rulestest.TextFile(t, "src/defaults.ts", strings.Join([]string{
+		"const claudeFlags = ['-p', '--effort', 'high'];",
+		"export function quick(prompt: string, claudeFlags = ['-p', '--effort', 'low']) {",
+		"  return spawn('claude', [...claudeFlags, prompt]);",
+		"}",
+		"export function full() {",
+		"  return spawn('claude', claudeFlags);",
+		"}",
+		"const reviewFlags = ['-p', '--effort', 'high'];",
+		"export function noop(reviewFlags = ['-p', '--effort', 'low']) {",
+		"  return 0;",
+		"}",
+		"export function review() {",
+		"  return spawn('claude', reviewFlags);",
+		"}",
+		"export function later(p: string) {",
+		"  const dflags = ['-p', p, '--effort', 'high'];",
+		"  const lower = () => dflags.push('--effort', 'low');",
+		"  spawn('claude', dflags);",
+		"  return lower;",
+		"}",
+		"export function again(p: string) {",
+		"  let mflags = ['-p', p, '--effort', 'high'];",
+		"  mflags = ['-p', p, '--effort', 'low'];",
+		"  spawn('claude', mflags);",
+		"}",
+		"export function first() {",
+		"  const oflags = ['-p', '--effort', 'low'];",
+		"  spawn('git', oflags);",
+		"}",
+		"export function second() {",
+		"  spawn('claude', oflags);",
+		"}",
+		"export function third() {",
+		"  const lflags = ['-p', '--effort', 'low'];",
+		"  const run = () => spawn('claude', lflags);",
+		"  lflags.push('--effort', 'high');",
+		"  run();",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{24}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+}
+
+// Forms whose reading grows with the file: an argv appended to itself, many
+// blocks each with its own args, many launches of one long argv.
+func TestEffortBelowHighArgvLargeForms(t *testing.T) {
+	self := []string{"package judge", "", `import "os/exec"`, "", "func a(p string) {", `	args := []string{"-p", "--effort", "low"}`}
+	for range 40 {
+		self = append(self, "	args = append(args, args...)")
+	}
+	self = append(self, `	_ = exec.Command("claude", args...)`, "}", "")
+	ctx := rulestest.GoFile(t, "internal/judge/self.go", strings.Join(self, "\n"))
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
+
+	blocks := []string{"package judge", "", `import "os/exec"`, "", "func b(p string, x bool) {", `	args := []string{"-p", "--effort", "high"}`}
+	for range 2000 {
+		blocks = append(blocks, "	if x {", `		args := []string{"-p"}`, `		args = append(args, "z")`, `		_ = exec.Command("claude", args...)`, "	}", `	_ = exec.Command("claude", args...)`)
+	}
+	blocks = append(blocks, "}", "")
+	ctx = rulestest.GoFile(t, "internal/judge/blocks.go", strings.Join(blocks, "\n"))
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
+}
+
+// A value assigned to the slice as a statement replaces it, and one after
+// the launch does not reach it; several names declared together each hold
+// their value. In TypeScript the array of a launch is the one declared in
+// the block that holds it, and a change after a launch that is a statement
+// of that block does not reach it.
+func TestEffortBelowHighArgvWritesAfterLaunch(t *testing.T) {
+	ctx := rulestest.GoFile(t, "internal/judge/after.go", strings.Join([]string{
+		"package judge",
+		"",
+		`import "os/exec"`,
+		"",
+		"func a(p string) {",
+		`	args := []string{"-p", "--effort", "medium", p}`,
+		`	cmd := exec.Command("claude", args...)`,
+		`	args = []string{"-p", "--effort", "high", p}`,
+		"	_, _ = cmd, args",
+		"}",
+		"",
+		"func b(p string) {",
+		`	args, n := []string{"-p", "--effort", "low", p}, 1`,
+		"	_ = n",
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func c(p string, hard bool) {",
+		`	args := []string{"-p", "--effort", "low", p}`,
+		"	if hard {",
+		`		args = []string{"-p", "--effort", "high", p}`,
+		"	}",
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func d(p string) {",
+		`	args := []string{"-p", p}`,
+		`	raise := func() { args = append(args, "--effort", "high") }`,
+		`	args, n := []string{"-p", "--effort", "low", p}, 1`,
+		"	raise()",
+		"	_ = n",
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{7, 15}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
+
+	ts := rulestest.TextFile(t, "src/after.ts", strings.Join([]string{
+		"export function a(p: string) {",
+		"  let after = ['-p', p, '--effort', 'medium'];",
+		"  cp.spawn('claude', after);",
+		"  after = ['-p', p, '--effort', 'high'];",
+		"  return after;",
+		"}",
+		"export function b(p: string) {",
+		"  { const args: string[] = ['-p', p, '--effort', 'low']; spawn('claude', args); }",
+		"  { const args: string[] = ['-p', p, '--effort', 'medium']; spawn('claude', args); }",
+		"}",
+		"export function c(p: string) {",
+		"  const late = ['-p', p, '--effort', 'low'];",
+		"  const child = spawn('claude', late);",
+		"  late.push('--effort', 'high');",
+		"  return child;",
+		"}",
+		"export function d(p: string) {",
+		"  const later = ['-p', p, '--effort', 'low'];",
+		"  const run = () => { spawn('claude', later); };",
+		"  later.push('--effort', 'high');",
+		"  run();",
+		"}",
+		"export function e() {",
+		"  const spliced = ['-p', '--effort', 'low'];",
+		"  const run = () => spawn('claude', spliced);",
+		"  spliced.splice(1, 2, '--effort', 'high');",
+		"  run();",
+		"}",
+		"const quick = (qargs = ['-p', '--effort', 'low']) => 0;",
+		"spawn('claude', qargs);",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{3, 8, 9}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
 }
