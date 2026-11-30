@@ -292,6 +292,18 @@ func (w *FlowWalker[S, C]) notifyScopeLeft(kind FlowScopeKind, node ast.Node, ed
 	}
 }
 
+// notifyIteration passes a rule that observes loops the live state that ends
+// one pass of loop and starts the next: the end of the body, its continues
+// and the labeled continues of the loop, before the post statement.
+func (w *FlowWalker[S, C]) notifyIteration(loop ast.Stmt, state S) {
+	if !w.Rule.LiveState(state) {
+		return
+	}
+	if observer, ok := any(w.Rule).(interface{ FlowLoopIteration(ast.Stmt, S) }); ok {
+		observer.FlowLoopIteration(loop, state)
+	}
+}
+
 func (w *FlowWalker[S, C]) join(left, right S) S {
 	if !w.Rule.LiveState(left) {
 		return right
@@ -468,6 +480,7 @@ func (w *FlowWalker[S, C]) forStmt(stmt *ast.ForStmt, state S, parent C) FlowEdg
 	if label != "" {
 		iteration = w.join(iteration, w.takeLabeled(w.pendingLabels().continues, label))
 	}
+	w.notifyIteration(stmt, iteration)
 	if stmt.Post != nil && w.Rule.LiveState(iteration) {
 		iteration = w.Stmt(stmt.Post, iteration, scope).Next
 	}
@@ -492,14 +505,15 @@ func (w *FlowWalker[S, C]) rangeStmt(stmt *ast.RangeStmt, state S, parent C) Flo
 	if w.Rule.LiveState(entered) {
 		bodyEdges = w.body(stmt.Body, entered, scope, FlowScopeRangeBody)
 	}
+	iteration := w.join(bodyEdges.Next, bodyEdges.Continues)
+	if label != "" {
+		iteration = w.join(iteration, w.takeLabeled(w.pendingLabels().continues, label))
+	}
+	w.notifyIteration(stmt, iteration)
 	edges := w.deadEdges()
 	edges.Next = zero
 	edges.Next = w.join(edges.Next, bodyEdges.Breaks)
-	edges.Next = w.join(edges.Next, bodyEdges.Next)
-	edges.Next = w.join(edges.Next, bodyEdges.Continues)
-	if label != "" {
-		edges.Next = w.join(edges.Next, w.takeLabeled(w.pendingLabels().continues, label))
-	}
+	edges.Next = w.join(edges.Next, iteration)
 	w.Rule.Normalize(&edges)
 	w.leaveScope(flowScopeRangeHeader, stmt, scope, &edges)
 	return edges

@@ -31,15 +31,57 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "blank first result, the named one returned with a value", body: `func run() (_ int, err error) { defer finish(err); return 0, do() }`, want: true},
 		{name: "the result returned in parentheses", body: `func run() (err error) { defer finish(err); return (err) }`},
 		{name: "unnamed results", body: `func run() error { err := do(); defer finish(err); return nil }`},
+		{name: "defer in a loop, the result set again on the next pass", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err) }; return }`, want: true},
+		{name: "result set in a closure called on the spot", body: `func run() (err error) { defer finish(err); func() { err = do() }(); return }`, want: true},
+		{name: "result set by a later deferred closure, which runs first", body: `func run() (err error) { defer finish(err); defer func() { err = do() }(); return }`, want: true},
+		{name: "named result of a function literal", body: `func run() { _ = func() (err error) { defer finish(err); return do() } }`, want: true},
+		{name: "result set through a pointer after defer", body: `func run() (err error) { defer finish(err); setErr(&err); return }`, want: true},
+		{name: "result assigned in parentheses", body: `func run() (err error) { defer finish(err); (err) = do(); return }`, want: true},
+		{name: "address of the result passed to a closure called on the spot", body: `func run() (err error) { defer finish(err); func(e *error) {}(&err); return }`, want: true},
+		{name: "return inside a closure called on the spot is its own", body: `func run() (err error) { defer finish(err); _ = func() error { return do() }(); return }`},
+		{name: "result set in a goroutine, which runs apart", body: `func run() (err error) { defer finish(err); go func() { err = do() }(); return }`},
+		{name: "defer in a loop, the result set only before the loop", body: `func run(xs []int) (err error) { err = do(); for range xs { defer finish(err) }; return }`},
+		{name: "pointer to the result taken before defer", body: `func run() (err error) { setErr(&err); defer finish(err); return }`},
+		{name: "function literal with a shadowing result of its own", body: `func run() (err error) { err = do(); defer finish(err); _ = func() error { err := do(); return err }; return }`},
+		{name: "function literal whose named result is not changed after defer", body: `func run() { _ = func() (err error) { err = do(); defer finish(err); return err } }`},
 		{name: "assignment only inside a later closure that never runs before return", body: `func run() (err error) { defer finish(err); keep(func() { err = do() }); return }`},
+		{name: "defer in a loop with a conditional break, set again on the next pass", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); if c { break } }; return }`, want: true},
+		{name: "break after defer leaves a switch, the loop goes on", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); switch { case c: defer finish(err); break } }; return }`, want: true},
+		{name: "break after defer leaves the inner loop, the outer one goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); for range xs { defer finish(err); break } }; return }`, want: true},
+		{name: "result set by the range clause on the next pass", body: `func run(errs []error) (err error) { for _, err = range errs { defer finish(err) }; return }`, want: true},
+		{name: "result set by the post statement of the loop", body: `func run() (err error) { for i := 0; i < 2; i, err = i+1, do() { defer finish(err) }; return }`, want: true},
+		{name: "defer in a loop left by break right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); break }; return }`},
+		{name: "defer in a loop left by return right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); return }; return }`},
+		{name: "defer in a loop left by panic right after", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); panic(err) } ; return }`},
+		{name: "result set in the init of the loop, which runs once", body: `func run() (err error) { i := 0; for err = do(); i < 2; i++ { defer finish(err) }; return }`},
+		{name: "labeled break after defer leaves the outer loop too", body: `func run(xs []int) (err error) { outer: for range xs { err = do(); for range xs { defer finish(err); break outer } }; return }`},
+		{name: "a builtin other than panic after defer, the loop goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); println(err) }; return }`, want: true},
+		{name: "defer in a case left by return right after", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); switch { case c: defer finish(err); return } }; return }`},
+		{name: "range with := declares its own variable", body: `func run(errs []error) (err error) { for _, err := range errs { defer finish(err) }; return }`},
+		{name: "goto out of the loop after defer", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); goto done }; done: return }`},
+		{name: "if and else after defer both return", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); if c { return } else { return } }; return }`},
+		{name: "defer in an inner block, break after the block", body: `func run(xs []int) (err error) { for range xs { err = do(); { defer finish(err) }; break }; return }`},
+		{name: "defer in a case, break out of the labeled switch, return after it", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); sw: switch { case c: defer finish(err); break sw }; return }; return }`},
+		{name: "defer in an if, return after the if", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); if c { defer finish(err) }; return }; return }`},
+		{name: "defer in an if, break after the if", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); if c { defer finish(err) }; break }; return }`},
+		{name: "continue before the return after defer goes on with the loop", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); if c { continue }; return }; return }`, want: true},
+		{name: "continue of the outer loop from an inner one after defer", body: `func run(xs []int) (err error) { outer: for range xs { err = do(); defer finish(err); for range xs { continue outer }; return }; return }`, want: true},
+		{name: "break of an inner loop after defer, then return", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); for range xs { break }; return }; return }`},
+		{name: "another defer after the defer, the loop goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); defer keep(nil) }; return }`, want: true},
+		{name: "os.Exit after defer ends the loop", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); os.Exit(1) }; return }`},
+		{name: "a switch after defer whose cases all return", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); switch { case c: return; default: return } }; return }`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			source := `package p
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 var _ = errors.New
+var _ = os.Exit
 
 type recorder struct{}
 
@@ -51,12 +93,12 @@ func record(int)                     {}
 func keep(func())                    {}
 func do() error                      { return nil }
 
-` + tc.body + "\n"
+` + tc.body + "\n\nfunc setErr(*error) {}\n"
 			violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": source})
 			if tc.want {
 				require.Len(t, violations, 1, tc.name+"\n"+source)
 				require.Equal(t, "defer-arg-named-result", violations[0].Rule)
-				require.Equal(t, 17, violations[0].Line, tc.name)
+				require.Equal(t, 21, violations[0].Line, tc.name)
 				return
 			}
 			require.Empty(t, violations, tc.name)
