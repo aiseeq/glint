@@ -1,6 +1,8 @@
 package gorules
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -70,6 +72,18 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "another defer after the defer, the loop goes on", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); defer keep(nil) }; return }`, want: true},
 		{name: "os.Exit after defer ends the loop", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); os.Exit(1) }; return }`},
 		{name: "a switch after defer whose cases all return", body: `func run(xs []int, c bool) (err error) { for range xs { err = do(); defer finish(err); switch { case c: return; default: return } }; return }`},
+		{name: "a goto back to the label of the loop runs it again", body: `func run(xs []int) (err error) { i := 0; top: for range xs { err = do(); defer finish(err); break }; i++; if i < 2 { goto top }; return }`, want: true},
+		{name: "a goto back from the loop to a label before it runs it again", body: `func run(xs []int, n int) (err error) { retry: n++; for range xs { err = do(); defer finish(err); if n < 2 { goto retry }; return }; return }`, want: true},
+		{name: "a goto back to a label after the setting runs nothing again", body: `func run(xs []int, n int) (err error) { err = do(); defer finish(err); again: n++; if n < 2 { goto again }; return }`},
+		{name: "a goto back before the defer, then return", body: `func run(xs []int, n int) (err error) { again: n++; err = do(); if n < 2 { goto again }; defer finish(err); return }`},
+		{name: "a goto back that ends the loop body does not run the loop again", body: `func run(xs []int, n int) (err error) { for range xs { err = do(); top: n++; defer finish(err); if n > 1 { return }; goto top }; return }`},
+		{name: "a goto back to a label after the defer in a loop that runs again", body: `func run(xs []int, n int) (err error) { for range xs { err = do(); defer finish(err); again: n++; if n < 2 { goto again } }; return }`, want: true},
+		{name: "the outer loop of two runs the setting again", body: `func run(xs []int) (err error) { for range xs { err = do(); for range xs { defer finish(err) } }; return }`, want: true},
+		{name: "a goto back to a label in the loop, then the loop goes on", body: `func run(xs []int, k int) (err error) { for range xs { err = do(); again: if k == 0 { defer finish(err); k++; goto again } }; return }`, want: true},
+		{name: "a goto back to a label in the loop, then continue", body: `func run(xs []int, k int) (err error) { for range xs { err = do(); again: if k > 0 { continue }; defer finish(err); k++; goto again }; return }`, want: true},
+		{name: "a goto back from a case to a label in the loop", body: `func run(xs []int, k int) (err error) { for range xs { err = do(); again: switch { case k == 0: defer finish(err); k++; goto again } }; return }`, want: true},
+		{name: "a goto back to the label of an inner loop, then the outer loop goes on", body: `func run(xs []int, k int) (err error) { for range xs { err = do(); again: for ; k == 0; k++ { defer finish(err); k = 1; goto again } }; return }`, want: true},
+		{name: "a goto forward after the defer in a loop leaves it", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); goto out }; out: return }`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,4 +118,51 @@ func do() error                      { return nil }
 			require.Empty(t, violations, tc.name)
 		})
 	}
+}
+
+// A chain of gotos back, each reached after the defer only through the goto
+// back to the label below it, takes a walk of the body per label: a chain
+// within the bound finds the setting at its top, a longer one is not
+// followed to the end and finds nothing, in time linear in its length. A
+// chain in a loop past the bound still reaches the next pass, and a goto
+// back reached only from a label jumped back to does not, then, end the
+// loop body.
+func TestDeferArgNamedResultGotoChain(t *testing.T) {
+	chain := func(k int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tc := 0\nL%d:\n\tif c == %d {\n\t\terr = do()\n\t}\n", k, k)
+		for i := k - 1; i > 0; i-- {
+			fmt.Fprintf(&b, "L%d:\n\tif c == %d {\n\t\tc++\n\t\tgoto L%d\n\t}\n", i, i, i+1)
+		}
+		b.WriteString("\tdefer finish(err)\n\tif c == 0 {\n\t\tc++\n\t\tgoto L1\n\t}\n\treturn\n}\n")
+		return b.String()
+	}
+	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks)})
+	require.Len(t, violations, 1)
+	for _, k := range []int{deferLoopMaxWalks + 1, 3000} {
+		require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(k)}), k)
+	}
+	var loop strings.Builder
+	loop.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\t\tdefer finish(err)\n\t\tgoto L1\n\tL12:\n\t\tcontinue\n")
+	for i := 11; i > 0; i-- {
+		fmt.Fprintf(&loop, "\tL%d:\n\t\tgoto L%d\n", i, i+1)
+	}
+	loop.WriteString("\t}\n\treturn\n}\n")
+	require.Len(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": loop.String()}), 1)
+	var cased strings.Builder
+	cased.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nvar d int\n\nfunc run() (err error) {\n\tc := 0\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\tM:\n\t\tc++\n\tL:\n\t\tswitch c {\n\t\tcase 1:\n\t\t\tdefer finish(err)\n\t\t\tc = 2\n\t\t\tif d == 0 {\n\t\t\t\tgoto L\n\t\t\t}\n\t\t\treturn\n\t\tcase 2:\n\t\t\tgoto M\n\t\tdefault:\n\t\t\tif d < 0 {\n\t\t\t\tgoto X\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t}\n\treturn\nC9:\n\treturn\n")
+	for i := 8; i > 0; i-- {
+		fmt.Fprintf(&cased, "C%d:\n\tgoto C%d\n", i, i+1)
+	}
+	cased.WriteString("X:\n\tgoto C1\n}\n")
+	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": cased.String()}))
+	// past the bound a chain after the defer passes a label that only a
+	// goto forward before the defer reaches: its goto back is not marked
+	var forward strings.Builder
+	forward.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tc := 0\nB:\n\terr = do()\n\tc++\n\tif c == 1 {\n\t\tgoto F\n\t}\n\tgoto S\nC10:\n\treturn\n")
+	for i := 9; i > 0; i-- {
+		fmt.Fprintf(&forward, "C%d:\n\tgoto C%d\n", i, i+1)
+	}
+	forward.WriteString("S:\n\tdefer finish(err)\n\tgoto C1\nF:\n\tgoto B\n}\n")
+	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": forward.String()}))
 }

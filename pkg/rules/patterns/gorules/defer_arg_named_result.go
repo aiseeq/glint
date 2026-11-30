@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -154,27 +155,60 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 }
 
 // repeatFrom returns where the code that runs after the defer starts: the
-// end of the defer, or the repeated part of the outermost loop around it that
+// end of the defer, the repeated part of the outermost loop around it that
 // a pass started before the defer goes on with, past the init of a for,
-// which runs once. A return, a call that does not return, a goto or a break
-// that every path after the defer takes ends that pass for the loops it
-// leaves.
+// which runs once, or the label above that a goto after the defer jumps back
+// to, whichever comes first. A return, a call that does not return, a goto or
+// a break that every path after the defer takes ends that pass for the loops
+// it leaves. A chain of gotos back, each reached only through the one before,
+// takes a walk per goto: past deferLoopMaxWalks one more walk, which
+// enters no label, lets a path go on past a goto back instead, which keeps
+// the time linear and the loops it reaches repeated.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
-	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}}
-	walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
-	walker.Walk(body, deferLoopState{live: true}, struct{}{})
+	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}, backTo: map[string]bool{}, reenter: map[string]bool{}}
+	settled := false
+	for range deferLoopMaxWalks {
+		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
+		walker.Walk(body, deferLoopState{live: true}, struct{}{})
+		if settled = len(flow.reenter) == len(flow.backTo); settled {
+			break
+		}
+		// walk again with the paths of the gotos back entering at their labels
+		maps.Copy(flow.reenter, flow.backTo)
+	}
+	if !settled {
+		// past the bound a path goes on past a goto back, as if the jump ran
+		// what follows it, and enters no label: the loops it reaches are
+		// repeated either way, the labels it jumps to may be reached only
+		// by a goto before the defer and stay unmarked
+		backTo := maps.Clone(flow.backTo)
+		flow.flowOn, flow.reenter = true, map[string]bool{}
+		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
+		walker.Walk(body, deferLoopState{live: true}, struct{}{})
+		flow.backTo = backTo
+	}
+	from := deferStmt.End()
 	for _, n := range pathTo(body, deferStmt) {
 		loop, isLoop := n.(ast.Stmt)
 		if !isLoop || !flow.repeats[loop] {
 			continue
 		}
+		from = loop.Pos()
 		if f, isFor := loop.(*ast.ForStmt); isFor && f.Init != nil {
-			return f.Init.End()
+			from = f.Init.End()
 		}
-		return loop.Pos()
+		break
 	}
-	return deferStmt.End()
+	patternkit.InspectOwnBody(body, func(n ast.Node) {
+		if labeled, ok := n.(*ast.LabeledStmt); ok && flow.backTo[labeled.Label.Name] {
+			from = min(from, labeled.Pos())
+		}
+	})
+	return from
 }
+
+// deferLoopMaxWalks bounds the walks of repeatFrom, each over the whole body.
+const deferLoopMaxWalks = 8
 
 // deferLoopState is a path of the function body: live, and whether it has
 // passed the defer.
@@ -186,6 +220,9 @@ type deferLoopFlow struct {
 	info      *types.Info
 	deferStmt *ast.DeferStmt
 	repeats   map[ast.Stmt]bool
+	backTo    map[string]bool // labels a path after the defer jumps back to
+	reenter   map[string]bool // labels where such a path enters this walk
+	flowOn    bool            // a path goes on past a goto back
 }
 
 func (f *deferLoopFlow) CloneState(state deferLoopState) deferLoopState { return state }
@@ -247,6 +284,30 @@ func (f *deferLoopFlow) FlowLoopIteration(loop ast.Stmt, state deferLoopState) {
 	if state.deferred {
 		f.repeats[loop] = true
 	}
+}
+
+// FlowBackwardGoto ends a path after the defer at a goto back: the code
+// from its label runs again: repeatFrom starts there, and the next walk
+// enters the label with it. A path before the defer flows on as the walker
+// lets it.
+func (f *deferLoopFlow) FlowBackwardGoto(stmt *ast.BranchStmt, state deferLoopState) deferLoopState {
+	if !state.deferred {
+		return state
+	}
+	f.backTo[stmt.Label.Name] = true
+	if f.flowOn {
+		return state
+	}
+	return deferLoopState{}
+}
+
+// FlowLabel lets a path that passed the defer and jumped back go on from
+// the label, joined with the paths that reach it in order.
+func (f *deferLoopFlow) FlowLabel(stmt *ast.LabeledStmt, state deferLoopState) deferLoopState {
+	if f.reenter[stmt.Label.Name] {
+		return deferLoopState{live: true, deferred: true}
+	}
+	return state
 }
 
 // inspectRunBody visits the nodes of a function body that run as part of it:
