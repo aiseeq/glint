@@ -130,3 +130,97 @@ func TestEffortBelowHighJSArgvAnyName(t *testing.T) {
 	violations := NewEffortBelowHighRule().AnalyzeFile(ts)
 	assert.Equal(t, []int{8, 11, 21}, rulestest.ViolationLines(violations))
 }
+
+// A slice declared in a block the launch is outside of is another variable;
+// a slice that a spread of unknown elements comes into has a hole there, so
+// a value after it is not the value of a flag before it.
+func TestEffortBelowHighGoArgvSliceScope(t *testing.T) {
+	src := strings.Join([]string{
+		"package judge",
+		"",
+		`import "os/exec"`,
+		"",
+		"func a(p string, x bool) {",
+		`	args := []string{"-p", "--effort", "high", p}`,
+		"	if x {",
+		`		args := []string{"--effort", "low"}`,
+		`		_ = exec.Command("git", args...)`,
+		"	}",
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func b(p string, extra []string) {",
+		`	args := []string{"-p", "--effort"}`,
+		"	args = append(args, extra...)",
+		`	args = append(args, "low")`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func c(p string, x bool) {",
+		`	args := []string{"-p", p}`,
+		"	if x {",
+		`		args := []string{"-p", "--effort", "high", p}`,
+		`		_ = exec.Command("claude", args...)`,
+		"	}",
+		`	args = append(args, "--effort", "low")`,
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+		"func d(p string) {",
+		`	if args := []string{"-p", "--effort", "medium", p}; p != "" {`,
+		`		_ = exec.Command("claude", args...)`,
+		"	}",
+		"}",
+		"",
+		"func e(p string, pick func() []string) {",
+		"	args := pick()",
+		`	args = append(args, "low")`,
+		`	_ = exec.Command("claude", "--effort", args...)`,
+		"}",
+		"",
+		"func f(p string, x bool) {",
+		`	args := []string{"-p", "--effort", "high", p}`,
+		`	if args := []string{"--effort", "low"}; x {`,
+		"		_ = args",
+		"	}",
+		`	_ = exec.Command("claude", args...)`,
+		"}",
+		"",
+	}, "\n")
+	ctx := rulestest.GoFile(t, "internal/judge/scope.go", src)
+	assert.Equal(t, []int{28, 33}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ctx)))
+}
+
+// An array of another function, a parameter with a default after the launched
+// one and an object key of the same name before the launch set nothing for
+// it; an array of the same block does, with or without semicolons.
+func TestEffortBelowHighJSArgvScope(t *testing.T) {
+	ts := rulestest.TextFile(t, "src/scope.ts", strings.Join([]string{
+		"export function first(p: string) {",
+		"  const flags = ['-p', p, '--effort', 'low'];",
+		"  spawn('git', flags);",
+		"}",
+		"export function second(flags: string[]) {",
+		"  spawn('claude', flags);",
+		"}",
+		"export function third(flags: string[], extra = ['--effort', 'low']) {",
+		"  spawn('claude', flags);",
+		"  return extra;",
+		"}",
+		"export function fourth(cliArgs: string[], p: string) {",
+		"  const conf = { cliArgs: ['-p'] }",
+		"  const extra = ['--effort', 'low']",
+		"  spawn('claude', cliArgs)",
+		"  return [conf, extra, p]",
+		"}",
+		"export function fifth(p: string, x: boolean) {",
+		"  const opts = ['-p', p]",
+		"  if (x) { const opts = ['--effort', 'low']; spawn('git', opts) }",
+		"  spawn('claude', opts)",
+		"  const more = ['-p', p, '--effort', 'medium']",
+		"  if (x) { spawn('claude', more) }",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{23}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+}
