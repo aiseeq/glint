@@ -143,6 +143,12 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\ncase \"$MODEL\" in\n  o3|o4-mini) EFFORT=low ;;\nesac\n",
 		"#!/bin/bash\nCODEX_MODEL=${CODEX_MODEL:-o4-mini}\nEFFORT=low\n",
 		"#!/bin/bash\ncat > cfg.yaml <<YAML\nmodel: luna\nYAML\nEFFORT=low\n",
+		"#!/bin/bash\ncat > req.json <<JSON\n{\n  \"model\": \"o3\",\n  \"input\": \"hi\"\n}\nJSON\nEFFORT=low\n",
+		"#!/bin/bash\ncurl -s \"$URL\" -d '{\"model\": \"o3\", \"input\": \"hi\"}'\nEFFORT=low\n",
+		"#!/bin/bash\njq -n --arg model o3 '{model: $model}'\nEFFORT=low\n",
+		"#!/bin/bash\nMODEL=${MODEL-o3}\nEFFORT=low\n",
+		"#!/bin/bash\nMODEL=${1-sol}\nEFFORT=low\n",
+		"#!/bin/bash\ncase \"$MODEL\" in\n  o3*) EFFORT=low ;;\nesac\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/judge.sh", src)
 		assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(sh), 1, src)
@@ -158,6 +164,10 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\ncase \"$OWNER\" in\n  sol|luna) TASK_EFFORT=low ;;\nesac\n",
 		"#!/bin/bash\ncase \"$MODEL\" in\n  big) M=x ;;\nesac\ncase \"$OWNER\" in\n  sol) TASK_EFFORT=low ;;\nesac\n",
 		"#!/bin/bash\nMODEL=custom ./review.sh luna\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nMODEL_FILE=weights/luna.bin\nTASK_EFFORT=low\n",
+		"#!/bin/bash\ncurl -s \"$URL\" -d '{\"owner\": \"sol\", \"note\": \"model o3\"}'\nTASK_EFFORT=low\n",
+		"#!/bin/bash\njq -n --arg owner sol --arg model \"$M\" '{}'\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nOWNER=${OWNER-sol}\nTASK_EFFORT=low\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/build.sh", src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
@@ -166,6 +176,7 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(mk))
 	for _, src := range []string{
 		"const modelDir = './models/luna';\nexport const task = { effort: 'low' };\n",
+		"const modelFile = 'weights/luna.bin';\nexport const task = { effort: 'low' };\n",
 		"export const cfg = { model: 'custom-bert', owner: 'sol' };\nexport const task = { effort: 'low' };\n",
 		"const model = 'custom';\nlog(model, 'note: o3 and luna');\nexport const task = { effort: 'low' };\n",
 		"const cfg = { model: 'custom', note: 'model: o3' };\nexport const task = { effort: 'low' };\n",

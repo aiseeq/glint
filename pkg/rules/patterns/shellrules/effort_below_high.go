@@ -109,7 +109,9 @@ var (
 	// sol, luna and o1-o9 as a word of such a value, with one provider
 	// segment before (openai/o3) but not in a path (./models/luna).
 	modelValueToken        = regexp.MustCompile(`[\w./-]+`)
-	modelValueWord         = regexp.MustCompile(`(?i)^(?:[A-Za-z][\w.-]*/)?(?:o[1-9]|sol|luna)(?:[-.][\w.-]*)?$`)
+	modelValueWord         = regexp.MustCompile(`(?i)^(?:[A-Za-z][\w.-]*/)?(?:o[1-9]|sol|luna)(?:-[\w.-]*|\.\d[\w.-]*)?$`)
+	modelParamDefault      = regexp.MustCompile(`(\$\{\w+):?[-=?+]`)
+	modelJQArg             = regexp.MustCompile(`--arg\s+$`)
 	effortCallPattern      = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
 	jsEffortNullishPattern = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
 	jsTypeDeclPattern      = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
@@ -264,7 +266,7 @@ func modelCasePattern(line string) bool {
 		return false
 	}
 	for word := range strings.SplitSeq(pattern, "|") {
-		if modelValueWord.MatchString(strings.Trim(strings.TrimSpace(word), `"'`)) {
+		if modelValueWord.MatchString(strings.Trim(strings.TrimSpace(word), `"'*?`)) {
 			return true
 		}
 	}
@@ -280,9 +282,13 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 				continue
 			}
 		}
-		// a key that starts its line (YAML in a heredoc) takes : too
-		key := kind == modelValueJS || strings.Trim(line[:m[2]], " \t-") == ""
-		if value, ok := modelValueAfter(line[m[1]:], m[3] > m[2], key, kind); ok && modelValueNames(value) {
+		// a key that starts its line (YAML in a heredoc) or stands in quotes
+		// (JSON) takes : too
+		quoted := m[2] > 0 && strings.ContainsRune(`"'`, rune(line[m[2]-1])) && line[m[1]-1] == line[m[2]-1]
+		key := kind == modelValueJS || quoted || strings.Trim(line[:m[2]], " \t-") == ""
+		// jq --arg model o3 names its value after a space, as a flag does
+		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
+		if value, ok := modelValueAfter(line[m[1]:], flag, key, kind); ok && modelValueNames(value) {
 			return true
 		}
 	}
@@ -349,6 +355,8 @@ func modelValueWordOf(value string) string {
 // modelValueNames reports whether a word of a value names a model: a
 // variable it expands ($MODEL_DIR/sol) does not.
 func modelValueNames(value string) bool {
+	// the default of ${M-o3} and ${1:-sol} is a word of its own
+	value = modelParamDefault.ReplaceAllString(value, "$1 ")
 	for _, loc := range modelValueToken.FindAllStringIndex(value, -1) {
 		if loc[0] > 0 && value[loc[0]-1] == '$' {
 			continue
