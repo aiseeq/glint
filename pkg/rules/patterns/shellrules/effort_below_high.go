@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
+	"math"
 	"math/bits"
 	"regexp"
 	"slices"
@@ -1913,6 +1914,7 @@ type jsArgvVars struct {
 	refs        map[string][]int   // the name of a function declaration -> the offsets of the other uses of it
 	paramBody   map[int32]int32    // close of a parameter list -> the { of its body, -1 for none
 	forSemi     map[int32]int32    // open of the head of a for -> its first ;
+	reached     map[[2]int32]int   // a body and from -> the first offset its function is reached from
 }
 
 // jsArgvVar is an array variable of a declaration, with the push and
@@ -1940,13 +1942,11 @@ func (v *jsArgvVars) index() {
 	v.blockEnd = jsBlockEnds(v.masked)
 	v.opener, v.closer = jsBrackets(v.masked)
 	v.hoisting, v.hoisted, v.paramBody, v.forSemi = map[int32]bool{}, map[int32]string{}, map[int32]int32{}, map[int32]int32{}
+	v.reached = map[[2]int32]int{}
 	for _, m := range jsFunctionDecl.FindAllStringIndex(v.masked, -1) {
 		v.hoisting[v.blockEnd[m[1]-1]] = true
-		if open := strings.IndexByte(v.masked[m[1]:], '('); open >= 0 {
-			if body, ok := v.paramsBody(int(v.closer[m[1]+open])); ok {
-				// the name, past * and before <T>; "" for none
-				v.hoisted[int32(body)] = jsWord.FindString(v.masked[m[1] : m[1]+open])
-			}
+		if name, body, ok := v.declBody(m[1]); ok {
+			v.hoisted[int32(body)] = name
 		}
 	}
 	for _, m := range jsArrayDecl.FindAllStringSubmatchIndex(v.masked, -1) {
@@ -2104,33 +2104,164 @@ func (v *jsArgvVars) paramsBody(end int) (int, bool) {
 // calledEarly reports whether call is in the body of a function declaration
 // that stands after from and is named before last, or in one named in such
 // a body: the function may run before the declaration or the writes up to
-// last. Each body is followed once, and the walk is bounded.
+// last.
 func (v *jsArgvVars) calledEarly(call, from, last int) bool {
-	seen, steps := map[int32]bool{}, 0
-	var early func(at int) bool
-	early = func(at int) bool {
-		for open, n := v.opener[at], 0; int(open) > from; open, n = v.opener[open], n+1 {
-			if steps++; n >= jsArgvMaxDecls || steps > jsArgvMaxSteps {
-				return true
-			}
-			name, hoisted := v.hoisted[open]
-			if !hoisted || seen[open] {
-				continue
-			}
-			seen[open] = true
-			refs := v.declRefs()[name]
-			if name == "" || len(refs) > jsArgvMaxDecls {
-				return true
-			}
-			for _, ref := range refs {
-				if ref < last || early(ref) {
-					return true
-				}
+	first, _ := v.reach(call, from, map[int32]int{}, new(int))
+	return first < last
+}
+
+// reach returns the first offset at which a function declaration around
+// at, after from, is named, or one around such a name in turn, and the
+// least depth of the walk's own bodies it came back to. A body's offset is
+// kept once its walk is whole. math.MinInt when the walk is bounded.
+func (v *jsArgvVars) reach(at, from int, active map[int32]int, steps *int) (int, int) {
+	first, low := math.MaxInt, math.MaxInt
+	for open, n := v.opener[at], 0; int(open) > from; open, n = v.opener[open], n+1 {
+		if *steps++; n >= jsArgvMaxDecls || *steps > jsArgvMaxSteps {
+			return math.MinInt, low
+		}
+		name, hoisted := v.hoisted[open]
+		if !hoisted {
+			continue
+		}
+		key := [2]int32{open, int32(from)}
+		if r, ok := v.reached[key]; ok {
+			first = min(first, r)
+			continue
+		}
+		if depth, ok := active[open]; ok {
+			low = min(low, depth)
+			continue
+		}
+		refs := v.declRefs()[name]
+		if name == "" || len(refs) > jsArgvMaxDecls {
+			v.reached[key] = math.MinInt
+			return math.MinInt, low
+		}
+		depth := len(active)
+		active[open] = depth
+		r, back := math.MaxInt, math.MaxInt
+		for _, ref := range refs {
+			up, l := v.reach(ref, from, active, steps)
+			r, back = min(r, ref, up), min(back, l)
+			if r == math.MinInt {
+				break
 			}
 		}
-		return false
+		delete(active, open)
+		if back >= depth {
+			v.reached[key] = r
+		}
+		first, low = min(first, r), min(low, back)
+		if first == math.MinInt {
+			return first, low
+		}
 	}
-	return early(call)
+	return first, low
+}
+
+// declBody returns the name of the function declaration whose keyword ends
+// at at and the { of its body: past *, the <…> of its type parameters, its
+// parameter list and a return type, whose own {…}, (…) and <…> are passed.
+func (v *jsArgvVars) declBody(at int) (string, int, bool) {
+	code := v.masked
+	i := jsSkipSpace(code, at)
+	if i < len(code) && code[i] == '*' {
+		i = jsSkipSpace(code, i+1)
+	}
+	j := i
+	for j < len(code) && (isJSWordByte(code[j])) {
+		j++
+	}
+	name := code[i:j]
+	i = jsSkipSpace(code, j)
+	if i < len(code) && code[i] == '<' {
+		if i = v.angleEnd(i); i < 0 {
+			return "", 0, false
+		}
+		i = jsSkipSpace(code, i+1)
+	}
+	if i >= len(code) || code[i] != '(' || v.closer[i] < 0 {
+		return "", 0, false
+	}
+	i = jsSkipSpace(code, int(v.closer[i])+1)
+	if i < len(code) && code[i] == '{' {
+		return name, i, true
+	}
+	if i >= len(code) || code[i] != ':' {
+		return "", 0, false
+	}
+	// a { that follows a whole type opens the body, any other one a type
+	typed := false
+	for i++; i < len(code); i++ {
+		switch c := code[i]; {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+		case c == '{' && typed:
+			return name, i, true
+		case c == '{' || c == '(' || c == '[':
+			if v.closer[i] < 0 {
+				return "", 0, false
+			}
+			i, typed = int(v.closer[i]), true
+		case c == '<':
+			if i = v.angleEnd(i); i < 0 {
+				return "", 0, false
+			}
+			typed = true
+		case isJSWordByte(c):
+			j := i
+			for j < len(code) && isJSWordByte(code[j]) {
+				j++
+			}
+			typed = !jsTypeOperators[code[i:j]]
+			i = j - 1
+		case c == '\'' || c == '"' || c == '`':
+			typed = true
+		case c == ';' || c == '}' || c == ')' || c == ']':
+			return "", 0, false
+		default:
+			typed = false
+		}
+	}
+	return "", 0, false
+}
+
+// jsTypeOperators are the words of a type that a type follows.
+var jsTypeOperators = map[string]bool{"is": true, "asserts": true, "extends": true, "keyof": true, "typeof": true, "infer": true, "readonly": true, "unique": true, "new": true}
+
+// angleEnd returns the > that closes the < at open, past the brackets and
+// the => within it; -1 for none.
+func (v *jsArgvVars) angleEnd(open int) int {
+	code, depth := v.masked, 0
+	for i := open; i < len(code); i++ {
+		switch c := code[i]; {
+		case c == '(' || c == '[' || c == '{':
+			if v.closer[i] < 0 {
+				return -1
+			}
+			i = int(v.closer[i])
+		case c == '<':
+			depth++
+		case c == '>' && code[i-1] != '=':
+			if depth--; depth == 0 {
+				return i
+			}
+		case c == ';' || c == ')' || c == ']' || c == '}':
+			return -1
+		}
+	}
+	return -1
+}
+
+func jsSkipSpace(code string, i int) int {
+	for i < len(code) && strings.ContainsRune(" \t\r\n", rune(code[i])) {
+		i++
+	}
+	return i
+}
+
+func isJSWordByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // declRefs returns the uses of the names of the function declarations,

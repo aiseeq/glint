@@ -905,3 +905,96 @@ func TestEffortBelowHighArgvRepeatsAndCallers(t *testing.T) {
 	assert.Equal(t, []int{4}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))))
 	assert.Less(t, time.Since(start), 10*time.Second)
 }
+
+// A hoisted function called before the write runs while the array still
+// has its first value, whatever its signature: a return type with braces,
+// parentheses or => and type parameters with them.
+func TestEffortBelowHighHoistedSignatures(t *testing.T) {
+	ts := rulestest.TextFile(t, "src/sign.ts", strings.Join([]string{
+		"import { spawn } from 'node:child_process';",
+		"let r = ['-p', '--effort', 'high'];",
+		"launchR();",
+		"r = ['-p', '--effort', 'low'];",
+		"function launchR(): { ok: boolean } {",
+		"  spawn('claude', r);",
+		"  return { ok: true };",
+		"}",
+		"let p = ['-p', '--effort', 'high'];",
+		"void launchP();",
+		"p = ['-p', '--effort', 'low'];",
+		"async function launchP(): Promise<{ code: number }> {",
+		"  spawn('claude', p);",
+		"  return { code: 0 };",
+		"}",
+		"let c = ['-p', '--effort', 'high'];",
+		"launchC(() => 1);",
+		"c = ['-p', '--effort', 'low'];",
+		"function launchC<T extends () => number>(cb: T): void {",
+		"  spawn('claude', c);",
+		"}",
+		"let d = ['-p', '--effort', 'high'];",
+		"launchD();",
+		"d = ['-p', '--effort', 'low'];",
+		"function launchD<T = (x: string) => void>(cb?: T): void {",
+		"  spawn('claude', d);",
+		"}",
+		"let f = ['-p', '--effort', 'high'];",
+		"launchF();",
+		"f = ['-p', '--effort', 'low'];",
+		"function launchF(): () => void {",
+		"  spawn('claude', f);",
+		"  return () => undefined;",
+		"}",
+		"let g = ['-p', '--effort', 'high'];",
+		"launchG();",
+		"g = ['-p', '--effort', 'low'];",
+		"function launchG(): x is { a: number } {",
+		"  spawn('claude', g);",
+		"  return true;",
+		"}",
+		"let n = ['-p', '--effort', 'high'];",
+		"n = ['-p', '--effort', 'low'];",
+		"function launchN(): { ok: boolean } {",
+		"  spawn('claude', n);",
+		"  return { ok: true };",
+		"}",
+		"launchN();",
+		"let s = ['-p', '--effort', 'high'];",
+		"launchS();",
+		"s = ['-p', '--effort', 'low'];",
+		"function launchS(): 'a' | 'b' {",
+		"  spawn('claude', s);",
+		"  return 'a';",
+		"}",
+		"let q = ['-p', '--effort', 'high'];",
+		"ping(0);",
+		"q = ['-p', '--effort', 'low'];",
+		"function ping(k: number): void {",
+		"  spawn('claude', q);",
+		"  if (k < 2) pong(k + 1);",
+		"}",
+		"function pong(k: number): void {",
+		"  spawn('claude', q);",
+		"  ping(k + 1);",
+		"}",
+		"",
+	}, "\n"))
+	assert.Equal(t, []int{45}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(ts)))
+
+	// many launches in a function at the end of a long chain: each body is
+	// walked for one launch, not for each
+	var chain strings.Builder
+	chain.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void {\n")
+	const n = 20000
+	for range n {
+		chain.WriteString("  spawn('claude', flags);\n")
+	}
+	chain.WriteString("}\n")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&chain, "function f%d(): void { f%d(); }\n", i, i-1)
+	}
+	fmt.Fprintf(&chain, "f%d();\n", n)
+	start := time.Now()
+	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
