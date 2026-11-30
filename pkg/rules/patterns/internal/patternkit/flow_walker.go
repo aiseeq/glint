@@ -149,7 +149,9 @@ func (w *FlowWalker[S, C]) takeFallthrough() S {
 }
 
 // reachLabels marks the labels heading stmt as passed and joins the states of
-// forward gotos to them into the incoming state.
+// forward gotos to them into the incoming state. A rule with
+// FlowLabel(*ast.LabeledStmt, S) S then chooses the state at each label; it
+// gets a dead state too, for a label only a jump reaches.
 func (w *FlowWalker[S, C]) reachLabels(stmt ast.Stmt, state S) S {
 	labels := w.pendingLabels()
 	for {
@@ -160,6 +162,11 @@ func (w *FlowWalker[S, C]) reachLabels(stmt ast.Stmt, state S) S {
 		name := labeled.Label.Name
 		labels.seen[name] = true
 		state = w.join(state, w.takeLabeled(labels.gotos, name))
+		if observer, ok := any(w.Rule).(interface {
+			FlowLabel(*ast.LabeledStmt, S) S
+		}); ok {
+			state = observer.FlowLabel(labeled, state)
+		}
 		stmt = labeled.Stmt
 	}
 }
