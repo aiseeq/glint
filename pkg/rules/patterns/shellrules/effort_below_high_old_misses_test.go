@@ -180,11 +180,18 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\njq -n '{owner: \"sol\", note: \"model o3\"}'\nTASK_EFFORT=low\n",
 		"#!/bin/bash\ncurl -s \"$URL\" -d \"{\\\"owner\\\": \\\"luna\\\"}\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nMODEL_FILE=weights/sol.gguf\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"step 3 done, model: o3\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"{model: o3}\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"the \\\"model\\\": o3 is default\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nprintf \"%s, model: %s\\n\" \"$n\" o3\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nNOTE=\"model |= sol\"\nTASK_EFFORT=low\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/build.sh", src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
 	}
 	mk = rulestest.TextFile(t, "Makefile", "OWNER := sol\nEFFORT := low\nrun:\n\t@echo \"model review with o3\"\n")
+	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(mk))
+	mk = rulestest.TextFile(t, "Makefile", "OWNER := sol\nEFFORT := low\nrun:\n\t@echo \"targets: build, model: o3\"\n")
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(mk))
 	for _, src := range []string{
 		"const modelDir = './models/luna';\nexport const task = { effort: 'low' };\n",

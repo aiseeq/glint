@@ -287,7 +287,15 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 		quoted := m[2] > 0 && strings.ContainsRune(`"'`, rune(line[m[2]-1])) && line[m[1]-1] == line[m[2]-1]
 		name := m[3] + len(line[m[3]:m[1]]) - len(strings.TrimLeft(line[m[3]:m[1]], "${"))
 		before := strings.TrimRight(line[:name], " \t")
-		key := kind == modelValueJS || quoted || strings.Trim(before, " \t-") == "" || strings.HasSuffix(before, "{") || strings.HasSuffix(before, ",")
+		key := modelColonNone
+		switch {
+		case kind == modelValueJS || strings.Trim(before, " \t-") == "":
+			key = modelColonAny
+		case quoted || strings.HasSuffix(before, "{") || strings.HasSuffix(before, ","):
+			// JSON or a jq object, whose value is a string in quotes:
+			// text that reads so, as echo "{model: o3}", takes none
+			key = modelColonQuoted
+		}
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, kind); ok && modelValueNames(value) {
@@ -302,16 +310,31 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 // starts its line, is quoted or follows { or ,), or after the space
 // of a flag. A Makefile value runs to the end of the line, any other to the
 // end of the shell word or literal.
-func modelValueAfter(rest string, flag, key bool, kind modelValueKind) (string, bool) {
+// modelColon is how a name for a model takes : after it: not at all, with
+// any value (YAML, TypeScript) or with a string in quotes (JSON, jq).
+type modelColon int
+
+const (
+	modelColonNone modelColon = iota
+	modelColonAny
+	modelColonQuoted
+)
+
+func modelValueAfter(rest string, flag bool, key modelColon, kind modelValueKind) (string, bool) {
 	trimmed := strings.TrimLeft(rest, " \t")
 	value := ""
 	switch {
 	case strings.HasPrefix(trimmed, "=="), strings.HasPrefix(trimmed, "!="), strings.HasPrefix(trimmed, ":="),
-		strings.HasPrefix(trimmed, "?="), strings.HasPrefix(trimmed, "+="), strings.HasPrefix(trimmed, "|="):
+		strings.HasPrefix(trimmed, "?="), strings.HasPrefix(trimmed, "+="):
 		value = trimmed[2:]
+	case strings.HasPrefix(trimmed, "|="), key != modelColonNone && strings.HasPrefix(trimmed, ":"):
+		// a jq update and a key of JSON or jq take a string in quotes, a key
+		// of YAML or TypeScript any value
+		value = strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(trimmed, "|="), ":"), " \t")
+		if key != modelColonAny && !strings.HasPrefix(strings.TrimPrefix(value, `\`), `"`) && !strings.HasPrefix(value, "'") {
+			return "", false
+		}
 	case strings.HasPrefix(trimmed, "="):
-		value = trimmed[1:]
-	case key && strings.HasPrefix(trimmed, ":"):
 		value = trimmed[1:]
 	case flag && len(trimmed) < len(rest):
 		value = trimmed
