@@ -161,9 +161,9 @@ func resultSetAfter(info *types.Info, body *ast.BlockStmt, obj types.Object, res
 // to, whichever comes first. A return, a call that does not return, a goto or
 // a break that every path after the defer takes ends that pass for the loops
 // it leaves. A chain of gotos back, each reached only through the one before,
-// takes a walk per goto: past deferLoopMaxWalks one more walk lets a path
-// go on past a goto back too, which keeps the time linear and the loops it
-// reaches repeated.
+// takes a walk per goto: past deferLoopMaxWalks one more walk, which
+// enters no label, lets a path go on past a goto back instead, which keeps
+// the time linear and the loops it reaches repeated.
 func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt) token.Pos {
 	flow := &deferLoopFlow{info: info, deferStmt: deferStmt, repeats: map[ast.Stmt]bool{}, backTo: map[string]bool{}, reenter: map[string]bool{}}
 	settled := false
@@ -178,8 +178,9 @@ func repeatFrom(info *types.Info, body *ast.BlockStmt, deferStmt *ast.DeferStmt)
 	}
 	if !settled {
 		// past the bound a path goes on past a goto back, as if the jump ran
-		// what follows it
-		flow.flowOn = true
+		// what follows it, and enters no label: what it finds is so either
+		// way
+		flow.flowOn, flow.reenter = true, map[string]bool{}
 		walker := &patternkit.FlowWalker[deferLoopState, struct{}]{Rule: flow}
 		walker.Walk(body, deferLoopState{live: true}, struct{}{})
 	}

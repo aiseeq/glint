@@ -122,9 +122,11 @@ func do() error                      { return nil }
 
 // A chain of gotos back, each reached after the defer only through the goto
 // back to the label below it, takes a walk of the body per label: a chain
-// within the bound finds the setting at its top, a longer one is followed
-// one label past the bound, in time linear in its length. A chain in a loop
-// past the bound still reaches the next pass.
+// within the bound finds the setting at its top, a longer one is not
+// followed to the end and finds nothing, in time linear in its length. A
+// chain in a loop past the bound still reaches the next pass, and a goto
+// back reached only from a label jumped back to does not, then, end the
+// loop body.
 func TestDeferArgNamedResultGotoChain(t *testing.T) {
 	chain := func(k int) string {
 		var b strings.Builder
@@ -135,9 +137,9 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 		b.WriteString("\tdefer finish(err)\n\tif c == 0 {\n\t\tc++\n\t\tgoto L1\n\t}\n\treturn\n}\n")
 		return b.String()
 	}
-	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks + 1)})
+	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks)})
 	require.Len(t, violations, 1)
-	for _, k := range []int{deferLoopMaxWalks + 2, 3000} {
+	for _, k := range []int{deferLoopMaxWalks + 1, 3000} {
 		require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(k)}), k)
 	}
 	var loop strings.Builder
@@ -147,4 +149,11 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 	}
 	loop.WriteString("\t}\n\treturn\n}\n")
 	require.Len(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": loop.String()}), 1)
+	var cased strings.Builder
+	cased.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nvar d int\n\nfunc run() (err error) {\n\tc := 0\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\tM:\n\t\tc++\n\tL:\n\t\tswitch c {\n\t\tcase 1:\n\t\t\tdefer finish(err)\n\t\t\tc = 2\n\t\t\tif d == 0 {\n\t\t\t\tgoto L\n\t\t\t}\n\t\t\treturn\n\t\tcase 2:\n\t\t\tgoto M\n\t\tdefault:\n\t\t\tif d < 0 {\n\t\t\t\tgoto X\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t}\n\treturn\nC9:\n\treturn\n")
+	for i := 8; i > 0; i-- {
+		fmt.Fprintf(&cased, "C%d:\n\tgoto C%d\n", i, i+1)
+	}
+	cased.WriteString("X:\n\tgoto C1\n}\n")
+	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": cased.String()}))
 }
