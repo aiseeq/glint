@@ -611,6 +611,33 @@ func wordValue(w *syntax.Word) (string, bool) {
 	return b.String(), true
 }
 
+// bashWordText returns the word bash passes for one word of command text: its
+// value without quotes and escapes, as wordValue reads it, or the text itself
+// for a word bash expands at run time, an assignment and text that is not one
+// word.
+func bashWordText(raw string) string {
+	if !strings.ContainsAny(raw, `"'\$`) {
+		return raw // nothing for bash to unquote or expand
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(raw), "")
+	if err != nil {
+		// Expected for text outside the bash grammar (a template, an
+		// unclosed quote): it is passed on as it is written.
+		return raw
+	}
+	if len(file.Stmts) != 1 {
+		return raw
+	}
+	call, isCall := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !isCall || len(call.Assigns) != 0 || len(call.Args) != 1 {
+		return raw
+	}
+	if value, literal := wordValue(call.Args[0]); literal {
+		return value
+	}
+	return raw
+}
+
 // unescapeLit drops the backslashes of an unquoted word: \trap is trap.
 func unescapeLit(s string) string {
 	if !strings.Contains(s, "\\") {

@@ -657,8 +657,8 @@ func skipSudoWrapper(words []string, i int) (int, bool) {
 		switch {
 		case option == "--":
 			return i + 1, true // the command, even FOO=1, follows
-		case sudoAssignment(option):
-			i++
+		case sudoAssignment(option) && words[i-1] != "--":
+			i++ // sudo takes no VAR=value after a word --, even an option value
 		case strings.HasPrefix(option, "-"):
 			if sudoRunsNothing(option) {
 				return i, false
@@ -682,8 +682,8 @@ func sudoRunsNothing(option string) bool {
 	}
 	for k := 1; k < len(option); k++ {
 		c := option[k]
-		if c == 'l' || c == 'e' {
-			return true
+		if c == 'l' || c == 'e' || !strings.ContainsRune(sudoShortOptions, rune(c)) {
+			return true // sudo lists, edits or stops at an option it does not know
 		}
 		if sudoOptionTakesValue("-" + string(c)) {
 			return false
@@ -691,6 +691,9 @@ func sudoRunsNothing(option string) bool {
 	}
 	return false
 }
+
+// sudoShortOptions are the letters of the short options of sudo 1.9.
+const sudoShortOptions = "AbBCDEegHhiKklNnPpRrSsTtUuVv"
 
 var wrapperDuration = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)[smhd]?$`)
 
