@@ -178,6 +178,11 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\nruby -e \"run(rows[0], model: 'sol')\"\nEFFORT=low\n",
 		"#!/bin/bash\nCFG=\"$(cat <<'EOF'\n- {note: users' pick, model: o3}\nEOF\n)\"\nEFFORT=low\n",
 		"#!/bin/bash\nnode -e \"const n = \\\"it's\\\"; run({model: 'sol'})\"\nEFFORT=low\n",
+		"#!/bin/bash\necho \"usage: cat <<EOF\"\ncat > cfg.yaml <<EOF\n- {note: users' pick, model: o3}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\nMASK=$((1<<SHIFT))\ncat > cfg.yaml <<EOF\n- {note: users' pick, model: sol}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\ncat > cfg.yaml <<\\EOF\n- {note: users' pick, model: o3}\nEOF\nEFFORT=low\n",
+		"#!/bin/bash\n\"model\": o3\nEFFORT=low\n",
+		"#!/bin/bash\nruby -e \"run(a, [b, model: 'o3'])\"\nEFFORT=low\n",
 		"#!/bin/bash\nruby -e \"run(note: 'it\\'s x)', model: 'o3')\"\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{model: \"o3\", input: $p}'\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{input: $p, model: \"sol\"}'\nEFFORT=low\n",
@@ -224,6 +229,9 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\necho \"see (model: \\\"o3\\\")\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho \"usage: run(model: 'o3')\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nX=\"$(date)\"; echo \"a, model: o3\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nMSG=\"$(echo hint, model: o3)\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho hint, model: o3\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"usage:\n  a, model: o3\n\"\nTASK_EFFORT=low\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/build.sh", src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(sh), src)
