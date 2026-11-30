@@ -274,7 +274,7 @@ func modelCasePattern(line string) bool {
 }
 
 // shellInString reports whether a shell line that runs to s ends within
-// quotes.
+// quotes. A ' between letters, as in O'Brien of a heredoc, is text.
 func shellInString(s string) bool {
 	double, single := false, false
 	for i := 0; i < len(s); i++ {
@@ -283,12 +283,14 @@ func shellInString(s string) bool {
 			i++
 		case c == '"' && !single:
 			double = !double
-		case c == '\'' && !double:
+		case c == '\'' && !double && !(i > 0 && i+1 < len(s) && isLetter(s[i-1]) && isLetter(s[i+1])):
 			single = !single
 		}
 	}
 	return double || single
 }
+
+func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 	for _, m := range modelValueHead.FindAllStringSubmatchIndex(line, -1) {
@@ -313,9 +315,12 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 			start--
 		}
 		strict := kind != modelValueJS && !strings.HasSuffix(before, "${") && shellInString(line[:start])
+		// a key in an open { is one of an object, whose value may be a
+		// string in ' too (JavaScript, Python)
+		object := strings.Count(before, "{") > strings.Count(before, "}")
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
-		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, kind); ok && modelValueNames(value) {
+		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, object, kind); ok && modelValueNames(value) {
 			return true
 		}
 	}
@@ -327,7 +332,7 @@ func modelValueLine(line, codeLine string, kind modelValueKind) bool {
 // starts its line, is quoted or follows { or ,), or after the space
 // of a flag. A Makefile value runs to the end of the line, any other to the
 // end of the shell word or literal.
-func modelValueAfter(rest string, flag, key, strict bool, kind modelValueKind) (string, bool) {
+func modelValueAfter(rest string, flag, key, strict, object bool, kind modelValueKind) (string, bool) {
 	trimmed := strings.TrimLeft(rest, " \t")
 	value := ""
 	switch {
@@ -337,7 +342,7 @@ func modelValueAfter(rest string, flag, key, strict bool, kind modelValueKind) (
 	case strings.HasPrefix(trimmed, "|="), key && strings.HasPrefix(trimmed, ":"):
 		value = strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(trimmed, "|="), ":"), " \t")
 		// in a shell string: a string, an array, an object or a group
-		if strict && !strings.HasPrefix(strings.TrimPrefix(value, `\`), `"`) && (value == "" || !strings.ContainsRune("[{(", rune(value[0]))) {
+		if strict && !strings.HasPrefix(strings.TrimPrefix(value, `\`), `"`) && (value == "" || !strings.ContainsRune("[{(", rune(value[0]))) && (!object || !strings.HasPrefix(value, "'")) {
 			return "", false
 		}
 	case strings.HasPrefix(trimmed, "="):
