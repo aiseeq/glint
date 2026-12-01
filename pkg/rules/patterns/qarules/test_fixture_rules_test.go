@@ -220,9 +220,9 @@ func ping() {}
 		"library bearer": strings.Replace(cookieAuthServer, `import "net/http"`, `import (
 	"net/http"
 
-	"example.com/shared/httpauth"
+	"example.com/kit/authhdr"
 )`, 1) + `
-func serviceToken(r *http.Request) string { return httpauth.BearerToken(r) }
+func serviceToken(r *http.Request) string { return authhdr.BearerToken(r) }
 `,
 		"local extractor": cookieAuthServer + `
 func token(r *http.Request) (string, bool) { return extractBearer(r) }
