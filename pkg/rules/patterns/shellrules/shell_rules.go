@@ -323,7 +323,7 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 			continue
 		}
 		// A later list command replaces this pipeline's status.
-		rawRest := strings.TrimSpace(patternkit.WithoutComment(pipelineRestHead(unit.Text[p.end:])))
+		rawRest := strings.Trim(patternkit.WithoutComment(pipelineRestHead(unit.Text[p.end:])), " \t\r\n")
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
@@ -411,8 +411,10 @@ func pipelineRestHead(rest string) string {
 	return rest
 }
 
+// laterShellCommand reports a word in the text after a pipeline. Only ASCII
+// blanks separate words in bash: a Unicode space is a word, a command.
 func laterShellCommand(text string) bool {
-	return strings.TrimSpace(text) != "" && strings.TrimSpace(strings.Trim(text, ";&| \t\n")) != ""
+	return strings.Trim(text, ";&| \t\n\r\v\f") != ""
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {

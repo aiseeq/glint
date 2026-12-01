@@ -145,3 +145,17 @@ f() {
 }
 `)
 }
+
+// A Unicode space after a pipeline is a word to bash (no-break space: command
+// not found), so a command there replaces the pipeline's status as any other.
+func TestShellStatusOfPipeTailUnicodeSpaceIsCommand(t *testing.T) {
+	for _, space := range []string{" ", "\u0085", " ", " ", "　"} {
+		shellWanted(t, "shell-status-of-pipe-tail", "uni.sh", "#!/bin/bash\n"+
+			"curl -fsS u | jq .;"+space+"echo x\n"+
+			"curl -fsS u | jq . ||"+space+" exit 1\n"+
+			"curl -fsS u | jq .;"+space+"# c\n"+
+			"curl -fsS u | jq .; "+space+" echo x\n"+
+			"curl -fsS u | jq .\n"+space+"echo x\n"+
+			"curl -fsS u | jq .;"+space+"\n")
+	}
+}
