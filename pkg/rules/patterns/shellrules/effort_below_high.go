@@ -1915,6 +1915,8 @@ type jsArgvVars struct {
 	paramBody   map[int32]int32    // close of a parameter list -> the { of its body, -1 for none
 	forSemi     map[int32]int32    // open of the head of a for -> its first ;
 	reached     map[[2]int32]int   // a body and the scope of a declaration -> the first offset its function is reached from
+	spent       int                // the brackets calledEarly passed for the file so far
+	stepLimit   int                // the brackets reach may pass for the launch it walks for
 }
 
 // jsArgvVar is an array variable of a declaration, with the push and
@@ -2106,7 +2108,12 @@ func (v *jsArgvVars) paramsBody(end int) (int, bool) {
 // a body: the function may run before the declaration or the writes up to
 // last.
 func (v *jsArgvVars) calledEarly(call, from, last int) bool {
-	first, _ := v.reach(call, from, map[int32]int{}, new(int))
+	// launches whose walks are bounded each would together walk more than
+	// the file: they share a bound in its size
+	v.stepLimit = min(jsArgvMaxSteps, len(v.masked)+jsArgvMaxSteps-v.spent)
+	steps := 0
+	first, _ := v.reach(call, from, map[int32]int{}, &steps)
+	v.spent += steps
 	return first < last
 }
 
@@ -2122,7 +2129,7 @@ func (v *jsArgvVars) reach(at, from int, active map[int32]int, steps *int) (int,
 	// for every declaration in the same scope.
 	scope := v.opener[from]
 	for open, n := v.opener[at], 0; open >= 0 && (int(open) > from || v.closer[open] >= 0 && int(v.closer[open]) < from); open, n = v.opener[open], n+1 {
-		if *steps++; n >= jsArgvMaxDecls || *steps > jsArgvMaxSteps {
+		if *steps++; n >= jsArgvMaxDecls || *steps > v.stepLimit {
 			return math.MinInt, low
 		}
 		name, hoisted := v.hoisted[open]
@@ -2360,7 +2367,8 @@ func jsParamBody(code string, end int) (int, bool) {
 // launch to the one whose block holds it.
 const jsArgvMaxDecls = 64
 
-// jsArgvMaxSteps bounds the brackets calledEarly passes for one launch.
+// jsArgvMaxSteps bounds the brackets calledEarly passes for one launch; all
+// launches of a file pass at most its length more.
 const jsArgvMaxSteps = 4096
 
 // judge reads the uses of the name of declaration d in its block after it:

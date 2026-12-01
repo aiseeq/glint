@@ -1064,4 +1064,43 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	start = time.Now()
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/sigs.ts", sigs.String()))
 	assert.Less(t, time.Since(start), 10*time.Second)
+
+	// a name declared in many blocks and called from a chain out of them,
+	// before and after: each block is a scope of its own, and the walks of
+	// all its launches together are bounded by the file
+	block := func(b *strings.Builder) {
+		for i := range m {
+			fmt.Fprintf(b, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x(): void { spawn('claude', a%d); } }\n", i, i, i)
+		}
+	}
+	chainOf := func(b *strings.Builder) {
+		b.WriteString("function c1(): void { x(); }\n")
+		for i := 2; i <= m; i++ {
+			fmt.Fprintf(b, "function c%d(): void { c%d(); }\n", i, i-1)
+		}
+	}
+	for _, chainFirst := range []bool{true, false} {
+		var blocks strings.Builder
+		blocks.WriteString("import { spawn } from 'node:child_process';\n")
+		if chainFirst {
+			chainOf(&blocks)
+			block(&blocks)
+		} else {
+			block(&blocks)
+			chainOf(&blocks)
+		}
+		fmt.Fprintf(&blocks, "c%d();\n", m)
+		start = time.Now()
+		NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/blocks.ts", blocks.String()))
+		assert.Less(t, time.Since(start), 10*time.Second, "chain first: %v", chainFirst)
+	}
+
+	// short walks of many launches stay within the bound of the file
+	var short strings.Builder
+	short.WriteString("import { spawn } from 'node:child_process';\n")
+	const k = 6000
+	for i := range k {
+		fmt.Fprintf(&short, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x%d(): void { spawn('claude', a%d); } x%d(); }\n", i, i, i, i, i)
+	}
+	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/short.ts", short.String())), k)
 }
