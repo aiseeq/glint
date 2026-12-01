@@ -314,6 +314,7 @@ func shellPipelines(tree *syntax.File, text string) []shellPipeline {
 
 func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
 	var out []*core.Violation
+	pipestatus := strings.LastIndex(unit.Text, "PIPESTATUS")
 	for _, p := range shellPipelines(facts.tree, unit.Text) {
 		producer := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.first), ""))
 		tail := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.last), ""))
@@ -321,12 +322,12 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 			continue
 		}
 		// A later list command replaces this pipeline's status.
-		rawRest := strings.TrimSpace(patternkit.WithoutComment(unit.Text[p.end:]))
+		rawRest := strings.TrimSpace(patternkit.WithoutComment(pipelineRestHead(unit.Text[p.end:])))
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
-		if laterShellCommand(rest) && !strings.HasPrefix(rest, ">") || strings.Contains(unit.Text[p.end:], "PIPESTATUS") {
+		if laterShellCommand(rest) && !strings.HasPrefix(rest, ">") || pipestatus >= p.end {
 			continue
 		}
 		line := graftCommandLine(src, unit, p.start, producer)
@@ -394,6 +395,18 @@ func lastAssignmentValueSubstitution(word *syntax.Word) *syntax.CmdSubst {
 		}
 	}
 	return last
+}
+
+// pipelineRestHead returns the head of the text after a pipeline that
+// decides what follows it: list operators and blanks up to the first other
+// byte, which starts a command, a redirection or a comment. The rest of the text decides
+// nothing, and reading it for every pipeline would take time square in the
+// length of a script.
+func pipelineRestHead(rest string) string {
+	if i := strings.IndexFunc(rest, func(c rune) bool { return !strings.ContainsRune(" \t\n\r\v\f;}&|", c) }); i >= 0 {
+		return rest[:i+1]
+	}
+	return rest
 }
 
 func laterShellCommand(text string) bool {

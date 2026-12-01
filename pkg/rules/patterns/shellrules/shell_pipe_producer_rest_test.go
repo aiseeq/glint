@@ -1,9 +1,12 @@
 package shellrules
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,4 +82,31 @@ func TestShellStatusOfPipeTailGraftScalarLines(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(source), 0o600))
 	got := patterntest.ShellFindingsIn(t, "shell-status-of-pipe-tail", root, ".graft.yaml")
 	assert.ElementsMatch(t, []string{".graft.yaml:5", ".graft.yaml:8"}, got)
+}
+
+// Each pipeline reads what follows it only up to the next command: a script
+// of many pipelines takes time linear in its length.
+func TestShellStatusOfPipeTailManyPipelines(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("#!/bin/bash\n")
+	for i := range 20000 {
+		fmt.Fprintf(&src, "curl -fsS \"$URL%d\" | jq .\n", i)
+	}
+	start := time.Now()
+	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, []string{"many.sh:20001"}, got)
+}
+
+// What follows a pipeline past its list operators decides its status: a
+// command after || or after the group that ends with it replaces it.
+func TestShellStatusOfPipeTailAfterListOperators(t *testing.T) {
+	shellWanted(t, "shell-status-of-pipe-tail", "after.sh", `#!/bin/bash
+curl -fsS "$U" | jq . || echo failed
+{ curl -fsS "$U" | jq .; }
+echo done
+{ curl -fsS "$U" | jq .; } &
+wait
+curl -fsS "$U" | jq . # want
+`)
 }
