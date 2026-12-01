@@ -1184,7 +1184,8 @@ func goCodexLaunchFinding(values []string, literals []bool, callName string, lin
 	if callName == "CommandContext" {
 		command = 1
 	}
-	if command >= len(values) || !literals[command] || (values[command] != "codex" && values[command] != "codex.exe") {
+	command = goWrappedCommandIndex(values, literals, command)
+	if command < 0 || (values[command] != "codex" && values[command] != "codex.exe") {
 		return false
 	}
 	start := command + 1
@@ -1207,10 +1208,12 @@ func goCLIlaunchFinding(values []string, literals []bool, name string, line int,
 	if name == "CommandContext" {
 		commandIndex = 1
 	}
-	if commandIndex >= len(values) || !literals[commandIndex] || !goCLICommand(values[commandIndex]) {
+	commandIndex = goWrappedCommandIndex(values, literals, commandIndex)
+	if commandIndex < 0 || !goCLICommand(values[commandIndex]) {
 		return
 	}
-	for i, arg := range values {
+	for i := commandIndex; i < len(values); i++ {
+		arg := values[i]
 		if !literals[i] {
 			continue
 		}
@@ -3029,6 +3032,34 @@ func wrapperName(s string) bool {
 		return true
 	}
 	return false
+}
+
+// goWrappedCommandIndex follows wrappers from the argv word at start to the
+// command they run, as effortShellCommandIndex does for a shell call: -1
+// when a word on the way is not a literal or no command is left.
+func goWrappedCommandIndex(values []string, literals []bool, start int) int {
+	i := start
+	for i < len(values) && literals[i] {
+		wrapper := values[i]
+		if !wrapperName(wrapper) {
+			return i
+		}
+		i++
+		for i < len(values) && literals[i] && strings.HasPrefix(values[i], "-") {
+			option := values[i]
+			i++
+			if wrapperOptionTakesValue(wrapper, option) && i < len(values) {
+				i++
+			}
+		}
+		if wrapper == "timeout" && i < len(values) {
+			i++
+		}
+		for wrapper == "env" && i < len(values) && literals[i] && isAssignmentWord(values[i]) {
+			i++
+		}
+	}
+	return -1
 }
 
 // wrapperOptionTakesValue reports wrapper options that consume the next word.
