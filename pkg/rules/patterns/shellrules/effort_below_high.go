@@ -2207,24 +2207,34 @@ func (v *jsArgvVars) declBody(at int) (string, int, bool) {
 	if i >= len(code) || code[i] != ':' {
 		return "", 0, false
 	}
-	// a { that follows a whole type opens the body, any other one a type
+	if body := v.typedBody(i + 1); body >= 0 {
+		return name, body, true
+	}
+	return "", 0, false
+}
+
+// typedBody returns the { of the body after the return type that starts at
+// from, -1 for none: a { that follows a whole type opens the body, any
+// other one a type.
+func (v *jsArgvVars) typedBody(from int) int {
+	code := v.masked
 	typed := false
-	for i++; i < len(code); i++ {
+	for i := from; i < len(code); i++ {
 		switch c := code[i]; {
 		case c == '\n' && typed && jsWordAt(code, jsSkipSpace(code, i)):
 			// a signature with no ; ends its line before the next one
-			return "", 0, false
+			return -1
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 		case c == '{' && typed:
-			return name, i, true
+			return i
 		case c == '{' || c == '(' || c == '[':
 			if v.closer[i] < 0 {
-				return "", 0, false
+				return -1
 			}
 			i, typed = int(v.closer[i]), true
 		case c == '<':
 			if i = v.angleEnd(i); i < 0 {
-				return "", 0, false
+				return -1
 			}
 			typed = true
 		case isJSWordByte(c):
@@ -2235,17 +2245,21 @@ func (v *jsArgvVars) declBody(at int) (string, int, bool) {
 			typed = !jsTypeOperators[code[i:j]]
 			i = j - 1
 		case c == '\'' || c == '"' || c == '`':
-			// a literal type, a template with its ${…} too
-			for i++; i < len(code) && code[i] != c; i++ {
+			// a literal type, a template with its ${…} too: on to its
+			// closing quote
+			if k := strings.IndexByte(code[i+1:], c); k >= 0 {
+				i += 1 + k
+			} else {
+				i = len(code)
 			}
 			typed = true
 		case c == ';' || c == '}' || c == ')' || c == ']':
-			return "", 0, false
+			return -1
 		default:
 			typed = false
 		}
 	}
-	return "", 0, false
+	return -1
 }
 
 // jsTypeOperators are the words of a type that a type follows.
