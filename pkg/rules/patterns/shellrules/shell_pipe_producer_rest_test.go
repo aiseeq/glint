@@ -1,9 +1,12 @@
 package shellrules
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,4 +82,80 @@ func TestShellStatusOfPipeTailGraftScalarLines(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(source), 0o600))
 	got := patterntest.ShellFindingsIn(t, "shell-status-of-pipe-tail", root, ".graft.yaml")
 	assert.ElementsMatch(t, []string{".graft.yaml:5", ".graft.yaml:8"}, got)
+}
+
+// Each pipeline reads what follows it only up to the next command: a script
+// of many pipelines takes time linear in its length.
+func TestShellStatusOfPipeTailManyPipelines(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("#!/bin/bash\n")
+	for i := range 20000 {
+		fmt.Fprintf(&src, "curl -fsS \"$URL%d\" | jq .\n", i)
+	}
+	start := time.Now()
+	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, []string{"many.sh:20001"}, got)
+}
+
+// What follows a pipeline past its list operators decides its status: a
+// command after || or after the group that ends with it replaces it.
+func TestShellStatusOfPipeTailAfterListOperators(t *testing.T) {
+	shellWanted(t, "shell-status-of-pipe-tail", "after.sh", `#!/bin/bash
+curl -fsS "$U" | jq . || echo failed
+{ curl -fsS "$U" | jq .; }
+echo done
+{ curl -fsS "$U" | jq .; } &
+wait
+curl -fsS "$U" | jq . # want
+`)
+}
+
+// A capture reads only its own part of the script: a function of many
+// captures, each checked for its status or for emptiness, takes time linear
+// in its length.
+func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("#!/bin/bash\nf() {\n")
+	for i := range 20000 {
+		fmt.Fprintf(&src, "  v%d=$(git ls-files a%d | sort); test -z \"$v%d\" && echo clean\n", i, i, i)
+		fmt.Fprintf(&src, "  x%d=\"$(date +%%s)-$(git describe --tags | sed 's/^v//')\" || exit 1\n", i)
+	}
+	src.WriteString("}\necho \"${PIPESTATUS[@]}\"\n")
+	start := time.Now()
+	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Len(t, got, 20000)
+}
+
+// The head of the text after a pipeline ends on a whole rune: a no-break
+// space after ; is a command, not half of one.
+func TestPipelineRestHeadWholeRune(t *testing.T) {
+	assert.Equal(t, ";  ", pipelineRestHead(";  x"))
+	assert.Equal(t, " 　", pipelineRestHead(" 　"))
+}
+
+// PIPESTATUS read before a capture does not read the capture's pipeline.
+func TestShellStatusOfPipeTailPipestatusBeforeCapture(t *testing.T) {
+	shellWanted(t, "shell-status-of-pipe-tail", "before.sh", `#!/bin/bash
+f() {
+  echo "${PIPESTATUS[@]}"
+  v=$(git log --format=%H | sed -n 1p) || exit 1 # want
+  echo "$v"
+}
+`)
+}
+
+// A Unicode space after a pipeline is a word to bash (no-break space: command
+// not found), so a command there replaces the pipeline's status as any other.
+func TestShellStatusOfPipeTailUnicodeSpaceIsCommand(t *testing.T) {
+	for _, space := range []string{" ", "\u0085", " ", " ", "　"} {
+		shellWanted(t, "shell-status-of-pipe-tail", "uni.sh", "#!/bin/bash\n"+
+			"curl -fsS u | jq .;"+space+"echo x\n"+
+			"curl -fsS u | jq . ||"+space+" exit 1\n"+
+			"curl -fsS u | jq .;"+space+"# c\n"+
+			"curl -fsS u | jq .; "+space+" echo x\n"+
+			"curl -fsS u | jq .\n"+space+"echo x\n"+
+			"curl -fsS u | jq .;"+space+"\n")
+	}
 }

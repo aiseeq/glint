@@ -63,7 +63,9 @@ func payprovLabel(amount, currency string) string {
 }
 
 // A function that shares only the first statements of the library body,
-// changes one argument of it, or writes the value in between is no copy.
+// changes one argument of it, writes the value in between, shares only a
+// common call of the standard library within its own code, or runs the body
+// on an input it changed before is no copy.
 func TestDuplicateFuncOfLibraryInlineStatementRunNeighbours(t *testing.T) {
 	violations := nearLibraryFindings(t, libraryInlineRunSource, `package app
 
@@ -98,6 +100,32 @@ func payprovMixed(amount, currency string) string {
 	v := strings.TrimSpace(amount)
 	v = strings.ReplaceAll(v, ",", "")
 	v = strings.ToLower(v)
+	v = strings.ReplaceAll(v, " ", "")
+	if v == "" {
+		return "0"
+	}
+	if strings.HasPrefix(v, ".") {
+		v = "0" + v
+	}
+	if strings.HasSuffix(v, ".") {
+		v = v + "0"
+	}
+	return fmt.Sprintf("%s %s", v, currency)
+}
+
+func payprovTrimmed(amount, currency string) string {
+	code := strings.ToUpper(currency)
+	if code == "" {
+		code = "USD"
+	}
+	v := strings.TrimSpace(amount)
+	return fmt.Sprintf("%s %s", v, code)
+}
+
+func payprovLowered(amount, currency string) string {
+	amount = strings.ToLower(amount)
+	v := strings.TrimSpace(amount)
+	v = strings.ReplaceAll(v, ",", "")
 	v = strings.ReplaceAll(v, " ", "")
 	if v == "" {
 		return "0"

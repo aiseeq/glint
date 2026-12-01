@@ -319,6 +319,16 @@ func addVariableTestUses(uses map[emptyCaptureKey][]emptyCaptureUse, unit patter
 }
 
 func reportEmptyAssignments(report *emptyCaptureReport, facts *shellFacts, uses map[emptyCaptureKey][]emptyCaptureUse) {
+	reassigned := captureOffsetsByName(facts.captures)
+	tested := make(map[string][]int, len(uses))
+	for key, list := range uses {
+		offsets := make([]int, len(list))
+		for i, use := range list {
+			offsets[i] = use.offset
+		}
+		sort.Ints(offsets)
+		tested[key.name] = offsets
+	}
 	for _, a := range facts.captures {
 		if a == nil || a.Name == nil || a.Value == nil {
 			continue
@@ -331,7 +341,7 @@ func reportEmptyAssignments(report *emptyCaptureReport, facts *shellFacts, uses 
 		if !ok || assignmentStatusChecked(report.unit.Text, int(a.End().Offset()), a.Name.Value) || facts.inCondition(int(a.Pos().Offset())) {
 			continue
 		}
-		if assignmentSafeFromErrexit(report, a) || !assignmentHasEmptyTest(uses, a, facts.captures) {
+		if assignmentSafeFromErrexit(report, a) || !assignmentHasEmptyTest(tested[a.Name.Value], reassigned[a.Name.Value], a) {
 			continue
 		}
 		report.add(int(a.Pos().Offset()), producer, "an assignment checked for emptiness", a)
@@ -343,23 +353,32 @@ func assignmentSafeFromErrexit(report *emptyCaptureReport, assignment *syntax.As
 	return !report.facts.hasSpan(report.facts.declarations, offset) && report.facts.options.strictAt(offset)
 }
 
-func assignmentHasEmptyTest(uses map[emptyCaptureKey][]emptyCaptureUse, assignment *syntax.Assign, captures []*syntax.Assign) bool {
+// captureOffsetsByName returns the offsets of the captures of each name in
+// order, so a capture finds the next one of its name by a binary search.
+func captureOffsetsByName(captures []*syntax.Assign) map[string][]int {
+	offsets := map[string][]int{}
+	for _, a := range captures {
+		if a != nil && a.Name != nil {
+			offsets[a.Name.Value] = append(offsets[a.Name.Value], int(a.Pos().Offset()))
+		}
+	}
+	for _, list := range offsets {
+		sort.Ints(list)
+	}
+	return offsets
+}
+
+// assignmentHasEmptyTest reports an emptiness test of the assigned name
+// after the assignment and before the next capture of the name: tested and
+// reassigned are the sorted offsets of the name's tests and captures.
+func assignmentHasEmptyTest(tested, reassigned []int, assignment *syntax.Assign) bool {
 	start := int(assignment.End().Offset())
 	end := int(^uint(0) >> 1)
-	for _, next := range captures {
-		if next != nil && next.Name != nil && next.Name.Value == assignment.Name.Value {
-			offset := int(next.Pos().Offset())
-			if offset > start && offset < end {
-				end = offset
-			}
-		}
+	if i := sort.SearchInts(reassigned, start+1); i < len(reassigned) {
+		end = reassigned[i]
 	}
-	for _, use := range uses[emptyCaptureKey{name: assignment.Name.Value}] {
-		if use.offset > start && use.offset < end {
-			return true
-		}
-	}
-	return false
+	i := sort.SearchInts(tested, start+1)
+	return i < len(tested) && tested[i] < end
 }
 
 func exitingFunctionNames(tree *syntax.File) map[string]bool {

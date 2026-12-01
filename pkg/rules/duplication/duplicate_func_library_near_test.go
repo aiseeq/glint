@@ -69,7 +69,7 @@ func MatchKey(key string, digests [][][]byte) int {
 // The library tells a six-digit code.
 const libraryCodeSource = `package lib
 
-func LooksLikeCode(value string) bool {
+func IsSixDigitCode(value string) bool {
 	if len(value) != 6 {
 		return false
 	}

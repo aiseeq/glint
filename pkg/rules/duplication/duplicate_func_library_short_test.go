@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-func StartOfDayUTC(t time.Time) time.Time {
+func MidnightOf(t time.Time) time.Time {
 	utc := t.UTC()
 	return time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
 }
@@ -49,7 +49,7 @@ func payprovKey(raw string) string {
 `)
 	require.Len(t, violations, 2)
 	assert.Equal(t, 8, violations[0].Line)
-	assert.Contains(t, violations[0].Message, "Function payprovDay duplicates function StartOfDayUTC")
+	assert.Contains(t, violations[0].Message, "Function payprovDay duplicates function MidnightOf")
 	assert.Equal(t, 13, violations[1].Line)
 	assert.Contains(t, violations[1].Message, "Function payprovKey duplicates function TrimmedLower")
 }
@@ -73,6 +73,11 @@ func payprovNoon(at time.Time) time.Time {
 func payprovMonth(at time.Time) time.Time {
 	at = at.UTC()
 	return time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
+func payprovHourDay(at time.Time) time.Time {
+	at = at.UTC()
+	return time.Date(at.Year(), at.Month(), at.Hour(), 0, 0, 0, 0, time.UTC)
 }
 
 func payprovLocalDay(at time.Time) time.Time {
