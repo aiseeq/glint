@@ -732,6 +732,17 @@ func capturedFunctions(src *patternkit.ShellSource, funcs map[string]patternkit.
 	return captured
 }
 
+// mergesContainerLog reports a 2>&1 that a container log reader puts on its
+// own output: the merge returns the container's stderr as data. A merge on a
+// later command of its pipeline is that command's own.
+func mergesContainerLog(text string) bool {
+	if !containerLogsReader.MatchString(text) {
+		return false
+	}
+	_, rest, _ := strings.Cut(text, "|")
+	return !strings.Contains(rest, "2>&1")
+}
+
 // checkCapturedFunctionOutput reports log functions writing to stdout that
 // a captured function calls, and commands of a captured function that merge
 // their stderr into its stdout.
@@ -768,7 +779,7 @@ func checkCapturedFunctionOutput(r *shellRule, src *patternkit.ShellSource) []*c
 							"Write log output to stderr: echo ... >&2")
 					}
 				}
-				if strings.Contains(text, "2>&1") && !patternkit.FileRedirect.MatchString(strings.ReplaceAll(text, "2>&1", "")) && !strings.Contains(text, "$(") {
+				if strings.Contains(text, "2>&1") && !patternkit.FileRedirect.MatchString(strings.ReplaceAll(text, "2>&1", "")) && !strings.Contains(text, "$(") && !mergesContainerLog(text) {
 					add(l.LineAt(seg.Offset), "A command of "+name+" merges its stderr into stdout while a caller captures $("+name+") — its output becomes part of the captured value",
 						"Send the command's output to stderr (>&2) or to a log file")
 				}
@@ -790,6 +801,12 @@ func checkCapturedFunctionOutput(r *shellRule, src *patternkit.ShellSource) []*c
 }
 
 var (
+	// containerLogsReader is a container log reader, after assignments and
+	// under sudo, env, timeout, nice or command, with global options of the
+	// tool: it writes the container's stderr to its own stderr.
+	containerLogsReader = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*` +
+		`(?:(?:sudo|env|timeout|nice|command)(?:\s+(?:-[ugCDn]\s+\S+|-\S+|[0-9.]+[smhd]?|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)*` +
+		`(?:docker|podman|nerdctl)(?:\s+(?:--(?:context|host|config|log-level)|-[Hc])\s+\S+)*(?:\s+container)?\s+logs\b`)
 	// stderrCapture is NAME=$(... 2>&1) with the merge at the end of the
 	// substitution.
 	stderrCapture = regexp.MustCompile(`(?:^|[\s;&(])([A-Za-z_][A-Za-z0-9_]*)=\$\(.*2>&1\s*\)`)
