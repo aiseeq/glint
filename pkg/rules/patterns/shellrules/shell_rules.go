@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -404,7 +405,8 @@ func lastAssignmentValueSubstitution(word *syntax.Word) *syntax.CmdSubst {
 // length of a script.
 func pipelineRestHead(rest string) string {
 	if i := strings.IndexFunc(rest, func(c rune) bool { return !strings.ContainsRune(" \t\n\r\v\f;}&|", c) }); i >= 0 {
-		return rest[:i+1]
+		_, size := utf8.DecodeRuneInString(rest[i:])
+		return rest[:i+size]
 	}
 	return rest
 }
@@ -415,6 +417,8 @@ func laterShellCommand(text string) bool {
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
 	var out []*core.Violation
+	// The last PIPESTATUS of the unit: a capture before it may read it.
+	pipestatus := strings.LastIndex(unit.Text, "PIPESTATUS")
 	for _, a := range facts.captures {
 		if a == nil || a.Value == nil || a.Name == nil || facts.hasSpan(facts.declarations, int(a.Pos().Offset())) {
 			continue
@@ -450,7 +454,7 @@ func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, un
 		if !checked || facts.inHeredoc(start) || facts.pipefailAt(start+p.start) {
 			continue
 		}
-		if strings.Contains(unit.Text[end:], "PIPESTATUS") {
+		if pipestatus >= end {
 			continue
 		}
 		line := graftCommandLine(src, unit, int(a.Pos().Offset()), producer)

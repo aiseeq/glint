@@ -110,3 +110,38 @@ wait
 curl -fsS "$U" | jq . # want
 `)
 }
+
+// A capture reads only its own part of the script: a function of many
+// captures, each checked for its status or for emptiness, takes time linear
+// in its length.
+func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("#!/bin/bash\nf() {\n")
+	for i := range 20000 {
+		fmt.Fprintf(&src, "  v%d=$(git ls-files a%d | sort); test -z \"$v%d\" && echo clean\n", i, i, i)
+		fmt.Fprintf(&src, "  x%d=\"$(date +%%s)-$(git describe --tags | sed 's/^v//')\" || exit 1\n", i)
+	}
+	src.WriteString("}\necho \"${PIPESTATUS[@]}\"\n")
+	start := time.Now()
+	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Len(t, got, 20000)
+}
+
+// The head of the text after a pipeline ends on a whole rune: a no-break
+// space after ; is a command, not half of one.
+func TestPipelineRestHeadWholeRune(t *testing.T) {
+	assert.Equal(t, ";  ", pipelineRestHead(";  x"))
+	assert.Equal(t, " 　", pipelineRestHead(" 　"))
+}
+
+// PIPESTATUS read before a capture does not read the capture's pipeline.
+func TestShellStatusOfPipeTailPipestatusBeforeCapture(t *testing.T) {
+	shellWanted(t, "shell-status-of-pipe-tail", "before.sh", `#!/bin/bash
+f() {
+  echo "${PIPESTATUS[@]}"
+  v=$(git log --format=%H | sed -n 1p) || exit 1 # want
+  echo "$v"
+}
+`)
+}
