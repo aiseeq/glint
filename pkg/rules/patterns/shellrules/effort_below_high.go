@@ -96,13 +96,18 @@ func (r *EffortBelowHighRule) AnalyzeFile(ctx *core.FileContext) []*core.Violati
 var (
 	// All supported values are matched as complete tokens by the setting
 	// helpers, so lowEffort and low_budget remain variables/other values.
-	effortValuePattern        = regexp.MustCompile(`(?i)^(low|medium|minimal|none)$`)
-	providerContextPattern    = regexp.MustCompile(`(?i)\b(?:claude|codex|opencode|anthropic|openai|reasoning)\b`)
-	modelFamilyContextPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:claude|anthropic|sonnet|haiku|opus|fable|gpt|chatgpt|o[1-9]|codex|gemini|gemma|llama|mistral|mixtral|codestral|qwen|deepseek|grok|kimi|glm|sol|luna)(?:$|[^A-Za-z0-9_])`)
-	effortCallPattern         = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
-	jsEffortNullishPattern    = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
-	jsTypeDeclPattern         = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
-	jsArgvVariable            = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[`)
+	effortValuePattern     = regexp.MustCompile(`(?i)^(low|medium|minimal|none)$`)
+	providerContextPattern = regexp.MustCompile(`(?i)\b(?:claude|codex|opencode|anthropic|openai|reasoning)\b`)
+	// A model family, with a version right after it (qwen3-coder, llama3.1).
+	modelFamilyContextPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:claude|anthropic|sonnet|haiku|opus|fable|gpt|chatgpt|codex|gemini|gemma|llama|mistral|mixtral|codestral|qwen|deepseek|grok|kimi|glm)\d*(?:$|[^A-Za-z0-9_])`)
+	// Model names that are also common words, names and variables (sol,
+	// luna, o1) name a model only where a model is named: the value of a
+	// Model key or of a variable named for a model.
+	modelNamePattern       = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:o[1-9]|sol|luna)(?:$|[^A-Za-z0-9_])`)
+	effortCallPattern      = regexp.MustCompile(`(?i)\b(?:StringVarP?|StringP)\s*\(`)
+	jsEffortNullishPattern = regexp.MustCompile("(?i)\\b[\\w$]*effort[\\w$]*\\s*\\?\\?\\s*[\"'`](low|medium|minimal|none)[\"'`]")
+	jsTypeDeclPattern      = regexp.MustCompile(`(?i)^\s*(?:export\s+)?(?:type|interface)\b`)
+	jsArgvVariable         = regexp.MustCompile(`(?i)\b(?:args|argv|options)\s*[:=]\s*\[`)
 )
 
 // effortRelevant cheaply rejects files with no effort or codex references.
@@ -178,11 +183,14 @@ func hasModelContext(ctx *core.FileContext, lines []string) bool {
 		return goASTHasModelContext(ctx.GoAST)
 	}
 	code := lines
-	if ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile() {
+	js := ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()
+	if js {
 		code = helpers.FileJSCode(ctx)
 	}
 	for _, line := range code {
-		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) {
+		// A shell or Makefile line keeps reading sol, luna and oN as model
+		// words: no consumer has an effort setting in such a file.
+		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) || !js && modelNamePattern.MatchString(line) {
 			return true
 		}
 	}
@@ -214,7 +222,7 @@ func goNodeHasModelContext(n ast.Node) bool {
 	if pair, ok := n.(*ast.KeyValueExpr); ok {
 		if key, ok := pair.Key.(*ast.Ident); ok && (strings.EqualFold(key.Name, "Model") || strings.EqualFold(key.Name, "Name")) {
 			if value, ok := pair.Value.(*ast.BasicLit); ok && value.Kind == token.STRING {
-				if name, err := strconv.Unquote(value.Value); err == nil && modelFamilyContextPattern.MatchString(name) {
+				if name, err := strconv.Unquote(value.Value); err == nil && (modelFamilyContextPattern.MatchString(name) || strings.EqualFold(key.Name, "Model") && modelNamePattern.MatchString(name)) {
 					return true
 				}
 			}
@@ -224,7 +232,7 @@ func goNodeHasModelContext(n ast.Node) bool {
 		for i, name := range spec.Names {
 			if strings.Contains(strings.ToLower(name.Name), "model") && i < len(spec.Values) {
 				if value, ok := spec.Values[i].(*ast.BasicLit); ok && value.Kind == token.STRING {
-					if model, err := strconv.Unquote(value.Value); err == nil && modelFamilyContextPattern.MatchString(model) {
+					if model, err := strconv.Unquote(value.Value); err == nil && (modelFamilyContextPattern.MatchString(model) || modelNamePattern.MatchString(model)) {
 						return true
 					}
 				}
@@ -249,8 +257,7 @@ func goModelLaunchCall(call *ast.CallExpr) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("unquote command name: %w", err)
 	}
-	base := strings.ToLower(binary[strings.LastIndexAny(binary, "/\\")+1:])
-	return base == "claude" || base == "claude.exe" || base == "codex" || base == "codex.exe" || base == "opencode" || strings.Contains(base, "anthropic") || strings.Contains(base, "openai"), nil
+	return isModelCLI(binary[strings.LastIndexAny(binary, "/\\")+1:]), nil
 }
 
 func jsModelSDKImport(lines []string) bool {
@@ -289,8 +296,8 @@ func jsLaunchCommand(raw, masked string, open int) (string, bool) {
 }
 
 func isModelCLI(command string) bool {
-	name := strings.ToLower(command)
-	return name == "claude" || name == "claude.exe" || name == "codex" || name == "codex.exe" || name == "opencode" || strings.Contains(name, "anthropic") || strings.Contains(name, "openai")
+	name := strings.TrimSuffix(strings.ToLower(command), ".exe")
+	return name == "claude" || name == "codex" || name == "opencode" || strings.Contains(name, "anthropic") || strings.Contains(name, "openai")
 }
 
 func goModelSDKImport(file *ast.File) bool {
@@ -1225,9 +1232,10 @@ func goCLIlaunchFinding(values []string, literals []bool, name string, line int,
 	}
 }
 
+// goCLICommand reports a model CLI other than codex, whose options
+// goCodexLaunchFinding reads.
 func goCLICommand(command string) bool {
-	lower := strings.ToLower(command)
-	return strings.EqualFold(command, "claude") || strings.EqualFold(command, "opencode") || strings.Contains(lower, "anthropic") || strings.Contains(lower, "openai")
+	return isModelCLI(command) && strings.TrimSuffix(strings.ToLower(command), ".exe") != "codex"
 }
 
 var (
@@ -1277,10 +1285,6 @@ func jsSettingFindings(ctx *core.FileContext) map[int]string {
 		for _, m := range matches {
 			end := m[1]
 			keyStart, keyEnd := m[2], m[3]
-			key := strings.ToLower(line[keyStart:keyEnd])
-			if !strings.Contains(key, "effort") {
-				continue
-			}
 			if !jsSettingKeyInCode(line, masked, keyStart, keyEnd) {
 				continue
 			}
