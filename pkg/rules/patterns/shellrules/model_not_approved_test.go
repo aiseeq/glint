@@ -171,9 +171,13 @@ func run(prompt string) {
 	_ = exec.Command("codex", "exec", "-m", "gpt-5", prompt).Run()
 	_ = exec.Command("claude", "-p", "--model", "haiku rollout")
 	_ = exec.Command("codex", "exec", "-m", "gpt-5 ", prompt).Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5 \t", prompt).Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5 \t \n", prompt).Run()
+	_ = exec.Command("git", "commit", "-m", "gpt-5 \tnotes").Run()
+	_ = exec.Command("git", "commit", "-m", "gpt-5 \\").Run()
 }
 `)
-	assert.Equal(t, []int{7, 9}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(goFile)))
-	ts := rulestest.TextFile(t, "src/run.ts", "const a = ['commit', '-m', 'claude sonnet rollout'];\nconst b = ['--model', 'sonnet'];\nconst c = { model: \"o3 \" };\n")
-	assert.Equal(t, []int{2, 3}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ts)))
+	assert.Equal(t, []int{7, 9, 10, 11}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(goFile)))
+	ts := rulestest.TextFile(t, "src/run.ts", "const a = ['commit', '-m', 'claude sonnet rollout'];\nconst b = ['--model', 'sonnet'];\nconst c = { model: \"o3 \" };\nconst d = { model: 'o3 \\t' };\n")
+	assert.Equal(t, []int{2, 3, 4}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ts)))
 }

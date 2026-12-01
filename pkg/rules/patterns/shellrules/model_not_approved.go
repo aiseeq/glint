@@ -225,8 +225,24 @@ func quotedText(code string, from, to int) bool {
 		return false
 	}
 	rest := code[to:]
-	next := strings.TrimLeft(rest, " \t")
+	next := skipQuotedBlanks(rest)
 	return len(next) < len(rest) && next != "" && next[0] != code[from-1]
+}
+
+// skipQuotedBlanks drops the blanks at the start of the text: spaces, tabs
+// and the escapes \t, \n and \r a Go or TypeScript string writes them with.
+func skipQuotedBlanks(text string) string {
+	for text != "" {
+		switch {
+		case text[0] == ' ' || text[0] == '\t':
+			text = text[1:]
+		case len(text) > 1 && text[0] == '\\' && strings.IndexByte("tnr", text[1]) >= 0:
+			text = text[2:]
+		default:
+			return text
+		}
+	}
+	return text
 }
 
 // modelKeyOf drops the provider (openai/), the context window suffix ([1m])
