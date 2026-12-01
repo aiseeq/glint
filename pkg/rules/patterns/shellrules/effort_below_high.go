@@ -1,12 +1,14 @@
 package shellrules
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"maps"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -252,7 +254,7 @@ func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
 		if kind == modelValueJS && i < len(code) {
 			codeLine = code[i]
 		}
-		if modelValueLine(line, codeLine, kind, func(col int) (int, bool) { return textAt(i, col) }) {
+		if modelValueLine(line, codeLine, kind, func(col int) (string, bool, bool) { return textAt(i, col) }) {
 			return true
 		}
 	}
@@ -301,18 +303,19 @@ func shellStringCode(text string, dq bool) string {
 	return strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\$`, `$`, "\\`", "`").Replace(text)
 }
 
-// shellTextAt returns for a line and a column where the text holding it
-// starts and whether it is a string in ": a string, or an argument of echo
-// or printf, holds no value of a setting but one of JSON form. -1 for code
-// and for the text of a heredoc. A shell file reads by its syntax tree, a
-// Makefile and a file that does not parse by its quotes.
-func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (int, bool) {
+// shellTextAt returns for a line and a column the text of the string
+// holding it up to the column, whether one does and whether it is in ": a
+// string, or an argument of echo or printf, holds no value of a setting but
+// one of JSON form. Code and the text of a heredoc hold none. A shell file
+// reads by its syntax tree, a Makefile and a file that does not parse by
+// its quotes.
+func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (string, bool, bool) {
 	if kind == modelValueJS {
-		return func(int, int) (int, bool) { return -1, false }
+		return func(int, int) (string, bool, bool) { return "", false, false }
 	}
 	var tree *shellText
 	parsed := false
-	return func(i, col int) (int, bool) {
+	return func(i, col int) (string, bool, bool) {
 		if !parsed && kind == modelValueShell {
 			tree, parsed = parseShellText(lines), true
 		}
@@ -320,48 +323,69 @@ func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (int, boo
 			return tree.at(i, col)
 		}
 		str := shellString(lines[i][:col])
-		return str, str > 0 && lines[i][str-1] == '"'
+		if str < 0 {
+			return "", false, false
+		}
+		return lines[i][str:col], true, str > 0 && lines[i][str-1] == '"'
 	}
 }
 
 // shellText is the text of a shell file by its syntax tree: its strings
 // and the arguments of echo and printf, and the commands of their own
 // within them ($(…)). A heredoc body is none: the tree holds no string in
-// it.
+// it. Spans go by byte offset, ordered by start, the outer of two that
+// start together first; parent is the span that holds each.
 type shellText struct {
-	spans []shellSpan
+	src       string
+	lineStart []int
+	spans     []shellSpan
+	parent    []int
 }
 
-// shellSpan is a range of 0-based line and byte column; text is the column
-// of its first line where its text starts, -1 for a command of its own.
+// shellSpan is a range of byte offsets; text is where its text starts, -1
+// for a command of its own.
 type shellSpan struct {
-	from, to [2]int
-	text     int
-	dq       bool
+	from, to, text int
+	dq             bool
 }
 
 // parseShellText returns the text of a shell file; nil when it does not
 // parse.
 func parseShellText(lines []string) *shellText {
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(strings.Join(lines, "\n")), "")
+	src := strings.Join(lines, "\n")
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
 	if err != nil {
-		// a file outside the bash grammar reads by its quotes
+		// Expected for a file outside the bash grammar (zsh, a template):
+		// it reads by its quotes.
 		return nil
 	}
-	t := &shellText{}
-	pos := func(p syntax.Pos) [2]int { return [2]int{int(p.Line()) - 1, int(p.Col()) - 1} }
+	t := &shellText{src: src, lineStart: make([]int, len(lines))}
+	for i := 1; i < len(lines); i++ {
+		t.lineStart[i] = t.lineStart[i-1] + len(lines[i-1]) + 1
+	}
 	add := func(n syntax.Node, skip int, dq bool) {
-		from := pos(n.Pos())
-		t.spans = append(t.spans, shellSpan{from, pos(n.End()), from[1] + skip, dq})
+		from := int(n.Pos().Offset())
+		text := from + skip
+		if skip < 0 {
+			text = -1
+		}
+		t.spans = append(t.spans, shellSpan{from, int(n.End().Offset()), text, dq})
+	}
+	// $"…" and $'…' open their text past $ and the quote
+	quote := func(dollar bool) int {
+		if dollar {
+			return 2
+		}
+		return 1
 	}
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.DblQuoted:
-			add(x, 1, true)
+			add(x, quote(x.Dollar), true)
 		case *syntax.SglQuoted:
-			add(x, 1, false)
+			add(x, quote(x.Dollar), false)
 		case *syntax.CmdSubst:
-			t.spans = append(t.spans, shellSpan{pos(x.Pos()), pos(x.End()), -1, false})
+			add(x, -1, false)
 		case *syntax.CallExpr:
 			if len(x.Args) > 1 && (x.Args[0].Lit() == "echo" || x.Args[0].Lit() == "printf") {
 				for _, arg := range x.Args[1:] {
@@ -371,32 +395,39 @@ func parseShellText(lines []string) *shellText {
 		}
 		return true
 	})
+	// the walk meets a node before those within it, so of two that start
+	// together the outer stays first
+	slices.SortStableFunc(t.spans, func(a, b shellSpan) int { return cmp.Compare(a.from, b.from) })
+	t.parent = make([]int, len(t.spans))
+	var open []int
+	for k, span := range t.spans {
+		for len(open) > 0 && t.spans[open[len(open)-1]].to <= span.from {
+			open = open[:len(open)-1]
+		}
+		t.parent[k] = -1
+		if len(open) > 0 {
+			t.parent[k] = open[len(open)-1]
+		}
+		open = append(open, k)
+	}
 	return t
 }
 
-// at returns where the innermost text holding column col of line i starts
-// and whether it is a string in "; -1 for code.
-func (t *shellText) at(i, col int) (int, bool) {
-	at, best := [2]int{i, col}, -1
-	for k, span := range t.spans {
-		// a string that a key's own quote opens does not hold the key
-		if shellBefore(at, span.from) || !shellBefore(at, span.to) || at == span.from && span.text != span.from[1] {
-			continue
-		}
-		if best < 0 || !shellBefore(span.from, t.spans[best].from) {
-			best = k
-		}
+// at returns the text of the innermost string holding column col of line i
+// up to it, whether one does and whether it is in ". The span that starts
+// last at or before the column holds it, or one that holds that span does.
+func (t *shellText) at(i, col int) (string, bool, bool) {
+	at := t.lineStart[i] + col
+	k := sort.Search(len(t.spans), func(k int) bool { return t.spans[k].from > at }) - 1
+	// a string that a key's own quote opens does not hold the key
+	for k >= 0 && (t.spans[k].to <= at || at == t.spans[k].from && t.spans[k].text != at) {
+		k = t.parent[k]
 	}
-	if best < 0 || t.spans[best].text < 0 {
-		return -1, false
+	if k < 0 || t.spans[k].text < 0 {
+		return "", false, false
 	}
-	if span := t.spans[best]; span.from[0] == i {
-		return span.text, span.dq
-	}
-	return 0, t.spans[best].dq
+	return t.src[t.spans[k].text:at], true, t.spans[k].dq
 }
-
-func shellBefore(a, b [2]int) bool { return a[0] < b[0] || a[0] == b[0] && a[1] < b[1] }
 
 // openGroup reports whether s, the code of a shell string, leaves a { or a
 // call's ( open: a key past it is one of an object or of keyword arguments
@@ -427,7 +458,7 @@ func isWordByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col int) (int, bool)) bool {
+func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col int) (string, bool, bool)) bool {
 	for _, m := range modelValueHead.FindAllStringSubmatchIndex(line, -1) {
 		if kind == modelValueJS {
 			// the name must stand in code, not in a string
@@ -449,14 +480,14 @@ func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col 
 		if quoted {
 			start--
 		}
-		str, dq := -1, false
+		text, strict, dq := "", false, false
 		if !strings.HasSuffix(before, "${") {
-			str, dq = textAt(start)
+			text, strict, dq = textAt(start)
 		}
-		strict := str >= 0
-		// a key in a { or a call's ( open within the string is one of an
-		// object or of keyword arguments, whose value may be a string in '
-		object := strict && openGroup(shellStringCode(line[str:start], dq))
+		// a key in a { or a call's ( open within the string, on its line or
+		// above, is one of an object or of keyword arguments, whose value
+		// may be a string in '
+		object := strict && openGroup(shellStringCode(text, dq))
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, object, kind); ok && modelValueNames(value) {

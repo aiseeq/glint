@@ -1,7 +1,9 @@
 package shellrules
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
@@ -183,6 +185,9 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\ncat > cfg.yaml <<\\EOF\n- {note: users' pick, model: o3}\nEOF\nEFFORT=low\n",
 		"#!/bin/bash\n\"model\": o3\nEFFORT=low\n",
 		"#!/bin/bash\nruby -e \"run(a, [b, model: 'o3'])\"\nEFFORT=low\n",
+		"#!/bin/bash\nnode -e \"run({\n  model: 'sol',\n})\"\nEFFORT=low\n",
+		"#!/bin/bash\nruby -e \"run(\n  input: x,\n  model: 'o3')\"\nEFFORT=low\n",
+		"#!/bin/bash\nnode -e $\"run({model: 'o3'})\"\nEFFORT=low\n",
 		"#!/bin/bash\nruby -e \"run(note: 'it\\'s x)', model: 'o3')\"\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{model: \"o3\", input: $p}'\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{input: $p, model: \"sol\"}'\nEFFORT=low\n",
@@ -231,6 +236,10 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\nX=\"$(date)\"; echo \"a, model: o3\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nMSG=\"$(echo hint, model: o3)\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho hint, model: o3\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nprintf hint, model: o3\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"a $(date) b, model: o3\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\nMSG='hint, model: o3'\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"" + strings.Repeat("x", 17000) + ", model: o3\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho \"usage:\n  a, model: o3\n\"\nTASK_EFFORT=low\n",
 	} {
 		sh := rulestest.TextFile(t, "scripts/build.sh", src)
@@ -250,4 +259,14 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		ts := rulestest.TextFile(t, "src/paths.ts", src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ts), src)
 	}
+}
+
+// A key of a model on every line of a large shell file finds its string at
+// once, not by passing every string of the file.
+func TestEffortBelowHighModelKeysOfLargeShellFile(t *testing.T) {
+	line := "run --model \"$MODEL\"" + strings.Repeat(" \"a\"", 40) + "\n"
+	src := "#!/bin/bash\n" + strings.Repeat(line, 20000) + "EFFORT=low\nrun --effort \"$EFFORT\"\n"
+	start := time.Now()
+	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "scripts/big.sh", src))
+	assert.Less(t, time.Since(start), 10*time.Second)
 }
