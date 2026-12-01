@@ -143,3 +143,41 @@ func TestModelNotApprovedProviderPrefix(t *testing.T) {
 	ctx := rulestest.TextFile(t, "launch.sh", "opencode run -m openai/gpt-6.1-sol --format json\nopencode run -m openai/gpt-6 --format json\n")
 	assert.Equal(t, []int{2}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ctx)))
 }
+
+// A quoted value that goes on past a space after its first word is text, a
+// commit message after -m, not a model name; a quoted name that ends with
+// its quote, with blanks before it too, and a bare name followed by more
+// arguments are models.
+func TestModelNotApprovedQuotedText(t *testing.T) {
+	sh := rulestest.TextFile(t, "scripts/release.sh", `#!/bin/bash
+git commit -m "codex exec --effort low"
+git commit -m 'gpt-5 rollout notes'
+codex exec -m "gpt-5" "$prompt"
+codex exec -m gpt-5 "$prompt"
+claude --model 'sonnet' -p "$prompt"
+NOTE_MODEL="gpt-5 was retired"
+MODEL="o3 "
+MODEL='o3	'
+MODEL="o3!"
+git commit -m "gpt-5	rollout"
+`)
+	assert.Equal(t, []int{4, 5, 6, 8, 9, 10}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(sh)))
+	goFile := rulestest.GoFile(t, "internal/agent/run.go", `package agent
+
+import "os/exec"
+
+func run(prompt string) {
+	_ = exec.Command("git", "commit", "-m", "codex exec cleanup").Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5", prompt).Run()
+	_ = exec.Command("claude", "-p", "--model", "haiku rollout")
+	_ = exec.Command("codex", "exec", "-m", "gpt-5 ", prompt).Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5 \t", prompt).Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5 \t \n", prompt).Run()
+	_ = exec.Command("git", "commit", "-m", "gpt-5 \tnotes").Run()
+	_ = exec.Command("git", "commit", "-m", "gpt-5 \\").Run()
+}
+`)
+	assert.Equal(t, []int{7, 9, 10, 11}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(goFile)))
+	ts := rulestest.TextFile(t, "src/run.ts", "const a = ['commit', '-m', 'claude sonnet rollout'];\nconst b = ['--model', 'sonnet'];\nconst c = { model: \"o3 \" };\nconst d = { model: 'o3 \\t' };\n")
+	assert.Equal(t, []int{2, 3, 4}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ts)))
+}

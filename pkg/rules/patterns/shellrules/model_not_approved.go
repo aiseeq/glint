@@ -198,17 +198,51 @@ var (
 )
 
 // unapprovedModel returns the first model the patterns find in the code off
-// the approved list, "" when there is none.
+// the approved list, "" when there is none. A quoted value that goes on past
+// a space after its first word is text (a commit message after -m), not a
+// model name.
 func unapprovedModel(code string, patterns []*regexp.Regexp, approved map[string]bool) string {
 	for _, pattern := range patterns {
-		for _, m := range pattern.FindAllStringSubmatch(code, -1) {
-			model := m[1]
+		for _, m := range pattern.FindAllStringSubmatchIndex(code, -1) {
+			from, to := m[2], m[3]
+			if quotedText(code, from, to) {
+				continue
+			}
+			model := code[from:to]
 			if modelFamily.MatchString(model) && !approved[modelKeyOf(model)] {
 				return model
 			}
 		}
 	}
 	return ""
+}
+
+// quotedText reports a word code[from:to] that a quote opens and that
+// another word follows within the quotes: the first word of a quoted text.
+// Blanks alone before the closing quote leave a name.
+func quotedText(code string, from, to int) bool {
+	if from == 0 || strings.IndexByte(`"'`+"`", code[from-1]) < 0 {
+		return false
+	}
+	rest := code[to:]
+	next := skipQuotedBlanks(rest)
+	return len(next) < len(rest) && next != "" && next[0] != code[from-1]
+}
+
+// skipQuotedBlanks drops the blanks at the start of the text: spaces, tabs
+// and the escapes \t, \n and \r a Go or TypeScript string writes them with.
+func skipQuotedBlanks(text string) string {
+	for text != "" {
+		switch {
+		case text[0] == ' ' || text[0] == '\t':
+			text = text[1:]
+		case len(text) > 1 && text[0] == '\\' && strings.IndexByte("tnr", text[1]) >= 0:
+			text = text[2:]
+		default:
+			return text
+		}
+	}
+	return text
 }
 
 // modelKeyOf drops the provider (openai/), the context window suffix ([1m])

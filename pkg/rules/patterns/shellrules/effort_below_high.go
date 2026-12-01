@@ -1503,14 +1503,94 @@ func shellFindings(ctx *core.FileContext) (map[int]string, map[int]string) {
 	if src.Make {
 		settings = makeEffortFindings(ctx.Lines)
 	}
-	for _, unit := range src.Units() {
+	units := src.Units()
+	files := make([]*syntax.File, len(units))
+	for i, unit := range units {
 		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(unit.Text), ctx.Path)
 		if err != nil { //nolint:silent-error-handling // Parse each logical unit independently; a malformed one must not hide later lines.
 			continue
 		}
-		analyzeShellUnit(file, unit, settings, codex)
+		files[i] = file
+	}
+	fed := shellEffortVariables(files)
+	for i, file := range files {
+		if file != nil {
+			analyzeShellUnit(file, units[i], settings, codex, fed)
+		}
 	}
 	return settings, codex
+}
+
+// shellEffortVariables returns the variables a launch of the file takes for
+// its effort as a whole word: --effort "$X", --effort=$X and codex -c
+// model_reasoning_effort=$X, whatever their names.
+func shellEffortVariables(files []*syntax.File) map[string]bool {
+	fed := map[string]bool{}
+	for _, file := range files {
+		if file == nil {
+			continue
+		}
+		syntax.Walk(file, func(n syntax.Node) bool {
+			call, ok := n.(*syntax.CallExpr)
+			if !ok {
+				return true
+			}
+			command := effortShellCommandIndex(call)
+			if command < 0 || command >= len(call.Args) {
+				return true
+			}
+			words, literals := shellCallWords(call)
+			option := "--effort="
+			switch words[command] {
+			case "claude", "opencode":
+			case "codex":
+				option = "model_reasoning_effort="
+			default:
+				return true
+			}
+			for i := command + 1; i < len(words); i++ {
+				name := shellParamAfter(call.Args[i], option)
+				if name == "" && option == "--effort=" && literals[i] && words[i] == "--effort" && i+1 < len(words) {
+					name = shellParamAfter(call.Args[i+1], "")
+				}
+				if name != "" {
+					fed[name] = true
+				}
+			}
+			return true
+		})
+	}
+	return fed
+}
+
+// shellParamAfter returns the variable of a word that is the literal prefix
+// and then one plain expansion ($X, ${X}, in double quotes too), "" for any
+// other word.
+func shellParamAfter(word *syntax.Word, prefix string) string {
+	var parts []syntax.WordPart
+	for _, part := range word.Parts {
+		if q, ok := part.(*syntax.DblQuoted); ok {
+			parts = append(parts, q.Parts...)
+			continue
+		}
+		parts = append(parts, part)
+	}
+	for len(parts) > 0 && prefix != "" {
+		lit, ok := parts[0].(*syntax.Lit)
+		if !ok || !strings.HasPrefix(prefix, lit.Value) {
+			return ""
+		}
+		prefix = prefix[len(lit.Value):]
+		parts = parts[1:]
+	}
+	if prefix != "" || len(parts) != 1 {
+		return ""
+	}
+	p, ok := parts[0].(*syntax.ParamExp)
+	if !ok || p.Param == nil || p.Exp != nil || p.Excl || p.Length || p.Width || p.Index != nil || p.Slice != nil || p.Repl != nil || p.Names != 0 {
+		return ""
+	}
+	return p.Param.Value
 }
 
 func makeEffortFindings(lines []string) map[int]string {
@@ -1565,23 +1645,41 @@ func makeWithoutComment(line string) string {
 	return line
 }
 
-func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, codex map[int]string) {
+func analyzeShellUnit(file *syntax.File, unit patternkit.ShellLine, settings, codex map[int]string, fed map[string]bool) {
 	syntax.Walk(file, func(n syntax.Node) bool {
 		if n == nil {
 			return false
 		}
 		switch node := n.(type) {
 		case *syntax.Assign:
-			analyzeShellAssign(node, unit, settings)
+			analyzeShellAssign(node, unit, settings, fed)
 		case *syntax.CallExpr:
-			analyzeShellCall(node, unit, settings, codex)
+			analyzeShellCall(node, unit, settings, codex, fed)
+		case *syntax.ForClause:
+			analyzeShellLoop(node, unit, settings, fed)
 		}
 		return true
 	})
 }
 
-func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settings map[int]string) {
-	named := assign.Name != nil && effortVariable(assign.Name.Value)
+// analyzeShellLoop takes the low words of a for loop over a variable a
+// launch takes for its effort.
+func analyzeShellLoop(loop *syntax.ForClause, unit patternkit.ShellLine, settings map[int]string, fed map[string]bool) {
+	iter, ok := loop.Loop.(*syntax.WordIter)
+	if !ok || iter.Name == nil || !fed[iter.Name.Value] {
+		return
+	}
+	for _, item := range iter.Items {
+		if value, literal := wordValue(item); literal {
+			if low := literalEffort(value); low != "" {
+				settings[unit.LineAt(int(item.Pos().Offset()))] = low
+			}
+		}
+	}
+}
+
+func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settings map[int]string, fed map[string]bool) {
+	named := assign.Name != nil && (effortVariable(assign.Name.Value) || fed[assign.Name.Value])
 	if named && assign.Value != nil {
 		if value, literal := wordValue(assign.Value); literal {
 			if low := literalEffort(value); low != "" {
@@ -1594,7 +1692,7 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 	}
 	syntax.Walk(assign.Value, func(child syntax.Node) bool {
 		param, ok := child.(*syntax.ParamExp)
-		if ok && isDefaultExpansion(param) && param.Exp.Word != nil && (named || param.Param != nil && effortVariable(param.Param.Value)) {
+		if ok && isDefaultExpansion(param) && param.Exp.Word != nil && (named || param.Param != nil && (effortVariable(param.Param.Value) || fed[param.Param.Value])) {
 			if value, literal := wordValue(param.Exp.Word); literal {
 				if low := literalEffort(value); low != "" {
 					settings[unit.LineAt(int(param.Pos().Offset()))] = low
@@ -1611,13 +1709,13 @@ func effortVariable(name string) bool {
 	return strings.Contains(strings.ToLower(name), "effort")
 }
 
-func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings, codex map[int]string) {
+func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings, codex map[int]string, fed map[string]bool) {
 	words, literals := shellCallWords(call)
 	if len(words) > 0 && literals[0] && words[0] == ":" {
 		for _, arg := range call.Args[1:] {
 			syntax.Walk(arg, func(node syntax.Node) bool {
 				param, ok := node.(*syntax.ParamExp)
-				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil && param.Param != nil && effortVariable(param.Param.Value) {
+				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil && param.Param != nil && (effortVariable(param.Param.Value) || fed[param.Param.Value]) {
 					if raw, literal := wordValue(param.Exp.Word); literal {
 						if value := literalEffort(raw); value != "" {
 							settings[unit.LineAt(int(param.Pos().Offset()))] = value
