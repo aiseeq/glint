@@ -254,7 +254,7 @@ func modelValueLines(ctx *core.FileContext, lines, code []string) bool {
 		if kind == modelValueJS && i < len(code) {
 			codeLine = code[i]
 		}
-		if modelValueLine(line, codeLine, kind, func(col int) (string, bool, bool) { return textAt(i, col) }) {
+		if modelValueLine(line, codeLine, kind, func(col int) (bool, bool) { return textAt(i, col) }) {
 			return true
 		}
 	}
@@ -303,19 +303,19 @@ func shellStringCode(text string, dq bool) string {
 	return strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\$`, `$`, "\\`", "`").Replace(text)
 }
 
-// shellTextAt returns for a line and a column the text of the string
-// holding it up to the column, whether one does and whether it is in ": a
-// string, or an argument of echo or printf, holds no value of a setting but
-// one of JSON form. Code and the text of a heredoc hold none. A shell file
-// reads by its syntax tree, a Makefile and a file that does not parse by
-// its quotes.
-func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (string, bool, bool) {
+// shellTextAt returns for a line and a column whether a string holds it and
+// whether the code of that string up to the column leaves a { or a call's (
+// open (openGroup): a string, or an argument of echo or printf, holds no
+// value of a setting but one of JSON form, or any in ' within an object.
+// Code and the text of a heredoc hold none. A shell file reads by its
+// syntax tree, a Makefile and a file that does not parse by its quotes.
+func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (bool, bool) {
 	if kind == modelValueJS {
-		return func(int, int) (string, bool, bool) { return "", false, false }
+		return func(int, int) (bool, bool) { return false, false }
 	}
 	var tree *shellText
 	parsed := false
-	return func(i, col int) (string, bool, bool) {
+	return func(i, col int) (bool, bool) {
 		if !parsed && kind == modelValueShell {
 			tree, parsed = parseShellText(lines), true
 		}
@@ -324,9 +324,11 @@ func shellTextAt(kind modelValueKind, lines []string) func(i, col int) (string, 
 		}
 		str := shellString(lines[i][:col])
 		if str < 0 {
-			return "", false, false
+			return false, false
 		}
-		return lines[i][str:col], true, str > 0 && lines[i][str-1] == '"'
+		var g groupScan
+		g.feed(shellStringCode(lines[i][str:col], str > 0 && lines[i][str-1] == '"'))
+		return true, g.open()
 	}
 }
 
@@ -340,6 +342,15 @@ type shellText struct {
 	lineStart []int
 	spans     []shellSpan
 	parent    []int
+	// the code of a span read so far: keys come in order, so each string
+	// is read once however many keys it holds
+	read map[int]*spanRead
+}
+
+// spanRead is the code of a string read up to an offset.
+type spanRead struct {
+	to    int
+	group groupScan
 }
 
 // shellSpan is a range of byte offsets; text is where its text starts, -1
@@ -359,7 +370,7 @@ func parseShellText(lines []string) *shellText {
 		// it reads by its quotes.
 		return nil
 	}
-	t := &shellText{src: src, lineStart: make([]int, len(lines))}
+	t := &shellText{src: src, lineStart: make([]int, len(lines)), read: map[int]*spanRead{}}
 	for i := 1; i < len(lines); i++ {
 		t.lineStart[i] = t.lineStart[i-1] + len(lines[i-1]) + 1
 	}
@@ -413,52 +424,91 @@ func parseShellText(lines []string) *shellText {
 	return t
 }
 
-// at returns the text of the innermost string holding column col of line i
-// up to it, whether one does and whether it is in ". The span that starts
-// last at or before the column holds it, or one that holds that span does.
-func (t *shellText) at(i, col int) (string, bool, bool) {
+// at returns whether a string holds column col of line i and whether its
+// code up to it leaves a group open. The span that starts last at or before
+// the column holds it, or one that holds that span does.
+func (t *shellText) at(i, col int) (bool, bool) {
 	at := t.lineStart[i] + col
 	k := sort.Search(len(t.spans), func(k int) bool { return t.spans[k].from > at }) - 1
-	// a string that a key's own quote opens does not hold the key
-	for k >= 0 && (t.spans[k].to <= at || at == t.spans[k].from && t.spans[k].text != at) {
+	// a string that a key's own quote opens ("…", $"…") does not hold the
+	// key
+	for k >= 0 && (t.spans[k].to <= at || at < t.spans[k].text) {
 		k = t.parent[k]
 	}
 	if k < 0 || t.spans[k].text < 0 {
-		return "", false, false
+		return false, false
 	}
-	return t.src[t.spans[k].text:at], true, t.spans[k].dq
+	span := t.spans[k]
+	r := t.read[k]
+	if r == nil || r.to > at {
+		r = &spanRead{to: span.text}
+		t.read[k] = r
+	}
+	r.group.feed(shellStringCode(t.src[r.to:at], span.dq))
+	r.to = at
+	return true, r.group.open()
 }
 
-// openGroup reports whether s, the code of a shell string, leaves a { or a
-// call's ( open: a key past it is one of an object or of keyword arguments
-// (JavaScript, Python, Ruby). Brackets in the code's own strings are text.
-func openGroup(s string) bool {
-	var open []bool // each bracket left open: whether it is a { or a call's (
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\\':
-			i++
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '\'' || c == '"' || c == '`':
-			quote = c
-		case c == '{' || c == '(' || c == '[':
-			open = append(open, c == '{' || c == '(' && i > 0 && isWordByte(s[i-1]))
-		case (c == '}' || c == ')' || c == ']') && len(open) > 0:
-			open = open[:len(open)-1]
-		}
-	}
-	return slices.Contains(open, true)
+// groupScan reads the code of a shell string piece by piece and tells
+// whether it leaves a { or a call's ( open: a key past it is one of an
+// object or of keyword arguments (JavaScript, Python, Ruby). Brackets in
+// the code's own strings and comments (a // that starts its line, /* … */)
+// are text.
+type groupScan struct {
+	groups  []bool // each bracket left open: whether it is a { or a call's (
+	quote   byte   // the quote of a string of the code, or / and * for a comment
+	prev    byte   // the byte read before the next one
+	escaped bool   // the next byte is escaped
+	code    bool   // code other than blanks stands on the line so far
+	slash   bool   // the previous byte is a / that starts its line
 }
+
+func (g *groupScan) feed(s string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		first := !g.code && c == '/'
+		switch {
+		case g.escaped:
+			g.escaped = false
+		case g.quote == '/':
+			if c == '\n' {
+				g.quote = 0
+			}
+		case g.quote == '*':
+			if c == '/' && g.prev == '*' {
+				g.quote, c = 0, ' '
+			}
+		case c == '\\':
+			g.escaped = true
+		case g.quote != 0:
+			if c == g.quote {
+				g.quote = 0
+			}
+		case c == '/' && g.slash:
+			g.quote = '/'
+		case c == '*' && g.prev == '/':
+			g.quote = '*'
+		case c == '\'' || c == '"' || c == '`':
+			g.quote = c
+		case c == '{' || c == '(' || c == '[':
+			g.groups = append(g.groups, c == '{' || c == '(' && isWordByte(g.prev))
+		case (c == '}' || c == ')' || c == ']') && len(g.groups) > 0:
+			g.groups = g.groups[:len(g.groups)-1]
+		}
+		g.slash = first && g.quote == 0
+		g.code = c != '\n' && (g.code || c != ' ' && c != '\t')
+		g.prev = c
+	}
+}
+
+// open reports whether the code read so far leaves a { or a call's ( open.
+func (g *groupScan) open() bool { return slices.Contains(g.groups, true) }
 
 func isWordByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col int) (string, bool, bool)) bool {
+func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col int) (bool, bool)) bool {
 	for _, m := range modelValueHead.FindAllStringSubmatchIndex(line, -1) {
 		if kind == modelValueJS {
 			// the name must stand in code, not in a string
@@ -480,14 +530,13 @@ func modelValueLine(line, codeLine string, kind modelValueKind, textAt func(col 
 		if quoted {
 			start--
 		}
-		text, strict, dq := "", false, false
-		if !strings.HasSuffix(before, "${") {
-			text, strict, dq = textAt(start)
-		}
 		// a key in a { or a call's ( open within the string, on its line or
 		// above, is one of an object or of keyword arguments, whose value
 		// may be a string in '
-		object := strict && openGroup(shellStringCode(text, dq))
+		strict, object := false, false
+		if !strings.HasSuffix(before, "${") {
+			strict, object = textAt(start)
+		}
 		// jq --arg model o3 names its value after a space, as a flag does
 		flag := m[3] > m[2] || modelJQArg.MatchString(line[:m[2]])
 		if value, ok := modelValueAfter(line[m[1]:], flag, key, strict, object, kind); ok && modelValueNames(value) {

@@ -1,6 +1,7 @@
 package shellrules
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,10 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\nnode -e \"run({\n  model: 'sol',\n})\"\nEFFORT=low\n",
 		"#!/bin/bash\nruby -e \"run(\n  input: x,\n  model: 'o3')\"\nEFFORT=low\n",
 		"#!/bin/bash\nnode -e $\"run({model: 'o3'})\"\nEFFORT=low\n",
+		"#!/bin/bash\nrun $\"model\": \"o3\"\nEFFORT=low\n",
+		"#!/bin/bash\nrun $'model': 'o3'\nEFFORT=low\n",
+		"#!/bin/bash\nnode -e \"\n// don't retry here\nrun({ model: 'o3' })\n\"\nEFFORT=low\n",
+		"#!/bin/bash\nnode -e \"\n/* it's a config */\nconst cfg = { model: 'o3' };\n\"\nEFFORT=low\n",
 		"#!/bin/bash\nruby -e \"run(note: 'it\\'s x)', model: 'o3')\"\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{model: \"o3\", input: $p}'\nEFFORT=low\n",
 		"#!/bin/bash\njq -n '{input: $p, model: \"sol\"}'\nEFFORT=low\n",
@@ -238,6 +243,7 @@ func TestEffortBelowHighAmbiguousModelWordsInShellForms(t *testing.T) {
 		"#!/bin/bash\necho hint, model: o3\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nprintf hint, model: o3\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho \"a $(date) b, model: o3\"\nTASK_EFFORT=low\n",
+		"#!/bin/bash\necho \"f(a // b), model: 'o3'\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\nMSG='hint, model: o3'\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho \"" + strings.Repeat("x", 17000) + ", model: o3\"\nTASK_EFFORT=low\n",
 		"#!/bin/bash\necho \"usage:\n  a, model: o3\n\"\nTASK_EFFORT=low\n",
@@ -268,5 +274,18 @@ func TestEffortBelowHighModelKeysOfLargeShellFile(t *testing.T) {
 	src := "#!/bin/bash\n" + strings.Repeat(line, 20000) + "EFFORT=low\nrun --effort \"$EFFORT\"\n"
 	start := time.Now()
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "scripts/big.sh", src))
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
+
+// Many keys of a model in one string read the string once.
+func TestEffortBelowHighModelKeysOfLargeShellString(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("#!/bin/bash\npython3 -c \"\n")
+	for i := range 20000 {
+		fmt.Fprintf(&src, "cfg%d = dict(model='custom-%d', note='step %d')\n", i, i, i)
+	}
+	src.WriteString("\"\nEFFORT=low\nrun --effort \"$EFFORT\"\n")
+	start := time.Now()
+	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "scripts/str.sh", src.String()))
 	assert.Less(t, time.Since(start), 10*time.Second)
 }
