@@ -217,11 +217,16 @@ func unapprovedModel(code string, patterns []*regexp.Regexp, approved map[string
 	return ""
 }
 
-// quotedText reports a word code[from:to] that a quote opens and a space
-// follows: the first word of a quoted text.
+// quotedText reports a word code[from:to] that a quote opens and that
+// another word follows within the quotes: the first word of a quoted text.
+// Blanks alone before the closing quote leave a name.
 func quotedText(code string, from, to int) bool {
-	return from > 0 && strings.IndexByte(`"'`+"`", code[from-1]) >= 0 &&
-		to < len(code) && (code[to] == ' ' || code[to] == '\t')
+	if from == 0 || strings.IndexByte(`"'`+"`", code[from-1]) < 0 {
+		return false
+	}
+	rest := code[to:]
+	next := strings.TrimLeft(rest, " \t")
+	return len(next) < len(rest) && next != "" && next[0] != code[from-1]
 }
 
 // modelKeyOf drops the provider (openai/), the context window suffix ([1m])
