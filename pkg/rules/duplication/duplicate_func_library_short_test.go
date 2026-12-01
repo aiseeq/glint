@@ -75,6 +75,11 @@ func payprovMonth(at time.Time) time.Time {
 	return time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
+func payprovHourDay(at time.Time) time.Time {
+	at = at.UTC()
+	return time.Date(at.Year(), at.Month(), at.Hour(), 0, 0, 0, 0, time.UTC)
+}
+
 func payprovLocalDay(at time.Time) time.Time {
 	day := at.Day()
 	at = at.UTC()
