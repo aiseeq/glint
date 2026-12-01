@@ -198,17 +198,30 @@ var (
 )
 
 // unapprovedModel returns the first model the patterns find in the code off
-// the approved list, "" when there is none.
+// the approved list, "" when there is none. A quoted value that goes on past
+// a space after its first word is text (a commit message after -m), not a
+// model name.
 func unapprovedModel(code string, patterns []*regexp.Regexp, approved map[string]bool) string {
 	for _, pattern := range patterns {
-		for _, m := range pattern.FindAllStringSubmatch(code, -1) {
-			model := m[1]
+		for _, m := range pattern.FindAllStringSubmatchIndex(code, -1) {
+			from, to := m[2], m[3]
+			if quotedText(code, from, to) {
+				continue
+			}
+			model := code[from:to]
 			if modelFamily.MatchString(model) && !approved[modelKeyOf(model)] {
 				return model
 			}
 		}
 	}
 	return ""
+}
+
+// quotedText reports a word code[from:to] that a quote opens and a space
+// follows: the first word of a quoted text.
+func quotedText(code string, from, to int) bool {
+	return from > 0 && strings.IndexByte(`"'`+"`", code[from-1]) >= 0 &&
+		to < len(code) && (code[to] == ' ' || code[to] == '\t')
 }
 
 // modelKeyOf drops the provider (openai/), the context window suffix ([1m])

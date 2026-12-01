@@ -143,3 +143,31 @@ func TestModelNotApprovedProviderPrefix(t *testing.T) {
 	ctx := rulestest.TextFile(t, "launch.sh", "opencode run -m openai/gpt-6.1-sol --format json\nopencode run -m openai/gpt-6 --format json\n")
 	assert.Equal(t, []int{2}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ctx)))
 }
+
+// A quoted value that goes on past a space after its first word is text, a
+// commit message after -m, not a model name; a quoted name that ends with
+// its quote and a bare name followed by more arguments are models.
+func TestModelNotApprovedQuotedText(t *testing.T) {
+	sh := rulestest.TextFile(t, "scripts/release.sh", `#!/bin/bash
+git commit -m "codex exec --effort low"
+git commit -m 'gpt-5 rollout notes'
+codex exec -m "gpt-5" "$prompt"
+codex exec -m gpt-5 "$prompt"
+claude --model 'sonnet' -p "$prompt"
+NOTE_MODEL="gpt-5 was retired"
+`)
+	assert.Equal(t, []int{4, 5, 6}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(sh)))
+	goFile := rulestest.GoFile(t, "internal/agent/run.go", `package agent
+
+import "os/exec"
+
+func run(prompt string) {
+	_ = exec.Command("git", "commit", "-m", "codex exec cleanup").Run()
+	_ = exec.Command("codex", "exec", "-m", "gpt-5", prompt).Run()
+	_ = exec.Command("claude", "-p", "--model", "haiku rollout")
+}
+`)
+	assert.Equal(t, []int{7}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(goFile)))
+	ts := rulestest.TextFile(t, "src/run.ts", "const a = ['commit', '-m', 'claude sonnet rollout'];\nconst b = ['--model', 'sonnet'];\n")
+	assert.Equal(t, []int{2}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ts)))
+}
