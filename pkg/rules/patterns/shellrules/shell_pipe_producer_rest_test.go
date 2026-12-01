@@ -113,7 +113,8 @@ curl -fsS "$U" | jq . # want
 
 // A capture reads only its own part of the script: a function of many
 // captures, each checked for its status or for emptiness, takes time linear
-// in its length.
+// in its length: 1.2 s alone, 18.6 s when each capture read the rest of the
+// unit; the bound leaves room for a loaded gate.
 func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("#!/bin/bash\nf() {\n")
@@ -124,7 +125,7 @@ func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
 	src.WriteString("}\necho \"${PIPESTATUS[@]}\"\n")
 	start := time.Now()
 	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
-	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Less(t, time.Since(start), 10*time.Second)
 	assert.Len(t, got, 20000)
 }
 

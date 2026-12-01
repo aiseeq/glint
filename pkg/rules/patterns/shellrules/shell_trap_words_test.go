@@ -263,8 +263,8 @@ func TestShellTrapWordsBuilt(t *testing.T) {
 		{"a range of step 0", `trap '' {0..3..0}`, true, 4},
 		{"another name after a prefix", `builtin ` + long("{echo,x}", 5) + ` '' {0..100}`, false, 1},
 		{"a range the expander overflows", `trap '' {9223372036854775800..9223372036854775807..5}`, false, 2},
-		{"parts to the bound", `trap '' {1..100}$a$a {EXIT,a` + long("$a", 108) + `}`, true, 102},
-		{"one part more", `trap '' {1..100}$a$a {EXIT,a` + long("$a", 109) + `}`, false, 100},
+		{"parts to the bound", `trap '' {1..100}$a$a {EXIT,a` + long("$a", 210) + `}`, true, 102},
+		{"one part more", `trap '' {1..100}$a$a {EXIT,a` + long("$a", 211) + `}`, false, 100},
 		{"escaped text past the bound unsplit", `trap '' ` + long(`\{`, maxBraceText) + ` {EXIT,INT}`, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
