@@ -1017,10 +1017,9 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	}, "\n"))
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(scoped))
 
-	// Compare n with 4n. A linear walk should stay well below 13.5x, while a
-	// quadratic walk approaches 16x. Smaller inputs keep this regression
-	// check inexpensive on every gate.
-	const n = 1000
+	// The CPU time of the walk grows with the file, not with its square:
+	// see assertEffortBelowHighLinearGrowth.
+	const n = 200
 	assertEffortBelowHighLinearGrowth(t, "chain", n, func(size int) string {
 		var src strings.Builder
 		src.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void {\n")
@@ -1033,7 +1032,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		}
 		fmt.Fprintf(&src, "f%d();\n", size)
 		return src.String()
-	})
+	}, nil)
 
 	assertEffortBelowHighLinearGrowth(t, "arrays", n, func(size int) string {
 		var src strings.Builder
@@ -1051,7 +1050,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		}
 		fmt.Fprintf(&src, "f%d();\n", size)
 		return src.String()
-	})
+	}, nil)
 
 	assertEffortBelowHighLinearGrowth(t, "signatures", n, func(size int) string {
 		var src strings.Builder
@@ -1061,7 +1060,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		}
 		src.WriteString("}\n")
 		return src.String()
-	})
+	}, nil)
 
 	for _, chainFirst := range []bool{true, false} {
 		name := "blocks-chain-last"
@@ -1091,46 +1090,41 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 			}
 			fmt.Fprintf(&src, "c%d();\n", size)
 			return src.String()
-		})
+		}, nil)
 	}
 
-	assertEffortBelowHighLinearGrowth(t, "short-scopes", n, func(size int) string {
+	// past jsArgvMaxSteps findings at 16n: a budget shared without the
+	// length of the file loses some
+	assertEffortBelowHighLinearGrowth(t, "short-scopes", 2*n, func(size int) string {
 		var src strings.Builder
 		src.WriteString("import { spawn } from 'node:child_process';\n")
 		for i := range size {
 			fmt.Fprintf(&src, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x%d(): void { spawn('claude', a%d); } x%d(); }\n", i, i, i, i, i)
 		}
 		return src.String()
-	})
+	}, func(size int) int { return size })
 }
 
-func assertEffortBelowHighLinearGrowth(t *testing.T, name string, n int, source func(int) string) {
+// effortGrowthScale and effortGrowthLimit: a walk linear in the file costs
+// 16 times as much for 16 times the file, a quadratic one 256 times; the
+// limit leaves three times the linear growth.
+const effortGrowthScale, effortGrowthLimit = 16, 48
+
+// assertEffortBelowHighLinearGrowth checks that the rule's CPU time grows
+// linearly from n to effortGrowthScale*n and, when findings is set, that it
+// reports findings(size) at each size: a walk cut short is fast too.
+func assertEffortBelowHighLinearGrowth(t *testing.T, name string, n int, source func(int) string, findings func(int) int) {
 	t.Helper()
-	small := rulestest.TextFile(t, "src/small.ts", source(n))
-	large := rulestest.TextFile(t, "src/large.ts", source(4*n))
-	run := func(ctx *core.FileContext) time.Duration {
-		start := time.Now()
-		NewEffortBelowHighRule().AnalyzeFile(ctx)
-		return time.Since(start)
+	files := map[int]*core.FileContext{}
+	for _, size := range []int{n, effortGrowthScale * n} {
+		files[size] = rulestest.TextFile(t, fmt.Sprintf("src/scale%d.ts", size), source(size))
 	}
-	// Each size keeps its fastest run: a run the machine preempted takes
-	// longer, none takes shorter than the work. Runs repeat only while the
-	// ratio is over the limit, so a linear walk costs one run of each size
-	// and a quadratic one fails all three.
-	const limit = 13.5
-	var fastSmall, fastLarge time.Duration
-	ratio := 0.0
-	for range 3 {
-		if d := run(small); fastSmall == 0 || d < fastSmall {
-			fastSmall = d
+	growth := rulestest.GrowthAtScale(t, func(size int) {
+		got := NewEffortBelowHighRule().AnalyzeFile(files[size])
+		if findings != nil {
+			assert.Len(t, got, findings(size), "%s: findings at %d", name, size)
 		}
-		if d := run(large); fastLarge == 0 || d < fastLarge {
-			fastLarge = d
-		}
-		if ratio = float64(fastLarge) / float64(fastSmall); ratio <= limit {
-			break
-		}
-	}
-	t.Logf("%s: n=%d %v, 4n=%d %v, ratio=%.2fx (limit %.1fx)", name, n, fastSmall, 4*n, fastLarge, ratio, limit)
-	assert.LessOrEqual(t, ratio, limit, "%s scaled superlinearly", name)
+	}, n, effortGrowthScale)
+	t.Logf("%s: n=%d, %dn took %.1fx (limit %d)", name, n, effortGrowthScale, growth, effortGrowthLimit)
+	assert.LessOrEqual(t, growth, float64(effortGrowthLimit), "%s scaled superlinearly", name)
 }

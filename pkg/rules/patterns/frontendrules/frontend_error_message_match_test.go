@@ -2,11 +2,8 @@ package frontendrules
 
 import (
 	"fmt"
-	"math"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -264,43 +261,8 @@ export function load() {
 	assert.Equal(t, []int{2}, rulestest.TextFileRuleLines(t, NewFrontendErrorMessageMatchRule(), "web/src/a.ts", source))
 }
 
-// operationGrowthAtScale compares the fastest of three runs at n and at scale
-// times n, in
-// CPU time of the process: a loaded machine delays the run, it does not make
-// the run do more work, so the ratio does not follow the load (a wall clock
-// did: 14.11, load 25, a linear path measured 8.3 times for 4 times the input).
-// The limit sits between the scale and its square, so a path gone quadratic
-// fails.
-func operationGrowthAtScale(t *testing.T, operation func(int), n, scale int) float64 {
-	t.Helper()
-	fastest := func(size int) time.Duration {
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := processCPUTime(t)
-			operation(size)
-			best = min(best, processCPUTime(t)-start)
-		}
-		return best
-	}
-	smallRun := fastest(n)
-	t.Logf("SMALLRUN %s %.0f", t.Name(), float64(smallRun)/float64(time.Microsecond))
-	small := max(smallRun, 100*time.Microsecond)
-	return float64(fastest(scale*n)) / float64(small)
-}
-
-// processCPUTime is the user and system time the test process has used, the
-// garbage collector's threads included.
-func processCPUTime(t *testing.T) time.Duration {
-	t.Helper()
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		t.Fatalf("read the CPU time of the process: %v", err)
-	}
-	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
-}
-
 func ruleGrowthAtScale(t *testing.T, rule rules.Rule, path string, source func(n int) string, n, scale int) float64 {
-	return operationGrowthAtScale(t, func(size int) {
+	return rulestest.GrowthAtScale(t, func(size int) {
 		ctx := rulestest.TextFile(t, path, source(size))
 		rule.AnalyzeFile(ctx)
 	}, n, scale)
@@ -352,7 +314,7 @@ func TestFrontendErrorMessageMatchAliasesGrowLinearly(t *testing.T) {
 				ctx := rulestest.TextFile(t, "web/src/g.js", c.source(size))
 				rule.AnalyzeFile(ctx)
 			}
-			checkGrowth(t, operationGrowthAtScale(t, analyze, c.n, scale), scale, limit)
+			checkGrowth(t, rulestest.GrowthAtScale(t, analyze, c.n, scale), scale, limit)
 		})
 	}
 }
@@ -613,7 +575,7 @@ func TestFrontendErrorMessageMatchHelperScopesGrowLinearly(t *testing.T) {
 	const scale, limit = 32, 140
 	// Measured at scale 32: current 24–52; the mutant that drops the bodies it
 	// passed over only for the one lookup 254–630. Limit 140.
-	checkGrowth(t, operationGrowthAtScale(t, lookups, 500, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, lookups, 500, scale), scale, limit)
 }
 
 // A variable assigned from code that reads a helper's parameter inside the

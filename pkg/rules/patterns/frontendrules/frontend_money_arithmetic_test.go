@@ -110,7 +110,7 @@ func TestFrontendMoneyArithmeticRoundingGrowsLinearly(t *testing.T) {
 	}
 	const scale, limit = 100, 500
 	// n=200 and scale 100 isolate the rounding scan over twenty thousand money calls; the limit separates linear 100x from repeated function-prefix scans.
-	checkGrowth(t, operationGrowthAtScale(t, func(n int) {
+	checkGrowth(t, rulestest.GrowthAtScale(t, func(n int) {
 		in := inputs[n]
 		roundingFindings(rule, in.ctx, in.flat, nil, nil, make(map[int]bool), in.duplicate, in.formatting)
 	}, 200, scale), scale, limit)
@@ -149,7 +149,7 @@ func TestFrontendMoneyArithmeticDeclarationsGrowLinearly(t *testing.T) {
 	}
 	const scale, limit = 32, 140
 	// Real declarations grow with the source and exercise the declaration-to-span lookup at its original sizes.
-	checkGrowth(t, operationGrowthAtScale(t, func(n int) {
+	checkGrowth(t, rulestest.GrowthAtScale(t, func(n int) {
 		in := inputs[n]
 		rule.moneyVariables(in.flat, in.parsed)
 	}, 1000, scale), scale, limit)
@@ -190,7 +190,7 @@ func TestFrontendMoneyArithmeticSyntheticSpanDeclarationsGrowLinearly(t *testing
 	}
 	const scale, limit = 16, 600
 	// Synthetic earlier spans enlarge the parsed index without enlarging source text; indexed lookup stays linear while a full scan revisits them for every declaration.
-	checkGrowth(t, operationGrowthAtScale(t, func(n int) {
+	checkGrowth(t, rulestest.GrowthAtScale(t, func(n int) {
 		in := inputs[n]
 		for range 20 {
 			rule.moneyVariables(in.flat, in.parsed)
@@ -227,7 +227,7 @@ func TestFrontendMoneyArithmeticModifierCandidateLookupGrowsLinearly(t *testing.
 		inputs[n] = input{flat: flat, braces: braces}
 	}
 	const scale, limit = 16, 80
-	checkGrowth(t, operationGrowthAtScale(t, func(n int) {
+	checkGrowth(t, rulestest.GrowthAtScale(t, func(n int) {
 		in := inputs[n]
 		index := in.flat.Functions()
 		for _, brace := range in.braces {
@@ -268,7 +268,7 @@ func TestFrontendMoneyArithmeticNestedOperandsGrowLinearly(t *testing.T) {
 	}
 	const scale, limit = 24, 60
 	// n=64, scale 24 and 1000 repeats keep the small run above the CPU timer floor and amplify the repeated CallArgs path when the cache is keyed by Brace.
-	checkGrowth(t, operationGrowthAtScale(t, func(n int) {
+	checkGrowth(t, rulestest.GrowthAtScale(t, func(n int) {
 		in := inputs[n]
 		for range 1000 {
 			cache := make(map[int]map[string]bool)
