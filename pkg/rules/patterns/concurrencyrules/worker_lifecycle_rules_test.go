@@ -333,6 +333,63 @@ func (w *Worker) ProcessDetached(ctx context.Context, item Item) {
 	}))
 }
 
+// A by-key read on the application's own store is a lookup, whatever verb
+// its entity name starts with, and a Create on that store is a write; a
+// Create on an API client of an integrations package, or returning its
+// model, sends a command out.
+func TestPostSideEffectStoreReadIsNotSend(t *testing.T) {
+	assert.Equal(t, []string{"projectA/service.go:33", "projectA/service.go:38"}, patterntest.TypedFuncFindings(t, NewPostSideEffectWriteUsesRequestContextRule(), map[string]string{
+		"integrations/payprov/client.go": `package payprov
+
+type Client struct{}
+
+type Charge struct{}
+
+func (c *Client) CreateCharge(id string) (string, error) { return id, nil }
+`,
+		"projectA/service.go": `package projectA
+
+import (
+	"context"
+	"example.com/rulestest/integrations/payprov"
+)
+
+type Store struct{}
+
+func (s *Store) ChargeByRef(ctx context.Context, key string) error { return nil }
+func (s *Store) CreateCharge(ctx context.Context, key string) error { return nil }
+
+type PaymentStore struct{}
+
+func (s *PaymentStore) PayoutByID(ctx context.Context, id string) error { return nil }
+
+type Gateway interface {
+	CreateCharge(id string) (payprov.Charge, error)
+}
+
+type Service struct {
+	store     *Store
+	payments  *PaymentStore
+	gateway   Gateway
+	client    *payprov.Client
+}
+
+func (s *Service) Run(ctx context.Context, key string) error {
+	if err := s.store.ChargeByRef(ctx, key); err != nil { return err }
+	if err := s.payments.PayoutByID(ctx, key); err != nil { return err }
+	if err := s.store.CreateCharge(ctx, key); err != nil { return err }
+	if _, err := s.gateway.CreateCharge(key); err != nil { return err }
+	return s.store.CreateCharge(ctx, key)
+}
+
+func (s *Service) Direct(ctx context.Context, key string) error {
+	if _, err := s.client.CreateCharge(key); err != nil { return err }
+	return s.store.CreateCharge(ctx, key)
+}
+`,
+	}))
+}
+
 // A mark written before a send is taken back on the send's failure with the
 // caller's context: when the send failed because the caller went away, the
 // removal fails too, the mark stays, and every redelivery is dropped as a

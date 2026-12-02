@@ -598,9 +598,6 @@ var noticeWords = []string{"alert", "notif", "email", "mail", "message", "telegr
 // notification.
 func commandSent(info *types.Info, call *ast.CallExpr) bool {
 	name := helpers.CalleeName(call)
-	if !slices.ContainsFunc(sendVerbs, func(verb string) bool { return helpers.HasLeadingWord(name, verb) }) {
-		return false
-	}
 	fn := patternkit.StaticFunc(info, call)
 	if fn == nil {
 		return false
@@ -609,10 +606,65 @@ func commandSent(info *types.Info, call *ast.CallExpr) bool {
 	if !ok || sig.Recv() == nil || sig.Results().Len() == 0 || !patternkit.IsErrorType(sig.Results().At(sig.Results().Len()-1).Type()) {
 		return false
 	}
+	// By-key reads on a store are lookups, even when the entity name happens
+	// to start with a command verb (for example ChargeByRef).
+	if slices.Contains(helpers.IdentifierWords(name), "by") && storageReceiver(sig.Recv().Type()) {
+		return false
+	}
+	isSend := slices.ContainsFunc(sendVerbs, func(verb string) bool { return helpers.HasLeadingWord(name, verb) })
+	// Integrations often expose an API's create operation as CreateThing.
+	// Keep that recognition scoped to integration clients so Create writes on
+	// our own stores are not treated as outbound commands.
+	pkgPath := ""
+	if fn.Pkg() != nil {
+		pkgPath = fn.Pkg().Path()
+	}
+	if !isSend && helpers.HasLeadingWord(name, "Create") && !storageReceiver(sig.Recv().Type()) && (integrationClient(pkgPath, sig.Recv().Type()) || integrationResult(sig.Results())) {
+		isSend = true
+	}
+	if !isSend {
+		return false
+	}
 	if fn.Pkg() != nil && storageDriver(fn.Pkg().Path()) {
 		return false
 	}
 	return !mentionsNotice(name) && !mentionsNotice(types.TypeString(sig.Recv().Type(), nil))
+}
+
+// storageReceiver recognizes the application's own persistence: a receiver
+// type named Store, Repo or Repository or ending in one of them.
+func storageReceiver(typ types.Type) bool {
+	named := patternkit.NamedOf(types.Unalias(typ))
+	if named == nil {
+		return false
+	}
+	words := helpers.IdentifierWords(named.Obj().Name())
+	last := words[len(words)-1]
+	return last == "store" || last == "repo" || last == "repository"
+}
+
+// integrationClient scopes Create calls to methods implemented by API
+// clients in an integrations package.
+func integrationClient(path string, typ types.Type) bool {
+	if !strings.Contains("/"+path+"/", "/integrations/") {
+		return false
+	}
+	named := patternkit.NamedOf(types.Unalias(typ))
+	return named != nil && strings.Contains(strings.ToLower(named.Obj().Name()), "client")
+}
+
+// integrationResult recognizes API methods exposed through application-owned
+// interfaces by the package of their returned integration model.
+func integrationResult(results *types.Tuple) bool {
+	for v := range results.Variables() {
+		if patternkit.IsErrorType(v.Type()) {
+			continue
+		}
+		if named := patternkit.NamedOf(types.Unalias(v.Type())); named != nil && strings.Contains("/"+named.Obj().Pkg().Path()+"/", "/integrations/") {
+			return true
+		}
+	}
+	return false
 }
 
 // mentionsNotice reports a name that speaks of a notification.
