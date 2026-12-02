@@ -323,7 +323,7 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 			continue
 		}
 		// A later list command replaces this pipeline's status.
-		rawRest := strings.Trim(patternkit.WithoutComment(pipelineRestHead(unit.Text[p.end:])), " \t\r\n")
+		rawRest := strings.Trim(patternkit.WithoutComment(pipelineRestHead(tailWordsAfterCR(unit.Text[p.end:]))), " \t\n")
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
@@ -335,6 +335,35 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		out = appendReport(out, src.Report(r, line, "A failed "+producer+" in this pipeline is hidden by "+tail+" — the pipeline returns the tail's status", "Set -o pipefail in this shell step or script, or capture "+producer+" first and check its status"))
 	}
 	return out
+}
+
+// tailWordsAfterCR drops what the parser leaves after a pipeline but Bash
+// reads as words of its last command. The parser takes CR for a blank and a
+// # after it for a comment; in Bash a CR is part of a word, so the words up
+// to the next separator are arguments of the last command, and only a # that
+// begins a word starts a comment.
+func tailWordsAfterCR(rest string) string {
+	blanks := len(rest) - len(strings.TrimLeft(rest, " \t"))
+	if blanks == len(rest) || rest[blanks] != '\r' {
+		return rest
+	}
+	inWord := false
+	for i := blanks; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case c == ';' || c == '&' || c == '|' || c == '\n':
+			return rest[i:]
+		case c == ' ' || c == '\t':
+			inWord = false
+		case c == '#' && !inWord:
+			if n := strings.IndexByte(rest[i:], '\n'); n >= 0 {
+				return rest[i+n:]
+			}
+			return ""
+		default:
+			inWord = true
+		}
+	}
+	return ""
 }
 
 func earlyExitTail(command string, stmt *syntax.Stmt) bool {
@@ -404,9 +433,16 @@ func lastAssignmentValueSubstitution(word *syntax.Word) *syntax.CmdSubst {
 // nothing, and reading it for every pipeline would take time square in the
 // length of a script.
 func pipelineRestHead(rest string) string {
-	if i := strings.IndexFunc(rest, func(c rune) bool { return !strings.ContainsRune(" \t\n\r\v\f;}&|", c) }); i >= 0 {
-		_, size := utf8.DecodeRuneInString(rest[i:])
-		return rest[:i+size]
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case ' ', '\t', '\n', ';', '}', '&', '|':
+			continue
+		}
+		if rest[i] >= utf8.RuneSelf {
+			_, size := utf8.DecodeRuneInString(rest[i:])
+			return rest[:i+size]
+		}
+		return rest[:i+1]
 	}
 	return rest
 }
@@ -414,7 +450,7 @@ func pipelineRestHead(rest string) string {
 // laterShellCommand reports a word in the text after a pipeline. Only ASCII
 // blanks separate words in bash: a Unicode space is a word, a command.
 func laterShellCommand(text string) bool {
-	return strings.Trim(text, ";&| \t\n\r\v\f") != ""
+	return strings.Trim(text, ";&| \t\n") != ""
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {

@@ -208,7 +208,7 @@ func scriptLines(lines []string) []ShellLine {
 	var cur *lineBuilder
 	for i, raw := range lines {
 		if cur == nil {
-			if t := strings.TrimSpace(raw); t == "" || strings.HasPrefix(t, "#") {
+			if t := strings.Trim(raw, " \t"); t == "" || strings.HasPrefix(t, "#") {
 				continue
 			}
 			cur = &lineBuilder{}
