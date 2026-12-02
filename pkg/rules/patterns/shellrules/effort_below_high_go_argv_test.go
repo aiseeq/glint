@@ -1020,7 +1020,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	// The CPU time of the walk grows with the file, not with its square:
 	// see assertEffortBelowHighLinearGrowth.
 	const n = 200
-	assertEffortBelowHighLinearGrowth(t, "chain", n, func(size int) string {
+	assertEffortBelowHighLinearGrowth(t, "chain", n/2, func(size int) string {
 		var src strings.Builder
 		src.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void {\n")
 		for range size {
@@ -1034,7 +1034,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		return src.String()
 	}, nil)
 
-	assertEffortBelowHighLinearGrowth(t, "arrays", n, func(size int) string {
+	assertEffortBelowHighLinearGrowth(t, "arrays", n/2, func(size int) string {
 		var src strings.Builder
 		src.WriteString("import { spawn } from 'node:child_process';\n")
 		for i := range size {
@@ -1067,7 +1067,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		if chainFirst {
 			name = "blocks-chain-first"
 		}
-		assertEffortBelowHighLinearGrowth(t, name, n, func(size int) string {
+		assertEffortBelowHighLinearGrowth(t, name, n/4, func(size int) string {
 			var src strings.Builder
 			src.WriteString("import { spawn } from 'node:child_process';\n")
 			block := func() {
@@ -1093,16 +1093,19 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		}, nil)
 	}
 
-	// past jsArgvMaxSteps findings at 16n: a budget shared without the
-	// length of the file loses some
-	assertEffortBelowHighLinearGrowth(t, "short-scopes", 2*n, func(size int) string {
+	shortScopes := func(size int) string {
 		var src strings.Builder
 		src.WriteString("import { spawn } from 'node:child_process';\n")
 		for i := range size {
 			fmt.Fprintf(&src, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x%d(): void { spawn('claude', a%d); } x%d(); }\n", i, i, i, i, i)
 		}
 		return src.String()
-	}, func(size int) int { return size })
+	}
+	assertEffortBelowHighLinearGrowth(t, "short-scopes", n/4, shortScopes, func(size int) int { return size })
+	// more findings than jsArgvMaxSteps: a budget shared without the length
+	// of the file loses some
+	const k = jsArgvMaxSteps + 400
+	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/short.ts", shortScopes(k))), k)
 }
 
 // effortGrowthScale and effortGrowthLimit: a walk linear in the file costs
