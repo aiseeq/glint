@@ -1170,8 +1170,10 @@ func (l pollLoop) fallsThrough(segs []patternkit.ShellSegment, end int) bool {
 		return false
 	}
 	// The check may stand after the blocks that close around the loop.
+	// A declaration or an assignment prepares the check: the command after it
+	// decides. An assignment with a failure branch is the check itself.
 	next := end + 1
-	for next < len(segs) && blockCloser.MatchString(segs[next].Trimmed()) {
+	for next < len(segs) && (blockCloser.MatchString(segs[next].Trimmed()) || segs[next].Sep != "||" && preparesCheck(segs[next].Trimmed())) {
 		next++
 	}
 	if next >= len(segs) {
@@ -1182,6 +1184,22 @@ func (l pollLoop) fallsThrough(segs []patternkit.ShellSegment, end int) bool {
 }
 
 var blockCloser = regexp.MustCompile(`^(?:fi|esac|\}|;;)?$`)
+
+// preparesCheck reports a command that only declares or assigns variables:
+// local names, declare -i n=3, names=$(docker ps).
+func preparesCheck(text string) bool {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return false
+	}
+	switch cmd := file.Stmts[0].Cmd.(type) {
+	case *syntax.DeclClause:
+		return true
+	case *syntax.CallExpr:
+		return len(cmd.Args) == 0
+	}
+	return false
+}
 
 var (
 	missingBinaryTest = regexp.MustCompile(`\[\[?\s*!\s+-[xfe]\s+"?([^\s"\]]+)"?\s*\]\]?`)
