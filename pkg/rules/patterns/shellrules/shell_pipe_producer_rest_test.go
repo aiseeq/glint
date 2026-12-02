@@ -203,6 +203,36 @@ func TestShellStatusOfPipeTailBlankWordIsCommand(t *testing.T) {
 	}
 }
 
+func TestShellStatusOfPipeTailCommentThenLine(t *testing.T) {
+	for name, script := range map[string]string{
+		"comment-immediate-command.sh":  "#!/bin/bash\ncurl -fsS u | jq . # c\necho x\n",
+		"comment-blank-command.sh":      "#!/bin/bash\ncurl -fsS u | jq . # c\n\necho x\n",
+		"comment-two-blanks-command.sh": "#!/bin/bash\ncurl -fsS u | jq . # c\n\n\necho x\n",
+		"hash-in-word.sh":               "#!/bin/bash\ncurl -fsS u | jq '.a#b'\n\necho x\n",
+		"function-comment-command.sh":   "#!/bin/bash\nf() { curl -fsS u | jq . # c\n\necho x; }\n",
+	} {
+		assert.Empty(t, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{name: script}), name)
+	}
+
+	assert.Equal(t, []string{"comment-next-pipeline.sh:4"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"comment-next-pipeline.sh": "#!/bin/bash\ncurl -fsS u | jq . # c\n\ncurl -fsS v | jq .\n",
+	}))
+	assert.Equal(t, []string{"function-comment-last.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"function-comment-last.sh": "#!/bin/bash\nf() { curl -fsS u | jq . # c\n\n}\n",
+	}))
+
+	// CR is part of jq's final argument, so the semicolon still ends the group.
+	shellWanted(t, "shell-status-of-pipe-tail", "cr-comment-in-group.sh", "#!/bin/bash\n{ curl -fsS u | jq .\r# c; }\n")
+	// The quoted semicolon remains an argument; neither case has a command
+	// after the pipeline whose status could replace its tail's status.
+	assert.Equal(t, []string{"cr-comment-quoted-separator.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"cr-comment-quoted-separator.sh": "#!/bin/bash\ncurl -fsS u | jq .\r# 'a;b'\n",
+	}))
+	assert.Equal(t, []string{"cr-comment-pipe-tail.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"cr-comment-pipe-tail.sh": "#!/bin/bash\ncurl -fsS u | jq .\r# c | cat\n",
+	}))
+}
+
 func TestShellStatusOfPipeTailASCIIBlanksKeepPipelineTail(t *testing.T) {
 	for _, suffix := range []string{"", " ", "\t", "\n", ";", "; \t\n"} {
 		t.Run(fmt.Sprintf("suffix-%q", suffix), func(t *testing.T) {

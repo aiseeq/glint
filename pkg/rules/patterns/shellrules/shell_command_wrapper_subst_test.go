@@ -1,6 +1,9 @@
 package shellrules
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // A word with a command substitution, $(...) or backquotes, is one word even
 // with blanks inside, so env NAME=$(id -u) curl runs curl. A -- that is the
@@ -47,13 +50,17 @@ sudo -u "--" FOO=1 grep x /f | grep -q y || true # want
 sudo "\--" grep x /f | grep -q y || true # want
 sudo -u $'--' FOO=1 grep x /f | grep -q y || true # want
 `)
-	shellWanted(t, "shell-status-of-pipe-tail", "tail.sh", `#!/bin/bash
-sudo -u -- -n git log | sort # want
-sudo -u "--" FOO=1 git log | sort
-sudo '\--' git log | sort
-sudo "\--" git log | sort
-sudo "'--'" git log | sort
-sudo -u '\--' FOO=1 git log | sort # want
-sudo $'--' git log | sort # want
-`)
+	// each wrapper form as the last command of a script of its own: the
+	// script returns the status of the pipeline only there
+	for i, line := range []string{
+		"sudo -u -- -n git log | sort # want",
+		"sudo -u \"--\" FOO=1 git log | sort",
+		"sudo '\\--' git log | sort",
+		"sudo \"\\--\" git log | sort",
+		"sudo \"'--'\" git log | sort",
+		"sudo -u '\\--' FOO=1 git log | sort # want",
+		"sudo $'--' git log | sort # want",
+	} {
+		shellWanted(t, "shell-status-of-pipe-tail", fmt.Sprintf("tail%d.sh", i), "#!/bin/bash\n"+line+"\n")
+	}
 }

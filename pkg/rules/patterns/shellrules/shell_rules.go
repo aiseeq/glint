@@ -316,19 +316,33 @@ func shellPipelines(tree *syntax.File, text string) []shellPipeline {
 func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
 	var out []*core.Violation
 	pipestatus := strings.LastIndex(unit.Text, "PIPESTATUS")
-	for _, p := range shellPipelines(facts.tree, unit.Text) {
+	pipelineTree := facts.tree
+	if strings.ContainsRune(unit.Text, '\r') {
+		// Bash treats CR as a word byte. Normalize it to another word byte for
+		// the parser so pipelines after CR-attached text keep their true tail.
+		if parsed := parseShellUnit(strings.ReplaceAll(unit.Text, "\r", "x")); parsed != nil {
+			pipelineTree = parsed
+		}
+	}
+	for _, p := range shellPipelines(pipelineTree, unit.Text) {
 		producer := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.first), ""))
 		tail := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.last), ""))
 		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || facts.inCondition(p.start) || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) {
 			continue
 		}
 		// A later list command replaces this pipeline's status.
-		rawRest := strings.Trim(patternkit.WithoutComment(pipelineRestHead(tailWordsAfterCR(unit.Text[p.end:]))), " \t\n")
+		restText := tailWordsAfterCR(unit.Text[p.end:])
+		rawHead := pipelineRestHead(restText)
+		rawRest := strings.Trim(patternkit.WithoutComment(rawHead), " \t\n")
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
-		if laterShellCommand(rest) && !strings.HasPrefix(rest, ">") || pipestatus >= p.end {
+		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
+		if !later {
+			later = commandAfterPipelineComment(restText, rawHead)
+		}
+		if later || pipestatus >= p.end {
 			continue
 		}
 		line := graftCommandLine(src, unit, p.start, producer)
@@ -429,8 +443,8 @@ func lastAssignmentValueSubstitution(word *syntax.Word) *syntax.CmdSubst {
 
 // pipelineRestHead returns the head of the text after a pipeline that
 // decides what follows it: list operators and blanks up to the first other
-// byte, which starts a command, a redirection or a comment. The rest of the text decides
-// nothing, and reading it for every pipeline would take time square in the
+// byte, which starts a command, a redirection or a comment. The rest of the
+// text decides nothing, and reading it for every pipeline would take time square in the
 // length of a script.
 func pipelineRestHead(rest string) string {
 	for i := 0; i < len(rest); i++ {
@@ -451,6 +465,29 @@ func pipelineRestHead(rest string) string {
 // blanks separate words in bash: a Unicode space is a word, a command.
 func laterShellCommand(text string) bool {
 	return strings.Trim(text, ";&| \t\n") != ""
+}
+
+// commandAfterPipelineComment checks the command after a trailing comment.
+// WithoutComment identifies the actual comment boundary, including quotes
+// and hashes that are not the start of a word.
+func commandAfterPipelineComment(rest, head string) bool {
+	without := patternkit.WithoutComment(head)
+	if len(without) == len(head) {
+		return false
+	}
+	comment := len(without)
+	for comment < len(head) && (head[comment] == ' ' || head[comment] == '\t') {
+		comment++
+	}
+	if comment == len(head) || head[comment] != '#' {
+		return false
+	}
+	lineEnd := strings.IndexByte(rest[comment:], '\n')
+	if lineEnd < 0 {
+		return false
+	}
+	after := rest[comment+lineEnd+1:]
+	return laterShellCommand(strings.TrimLeft(pipelineRestHead(after), ";}) \t\n"))
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
