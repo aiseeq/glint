@@ -534,7 +534,7 @@ func TestEffortBelowHighArgvLargeForms(t *testing.T) {
 		start := rulestest.ProcessCPUTime(t)
 		ctx := rulestest.TextFile(t, "src/many.ts", "import { spawn } from 'node:child_process';\n"+src)
 		assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(ctx))
-		assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second)
+		assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget)
 	}
 }
 
@@ -905,7 +905,7 @@ func TestEffortBelowHighArgvRepeatsAndCallers(t *testing.T) {
 	chain.WriteString("f7();\n")
 	start := rulestest.ProcessCPUTime(t)
 	assert.Equal(t, []int{4}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))))
-	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second)
+	assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget)
 }
 
 // A hoisted function called before the write runs while the array still
@@ -1033,7 +1033,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	fmt.Fprintf(&chain, "f%d();\n", n)
 	start := rulestest.ProcessCPUTime(t)
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))
-	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second)
+	assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget)
 
 	// an array for each launch: the walk is kept for every declaration of
 	// the same scope
@@ -1054,7 +1054,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	fmt.Fprintf(&arrays, "f%d();\n", m)
 	start = rulestest.ProcessCPUTime(t)
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/arrays.ts", arrays.String()))
-	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second)
+	assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget)
 
 	// signatures with no ; each end their line
 	var sigs strings.Builder
@@ -1065,7 +1065,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	sigs.WriteString("}\n")
 	start = rulestest.ProcessCPUTime(t)
 	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/sigs.ts", sigs.String()))
-	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second)
+	assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget)
 
 	// a name declared in many blocks and called from a chain out of them,
 	// before and after: each block is a scope of its own, and the walks of
@@ -1094,7 +1094,7 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 		fmt.Fprintf(&blocks, "c%d();\n", m)
 		start = rulestest.ProcessCPUTime(t)
 		NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/blocks.ts", blocks.String()))
-		assert.Less(t, rulestest.ProcessCPUTime(t)-start, 10*time.Second, "chain first: %v", chainFirst)
+		assert.Less(t, rulestest.ProcessCPUTime(t)-start, effortScaleCPUBudget, "chain first: %v", chainFirst)
 	}
 
 	// short walks of many launches stay within the bound of the file
@@ -1106,3 +1106,9 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	}
 	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/short.ts", short.String())), k)
 }
+
+// effortScaleCPUBudget bounds the CPU time of one scale case. On the slowest
+// cores of a hybrid machine (low-power E-cores) the linear walk takes up to
+// 8 s of CPU, 2.6 times its time on a P-core; a slow path the tests guard
+// against (a budget, memo or index rebuilt per call) takes 40 s and more.
+const effortScaleCPUBudget = 20 * time.Second
