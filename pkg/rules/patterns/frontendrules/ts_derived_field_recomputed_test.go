@@ -29,7 +29,7 @@ func TestTSDerivedFieldRecomputedLargeFunctionCompletes(t *testing.T) {
 	}
 	const scale, limit = 16, 72
 	// n=512 with scale 16 makes repeated whole-function scans dominate linear setup; the limit separates quadratic growth with margin from linear growth.
-	checkGrowth(t, operationGrowthAtScale(t, project, 512, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 512, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputedComparisonsGrowLinearly(t *testing.T) {
@@ -42,7 +42,7 @@ func TestTSDerivedFieldRecomputedComparisonsGrowLinearly(t *testing.T) {
 	}
 	const scale, limit = 16, 48
 	// n=256 and scale 8 put thousands of comparisons in one function; the limit separates 64x from linear growth.
-	checkGrowth(t, operationGrowthAtScale(t, project, 256, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 256, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputedLeadingSpacesGrowLinearly(t *testing.T) {
@@ -54,7 +54,7 @@ func TestTSDerivedFieldRecomputedLeadingSpacesGrowLinearly(t *testing.T) {
 		}))
 	}
 	const scale, limit = 8, 24
-	checkGrowth(t, operationGrowthAtScale(t, project, 1000, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 1000, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputedModifierCallsGrowLinearly(t *testing.T) {
@@ -66,7 +66,7 @@ func TestTSDerivedFieldRecomputedModifierCallsGrowLinearly(t *testing.T) {
 		}))
 	}
 	const scale, limit = 16, 48
-	checkGrowth(t, operationGrowthAtScale(t, project, 4000, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 4000, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputedLeadingSpacesWithComparisonGrowLinearly(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTSDerivedFieldRecomputedLeadingSpacesWithComparisonGrowLinearly(t *test
 		}))
 	}
 	const scale, limit = 16, 48
-	checkGrowth(t, operationGrowthAtScale(t, project, 1000, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 1000, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputedLongIdentifierWithComparisonGrowsLinearly(t *testing.T) {
@@ -90,7 +90,7 @@ func TestTSDerivedFieldRecomputedLongIdentifierWithComparisonGrowsLinearly(t *te
 		}))
 	}
 	const scale, limit = 16, 48
-	checkGrowth(t, operationGrowthAtScale(t, project, 2000, scale), scale, limit)
+	checkGrowth(t, rulestest.GrowthAtScale(t, project, 2000, scale), scale, limit)
 }
 
 func TestTSDerivedFieldRecomputed(t *testing.T) {
