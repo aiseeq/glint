@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -59,8 +60,8 @@ func TestSignalImplicitTargetManyHeredocsInSubstitutionLinear(t *testing.T) {
 	b.WriteString(")\nkill 0\n")
 	lines := strings.Split(b.String(), "\n")
 	inputs := textInputs(lines, func(i int) int { return i + 1 })
-	start := time.Now()
+	start := rulestest.ProcessCPUTime(t)
 	got := scanSignalLines(inputs, false)
-	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 3*time.Second)
 	assert.Equal(t, []int{len(lines) - 1}, got)
 }
