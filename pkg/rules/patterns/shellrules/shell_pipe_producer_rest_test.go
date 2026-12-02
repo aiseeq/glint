@@ -160,3 +160,50 @@ func TestShellStatusOfPipeTailUnicodeSpaceIsCommand(t *testing.T) {
 			"curl -fsS u | jq .;"+space+"\n")
 	}
 }
+
+func TestShellStatusOfPipeTailBlankWordIsCommand(t *testing.T) {
+	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"attached-cr-background.sh": "#!/bin/bash\ncurl -fsS u | jq .\r&\n",
+		"cr-then-command.sh":        "#!/bin/bash\ncurl -fsS u | jq .\r;\r\n",
+		"cr-hash-then-command.sh":   "#!/bin/bash\ncurl -fsS u | jq .\r# c; echo x\n",
+		"cr-hash-then-line.sh":      "#!/bin/bash\n{ curl -fsS u | jq .\r# c\necho x; }\n",
+	})
+	assert.Empty(t, got)
+	// A CR ends no word: what follows it on the line are arguments of jq.
+	shellWanted(t, "shell-status-of-pipe-tail", "attached-cr-hash.sh", "#!/bin/bash\ncurl -fsS u | jq .\r# c # want\n")
+	shellWanted(t, "shell-status-of-pipe-tail", "spaced-cr-hash.sh", "#!/bin/bash\ncurl -fsS u | jq . \r# c # want\n")
+	shellWanted(t, "shell-status-of-pipe-tail", "crlf.sh", "#!/bin/bash\r\ncurl -fsS u | jq . # want\r\n")
+	assert.Equal(t, []string{"cr-hash-at-end.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"cr-hash-at-end.sh": "#!/bin/bash\ncurl -fsS u | jq .\r#c",
+	}))
+	for _, space := range []string{" ", "\u0085", " ", "　"} {
+		shellWanted(t, "shell-status-of-pipe-tail", "unicode-blank.sh", "#!/bin/bash\n"+
+			"curl -fsS u | jq .\n"+space+"\n")
+	}
+	for _, control := range []string{"\v", "\f", "\r"} {
+		for _, context := range []string{"semi", "brace", "line"} {
+			name := context + "-control-blank.sh"
+			script := "#!/bin/bash\n"
+			switch context {
+			case "semi":
+				script += "curl -fsS u | jq .;" + control + "\n"
+			case "brace":
+				script += "{ curl -fsS u | jq .; };" + control + "\n"
+			case "line":
+				script += "curl -fsS u | jq .\n" + control + "\n"
+			}
+			shellWanted(t, "shell-status-of-pipe-tail", name, script)
+		}
+	}
+}
+
+func TestShellStatusOfPipeTailASCIIBlanksKeepPipelineTail(t *testing.T) {
+	for _, suffix := range []string{"", " ", "\t", "\n", ";", "; \t\n"} {
+		t.Run(fmt.Sprintf("suffix-%q", suffix), func(t *testing.T) {
+			got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+				"ascii-blank.sh": "#!/bin/bash\ncurl -fsS u | jq ." + suffix,
+			})
+			assert.Len(t, got, 1)
+		})
+	}
+}
