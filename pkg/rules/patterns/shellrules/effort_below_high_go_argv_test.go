@@ -1110,5 +1110,5 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 // effortScaleCPUBudget bounds the CPU time of one scale case. On the slowest
 // cores of a hybrid machine (low-power E-cores) the linear walk takes up to
 // 8 s of CPU, 2.6 times its time on a P-core; a slow path the tests guard
-// against (a budget, memo or index rebuilt per call) takes 40 s and more.
+// against (a budget, memo or index rebuilt per call) takes 29 s and more.
 const effortScaleCPUBudget = 20 * time.Second
