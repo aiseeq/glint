@@ -340,14 +340,28 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 // tailWordsAfterCR drops what the parser leaves after a pipeline but Bash
 // reads as words of its last command. The parser takes CR for a blank and a
 // # after it for a comment; in Bash a CR is part of a word, so the words up
-// to the next separator are arguments of the last command.
+// to the next separator are arguments of the last command, and only a # that
+// begins a word starts a comment.
 func tailWordsAfterCR(rest string) string {
 	blanks := len(rest) - len(strings.TrimLeft(rest, " \t"))
 	if blanks == len(rest) || rest[blanks] != '\r' {
 		return rest
 	}
-	if i := strings.IndexAny(rest[blanks:], ";&|\n"); i >= 0 {
-		return rest[blanks+i:]
+	inWord := false
+	for i := blanks; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case c == ';' || c == '&' || c == '|' || c == '\n':
+			return rest[i:]
+		case c == ' ' || c == '\t':
+			inWord = false
+		case c == '#' && !inWord:
+			if n := strings.IndexByte(rest[i:], '\n'); n >= 0 {
+				return rest[i+n:]
+			}
+			return ""
+		default:
+			inWord = true
+		}
 	}
 	return ""
 }

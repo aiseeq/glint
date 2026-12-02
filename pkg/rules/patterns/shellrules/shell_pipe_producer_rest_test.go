@@ -172,6 +172,12 @@ func TestShellStatusOfPipeTailBlankWordIsCommand(t *testing.T) {
 	// A CR ends no word: what follows it on the line are arguments of jq.
 	shellWanted(t, "shell-status-of-pipe-tail", "attached-cr-hash.sh", "#!/bin/bash\ncurl -fsS u | jq .\r# c # want\n")
 	shellWanted(t, "shell-status-of-pipe-tail", "spaced-cr-hash.sh", "#!/bin/bash\ncurl -fsS u | jq . \r# c # want\n")
+	// A # after a blank begins a comment: a separator in it ends nothing.
+	for _, comment := range []string{"\r # c; echo x", "\r\t# c & echo x", " \r # c | cat", "\r # c && echo x"} {
+		assert.Equal(t, []string{"cr-comment.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+			"cr-comment.sh": "#!/bin/bash\ncurl -fsS u | jq ." + comment + "\n",
+		}), "%q", comment)
+	}
 	shellWanted(t, "shell-status-of-pipe-tail", "crlf.sh", "#!/bin/bash\r\ncurl -fsS u | jq . # want\r\n")
 	assert.Equal(t, []string{"cr-hash-at-end.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
 		"cr-hash-at-end.sh": "#!/bin/bash\ncurl -fsS u | jq .\r#c",
@@ -205,5 +211,22 @@ func TestShellStatusOfPipeTailASCIIBlanksKeepPipelineTail(t *testing.T) {
 			})
 			assert.Len(t, got, 1)
 		})
+	}
+}
+
+// The words after a CR attached to a pipeline end at a separator; a # that
+// begins a word starts a comment up to the end of the line.
+func TestTailWordsAfterCR(t *testing.T) {
+	for rest, want := range map[string]string{
+		"\r# c; echo x":    "; echo x",
+		"\r # c; echo x":   "",
+		"\r # c\necho x":   "\necho x",
+		"\r# c || exit 1":  "|| exit 1",
+		"\r\t# c & echo x": "",
+		" \r\n":            "\n",
+		"\r#c":             "",
+		"  ; echo x":       "  ; echo x",
+	} {
+		assert.Equal(t, want, tailWordsAfterCR(rest), "%q", rest)
 	}
 }
