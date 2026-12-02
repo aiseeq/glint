@@ -1171,9 +1171,9 @@ func (l pollLoop) fallsThrough(segs []patternkit.ShellSegment, end int) bool {
 	}
 	// The check may stand after the blocks that close around the loop.
 	// A declaration or an assignment prepares the check: the command after it
-	// decides.
+	// decides. An assignment with a failure branch is the check itself.
 	next := end + 1
-	for next < len(segs) && (blockCloser.MatchString(segs[next].Trimmed()) || preparesCheck(segs[next].Trimmed())) {
+	for next < len(segs) && (blockCloser.MatchString(segs[next].Trimmed()) || segs[next].Sep != "||" && preparesCheck(segs[next].Trimmed())) {
 		next++
 	}
 	if next >= len(segs) {

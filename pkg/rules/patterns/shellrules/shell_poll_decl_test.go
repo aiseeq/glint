@@ -28,7 +28,23 @@ wait_file() {
     size=$(stat -c %s "$1" 2>/dev/null) # empty when missing
     [ -n "$size" ] || { echo "no $1" >&2; exit 1; }
 }
-restart_room a; wait_port 80; wait_file /x
+probe_health() {
+    for i in $(seq 1 15); do ready && break; sleep 2; done
+    out=$(curl -sf http://h/health) || { echo "not ready" >&2; exit 1; }
+}
+probe_die() {
+    for i in $(seq 1 15); do ready && break; sleep 2; done
+    out=$(probe) || die "not ready"
+}
+probe_local() {
+    for i in $(seq 1 15); do ready && break; sleep 2; done
+    local out
+    out=$(probe) || {
+        echo "not ready" >&2
+        return 1
+    }
+}
+restart_room a; wait_port 80; wait_file /x; probe_health; probe_die; probe_local
 `)
 	// A declaration or assignment followed by no check leaves the timeout open.
 	shellWanted(t, "shell-poll-loop-falls-through", "unchecked.sh", `#!/bin/bash
