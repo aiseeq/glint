@@ -1,6 +1,8 @@
 package concurrencyrules
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -333,12 +335,109 @@ func (w *Worker) ProcessDetached(ctx context.Context, item Item) {
 	}))
 }
 
-// A by-key read on the application's own store is a lookup, whatever verb
-// its entity name starts with, and a Create on that store is a write; a
-// Create on an API client of an integrations package, or returning its
-// model, sends a command out.
+// Which call sends a command out, so that the write after it records the
+// outcome: a by-key read on the application's own store (a type named
+// Store, Repo or Repository or ending in one) is a lookup, whatever verb
+// leads its name, and a Create on that store is a write; a Create on an API
+// client of an integrations package, or one returning a model of an
+// integrations package, is a send. Each case is one call followed by a
+// write with the caller's context.
 func TestPostSideEffectStoreReadIsNotSend(t *testing.T) {
-	assert.Equal(t, []string{"projectA/service.go:33", "projectA/service.go:38"}, patterntest.TypedFuncFindings(t, NewPostSideEffectWriteUsesRequestContextRule(), map[string]string{
+	cases := []struct {
+		call string
+		send bool
+	}{
+		{"err := s.store.ChargeByRef(ctx, key)", false},
+		{"err := s.store.CreateCharge(ctx, key)", false},
+		{"err := s.orders.PayoutByID(ctx, key)", false},
+		{"err := s.orderRepository.PayoutByID(ctx, key)", false},
+		{"err := s.chargeStore.PayoutByID(ctx, key)", false},
+		{"err := s.store.ChargeNow(ctx, key)", true},
+		{"err := s.store.ChargeBypass(ctx, key)", true},
+		{"err := s.cache.ChargeByID(ctx, key)", true},
+		{"err := s.storeCache.ChargeByID(ctx, key)", true},
+		{"_, err := s.client.CreateCharge(key)", true},
+		{"err := s.client.GetCharge(key)", false},
+		{"_, err := s.plain.CreateCharge(key)", false},
+		{"_, err := s.local.CreateCharge(key)", false},
+		{"_, err := s.gateway.CreateCharge(key)", true},
+		{"_, err := s.builder.CreateDraft(key)", false},
+		{"_, err := s.store.CreateMirror(ctx, key)", false},
+	}
+	var src strings.Builder
+	src.WriteString(`package projectA
+
+import (
+	"context"
+	"example.com/rulestest/integrations/payprov"
+	"example.com/rulestest/projectA/api"
+)
+
+type Store struct{}
+
+func (s *Store) ChargeByRef(ctx context.Context, key string) error  { return nil }
+func (s *Store) CreateCharge(ctx context.Context, key string) error { return nil }
+func (s *Store) ChargeNow(ctx context.Context, key string) error    { return nil }
+func (s *Store) ChargeBypass(ctx context.Context, key string) error { return nil }
+func (s *Store) Save(ctx context.Context, key string) error         { return nil }
+
+// CreateMirror stores a copy of the provider's charge: still a write.
+func (s *Store) CreateMirror(ctx context.Context, key string) (payprov.Charge, error) {
+	return payprov.Charge{}, nil
+}
+
+type OrderRepo struct{}
+
+func (r *OrderRepo) PayoutByID(ctx context.Context, id string) error { return nil }
+
+type OrderRepository struct{}
+
+func (r *OrderRepository) PayoutByID(ctx context.Context, id string) error { return nil }
+
+type ChargeStore struct{}
+
+func (s *ChargeStore) PayoutByID(ctx context.Context, id string) error { return nil }
+
+type Cache struct{}
+
+func (c *Cache) ChargeByID(ctx context.Context, id string) error { return nil }
+
+type StoreCache struct{}
+
+func (c *StoreCache) ChargeByID(ctx context.Context, id string) error { return nil }
+
+type Draft struct{}
+
+type Gateway interface {
+	CreateCharge(id string) (payprov.Charge, error)
+}
+
+type Builder interface {
+	CreateDraft(id string) (Draft, error)
+}
+
+type Service struct {
+	store           *Store
+	orders          *OrderRepo
+	orderRepository *OrderRepository
+	chargeStore     *ChargeStore
+	cache           *Cache
+	storeCache      *StoreCache
+	client          *payprov.Client
+	plain           *payprov.Plain
+	local           *api.Client
+	gateway         Gateway
+	builder         Builder
+}
+`)
+	var want []string
+	for i, c := range cases {
+		fmt.Fprintf(&src, "\nfunc (s *Service) Case%d(ctx context.Context, key string) error {\n\tif %s; err != nil {\n\t\treturn err\n\t}\n\treturn s.store.Save(ctx, key)\n}\n", i, c.call)
+		if c.send {
+			want = append(want, fmt.Sprintf("projectA/service.go:%d", strings.Count(src.String(), "\n")-1))
+		}
+	}
+	assert.Equal(t, want, patterntest.TypedFuncFindings(t, NewPostSideEffectWriteUsesRequestContextRule(), map[string]string{
 		"integrations/payprov/client.go": `package payprov
 
 type Client struct{}
@@ -346,47 +445,19 @@ type Client struct{}
 type Charge struct{}
 
 func (c *Client) CreateCharge(id string) (string, error) { return id, nil }
+func (c *Client) GetCharge(id string) error             { return nil }
+
+type Plain struct{}
+
+func (p *Plain) CreateCharge(id string) (string, error) { return id, nil }
 `,
-		"projectA/service.go": `package projectA
+		"projectA/api/client.go": `package api
 
-import (
-	"context"
-	"example.com/rulestest/integrations/payprov"
-)
+type Client struct{}
 
-type Store struct{}
-
-func (s *Store) ChargeByRef(ctx context.Context, key string) error { return nil }
-func (s *Store) CreateCharge(ctx context.Context, key string) error { return nil }
-
-type PaymentStore struct{}
-
-func (s *PaymentStore) PayoutByID(ctx context.Context, id string) error { return nil }
-
-type Gateway interface {
-	CreateCharge(id string) (payprov.Charge, error)
-}
-
-type Service struct {
-	store     *Store
-	payments  *PaymentStore
-	gateway   Gateway
-	client    *payprov.Client
-}
-
-func (s *Service) Run(ctx context.Context, key string) error {
-	if err := s.store.ChargeByRef(ctx, key); err != nil { return err }
-	if err := s.payments.PayoutByID(ctx, key); err != nil { return err }
-	if err := s.store.CreateCharge(ctx, key); err != nil { return err }
-	if _, err := s.gateway.CreateCharge(key); err != nil { return err }
-	return s.store.CreateCharge(ctx, key)
-}
-
-func (s *Service) Direct(ctx context.Context, key string) error {
-	if _, err := s.client.CreateCharge(key); err != nil { return err }
-	return s.store.CreateCharge(ctx, key)
-}
+func (c *Client) CreateCharge(id string) (string, error) { return id, nil }
 `,
+		"projectA/service.go": src.String(),
 	}))
 }
 
