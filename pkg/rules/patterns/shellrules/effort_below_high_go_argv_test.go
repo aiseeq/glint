@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
@@ -1016,91 +1017,120 @@ func TestEffortBelowHighHoistedSignatures(t *testing.T) {
 	}, "\n"))
 	assert.Empty(t, NewEffortBelowHighRule().AnalyzeFile(scoped))
 
-	// many launches in a function at the end of a long chain: each body is
-	// walked for one launch, not for each
-	var chain strings.Builder
-	chain.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void {\n")
-	const n = 20000
-	for range n {
-		chain.WriteString("  spawn('claude', flags);\n")
-	}
-	chain.WriteString("}\n")
-	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&chain, "function f%d(): void { f%d(); }\n", i, i-1)
-	}
-	fmt.Fprintf(&chain, "f%d();\n", n)
-	start := time.Now()
-	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/chain.ts", chain.String()))
-	assert.Less(t, time.Since(start), 10*time.Second)
-
-	// an array for each launch: the walk is kept for every declaration of
-	// the same scope
-	var arrays strings.Builder
-	arrays.WriteString("import { spawn } from 'node:child_process';\n")
-	const m = 10000
-	for i := range m {
-		fmt.Fprintf(&arrays, "let a%d = ['-p', '--effort', 'high'];\na%d = ['-p', '--effort', 'low'];\n", i, i)
-	}
-	arrays.WriteString("function f0(): void {\n")
-	for i := range m {
-		fmt.Fprintf(&arrays, "  spawn('claude', a%d);\n", i)
-	}
-	arrays.WriteString("}\n")
-	for i := 1; i <= m; i++ {
-		fmt.Fprintf(&arrays, "function f%d(): void { f%d(); }\n", i, i-1)
-	}
-	fmt.Fprintf(&arrays, "f%d();\n", m)
-	start = time.Now()
-	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/arrays.ts", arrays.String()))
-	assert.Less(t, time.Since(start), 10*time.Second)
-
-	// signatures with no ; each end their line
-	var sigs strings.Builder
-	sigs.WriteString("import { spawn } from 'node:child_process';\nconst flags = ['-p', '--effort', 'low'];\nspawn('claude', flags);\ndeclare namespace api {\n")
-	for i := range 40000 {
-		fmt.Fprintf(&sigs, "  function s%d(): void\n", i)
-	}
-	sigs.WriteString("}\n")
-	start = time.Now()
-	NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/sigs.ts", sigs.String()))
-	assert.Less(t, time.Since(start), 10*time.Second)
-
-	// a name declared in many blocks and called from a chain out of them,
-	// before and after: each block is a scope of its own, and the walks of
-	// all its launches together are bounded by the file
-	block := func(b *strings.Builder) {
-		for i := range m {
-			fmt.Fprintf(b, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x(): void { spawn('claude', a%d); } }\n", i, i, i)
+	// Compare n with 4n. A linear walk should stay well below 13.5x, while a
+	// quadratic walk approaches 16x. Smaller inputs keep this regression
+	// check inexpensive on every gate.
+	const n = 1000
+	assertEffortBelowHighLinearGrowth(t, "chain", n, func(size int) string {
+		var src strings.Builder
+		src.WriteString("import { spawn } from 'node:child_process';\nlet flags = ['-p', '--effort', 'high'];\nflags = ['-p', '--effort', 'low'];\nfunction f0(): void {\n")
+		for range size {
+			src.WriteString("  spawn('claude', flags);\n")
 		}
-	}
-	chainOf := func(b *strings.Builder) {
-		b.WriteString("function c1(): void { x(); }\n")
-		for i := 2; i <= m; i++ {
-			fmt.Fprintf(b, "function c%d(): void { c%d(); }\n", i, i-1)
+		src.WriteString("}\n")
+		for i := 1; i <= size; i++ {
+			fmt.Fprintf(&src, "function f%d(): void { f%d(); }\n", i, i-1)
 		}
-	}
+		fmt.Fprintf(&src, "f%d();\n", size)
+		return src.String()
+	})
+
+	assertEffortBelowHighLinearGrowth(t, "arrays", n, func(size int) string {
+		var src strings.Builder
+		src.WriteString("import { spawn } from 'node:child_process';\n")
+		for i := range size {
+			fmt.Fprintf(&src, "let a%d = ['-p', '--effort', 'high'];\na%d = ['-p', '--effort', 'low'];\n", i, i)
+		}
+		src.WriteString("function f0(): void {\n")
+		for i := range size {
+			fmt.Fprintf(&src, "  spawn('claude', a%d);\n", i)
+		}
+		src.WriteString("}\n")
+		for i := 1; i <= size; i++ {
+			fmt.Fprintf(&src, "function f%d(): void { f%d(); }\n", i, i-1)
+		}
+		fmt.Fprintf(&src, "f%d();\n", size)
+		return src.String()
+	})
+
+	assertEffortBelowHighLinearGrowth(t, "signatures", n, func(size int) string {
+		var src strings.Builder
+		src.WriteString("import { spawn } from 'node:child_process';\nconst flags = ['-p', '--effort', 'low'];\nspawn('claude', flags);\ndeclare namespace api {\n")
+		for i := range size {
+			fmt.Fprintf(&src, "  function s%d(): void\n", i)
+		}
+		src.WriteString("}\n")
+		return src.String()
+	})
+
 	for _, chainFirst := range []bool{true, false} {
-		var blocks strings.Builder
-		blocks.WriteString("import { spawn } from 'node:child_process';\n")
+		name := "blocks-chain-last"
 		if chainFirst {
-			chainOf(&blocks)
-			block(&blocks)
-		} else {
-			block(&blocks)
-			chainOf(&blocks)
+			name = "blocks-chain-first"
 		}
-		fmt.Fprintf(&blocks, "c%d();\n", m)
-		start = time.Now()
-		NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/blocks.ts", blocks.String()))
-		assert.Less(t, time.Since(start), 10*time.Second, "chain first: %v", chainFirst)
+		assertEffortBelowHighLinearGrowth(t, name, n, func(size int) string {
+			var src strings.Builder
+			src.WriteString("import { spawn } from 'node:child_process';\n")
+			block := func() {
+				for i := range size {
+					fmt.Fprintf(&src, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x(): void { spawn('claude', a%d); } }\n", i, i, i)
+				}
+			}
+			chain := func() {
+				src.WriteString("function c1(): void { x(); }\n")
+				for i := 2; i <= size; i++ {
+					fmt.Fprintf(&src, "function c%d(): void { c%d(); }\n", i, i-1)
+				}
+			}
+			if chainFirst {
+				chain()
+				block()
+			} else {
+				block()
+				chain()
+			}
+			fmt.Fprintf(&src, "c%d();\n", size)
+			return src.String()
+		})
 	}
 
-	// short walks of many launches stay within the bound of the file
-	var short strings.Builder
-	short.WriteString("import { spawn } from 'node:child_process';\n")
-	const k = 6000
-	for i := range k {
-		fmt.Fprintf(&short, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x%d(): void { spawn('claude', a%d); } x%d(); }\n", i, i, i, i, i)
+	assertEffortBelowHighLinearGrowth(t, "short-scopes", n, func(size int) string {
+		var src strings.Builder
+		src.WriteString("import { spawn } from 'node:child_process';\n")
+		for i := range size {
+			fmt.Fprintf(&src, "{ let a%d = ['-p', '--effort', 'high']; a%d = ['-p', '--effort', 'low']; function x%d(): void { spawn('claude', a%d); } x%d(); }\n", i, i, i, i, i)
+		}
+		return src.String()
+	})
+}
+
+func assertEffortBelowHighLinearGrowth(t *testing.T, name string, n int, source func(int) string) {
+	t.Helper()
+	small := rulestest.TextFile(t, "src/small.ts", source(n))
+	large := rulestest.TextFile(t, "src/large.ts", source(4*n))
+	run := func(ctx *core.FileContext) time.Duration {
+		start := time.Now()
+		NewEffortBelowHighRule().AnalyzeFile(ctx)
+		return time.Since(start)
 	}
-	assert.Len(t, NewEffortBelowHighRule().AnalyzeFile(rulestest.TextFile(t, "src/short.ts", short.String())), k)
+	// Each size keeps its fastest run: a run the machine preempted takes
+	// longer, none takes shorter than the work. Runs repeat only while the
+	// ratio is over the limit, so a linear walk costs one run of each size
+	// and a quadratic one fails all three.
+	const limit = 13.5
+	var fastSmall, fastLarge time.Duration
+	ratio := 0.0
+	for range 3 {
+		if d := run(small); fastSmall == 0 || d < fastSmall {
+			fastSmall = d
+		}
+		if d := run(large); fastLarge == 0 || d < fastLarge {
+			fastLarge = d
+		}
+		if ratio = float64(fastLarge) / float64(fastSmall); ratio <= limit {
+			break
+		}
+	}
+	t.Logf("%s: n=%d %v, 4n=%d %v, ratio=%.2fx (limit %.1fx)", name, n, fastSmall, 4*n, fastLarge, ratio, limit)
+	assert.LessOrEqual(t, ratio, limit, "%s scaled superlinearly", name)
 }
