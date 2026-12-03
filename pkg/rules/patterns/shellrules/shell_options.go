@@ -577,6 +577,7 @@ func readScriptOptions(src *patternkit.ShellSource) *scriptOptions {
 // (an extra fi, a zsh construct) is run up to the line of the error, retried
 // a few times, and the text after it gets the state the prefix leaves.
 func parseShellOptions(text string, initial optionState) (*syntax.File, *shellOptions) {
+	text = strings.ReplaceAll(text, "\r", "x")
 	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
 	if err == nil {
 		return file, newShellOptions(file, initial)

@@ -10,6 +10,12 @@ import (
 // value of a sudo option does not end its options, but sudo, like its
 // parse_args.c, takes no VAR=value after a word -- and runs that word.
 func TestShellWrapperSubstitutionWords(t *testing.T) {
+	for _, words := range [][]string{{"sudo", "--", "FOO=1", "curl"}, {"sudo", "--", "-n", "curl"}} {
+		next, runs := skipSudoWrapper(words, 0)
+		if next != 2 || !runs {
+			t.Errorf("skipSudoWrapper(%q) = (%d, %t), want (2, true)", words, next, runs)
+		}
+	}
 	shellWanted(t, "shell-failure-fallback-value", "wrap.sh", `#!/bin/bash
 a=$(env UID_=$(id -u) curl -s http://x || echo 0) # want
 b=$(env H=$(hostname -s) ssh h true || echo 0) # want
@@ -63,4 +69,5 @@ sudo -u $'--' FOO=1 grep x /f | grep -q y || true # want
 	} {
 		shellWanted(t, "shell-status-of-pipe-tail", fmt.Sprintf("tail%d.sh", i), "#!/bin/bash\n"+line+"\n")
 	}
+	shellWanted(t, "shell-status-of-pipe-tail", "tail-after-double-dash.sh", "#!/bin/bash\nsudo -u -- FOO=1 git log | sort\nsudo -- -n curl -s http://x | grep -q x\n")
 }

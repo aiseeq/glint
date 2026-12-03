@@ -205,11 +205,15 @@ func TestShellStatusOfPipeTailBlankWordIsCommand(t *testing.T) {
 
 func TestShellStatusOfPipeTailCommentThenLine(t *testing.T) {
 	for name, script := range map[string]string{
-		"comment-immediate-command.sh":  "#!/bin/bash\ncurl -fsS u | jq . # c\necho x\n",
-		"comment-blank-command.sh":      "#!/bin/bash\ncurl -fsS u | jq . # c\n\necho x\n",
-		"comment-two-blanks-command.sh": "#!/bin/bash\ncurl -fsS u | jq . # c\n\n\necho x\n",
-		"hash-in-word.sh":               "#!/bin/bash\ncurl -fsS u | jq '.a#b'\n\necho x\n",
-		"function-comment-command.sh":   "#!/bin/bash\nf() { curl -fsS u | jq . # c\n\necho x; }\n",
+		"comment-immediate-command.sh":   "#!/bin/bash\ncurl -fsS u | jq . # c\necho x\n",
+		"comment-blank-command.sh":       "#!/bin/bash\ncurl -fsS u | jq . # c\n\necho x\n",
+		"comment-two-blanks-command.sh":  "#!/bin/bash\ncurl -fsS u | jq . # c\n\n\necho x\n",
+		"hash-in-word.sh":                "#!/bin/bash\ncurl -fsS u | jq '.a#b'\n\necho x\n",
+		"hash-in-word-before-comment.sh": "#!/bin/bash\ncurl -fsS u | jq '.a#b' # c\n\n\necho x\n",
+		"function-comment-command.sh":    "#!/bin/bash\nf() { curl -fsS u | jq . # c\n\necho x; }\n",
+		"block-comment-command.sh":       "#!/bin/bash\n{ curl -fsS u | jq . # c\necho x; }\n",
+		"subshell-comment-command.sh":    "#!/bin/bash\n( curl -fsS u | jq . # c\necho x\n)\n",
+		"subst-comment-command.sh":       "#!/bin/bash\nx=$(curl -fsS u | jq . # c\necho x\n)\n",
 	} {
 		assert.Empty(t, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{name: script}), name)
 	}
@@ -220,9 +224,58 @@ func TestShellStatusOfPipeTailCommentThenLine(t *testing.T) {
 	assert.Equal(t, []string{"function-comment-last.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
 		"function-comment-last.sh": "#!/bin/bash\nf() { curl -fsS u | jq . # c\n\n}\n",
 	}))
+	assert.Equal(t, []string{"subshell-comment-last.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"subshell-comment-last.sh": "#!/bin/bash\n( curl -fsS u | jq . # c\n)\n",
+	}))
+	assert.Equal(t, []string{"subst-comment-last.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"subst-comment-last.sh": "#!/bin/bash\nx=$(curl -fsS u | jq . # c\n)\n",
+	}))
+
+	for name, tc := range map[string]struct {
+		script string
+		line   int
+	}{
+		"if-close.sh":      {"#!/bin/bash\nif true; then\ncurl -fsS u | jq . # c\nfi\n", 3},
+		"if-else-close.sh": {"#!/bin/bash\nif false; then\necho x\nelse\ncurl -fsS u | jq . # c\nfi\n", 5},
+		"for-close.sh":     {"#!/bin/bash\nfor i in 1; do\ncurl -fsS u | jq . # c\ndone\n", 3},
+		"while-close.sh":   {"#!/bin/bash\nn=0\nwhile [ $n -lt 1 ]; do\nn=1\ncurl -fsS u | jq . # c\ndone\n", 5},
+		"case-close.sh":    {"#!/bin/bash\ncase x in\nx) curl -fsS u | jq . # c\n;;\nesac\n", 3},
+		"case-esac.sh":     {"#!/bin/bash\ncase x in x) curl -fsS u | jq . # c\nesac\n", 2},
+		"heredoc-body.sh":  {"#!/bin/bash\ncurl -fsS -d @- u <<EOF | jq . # c\nbody\nEOF\n", 2},
+		"function-call.sh": {"#!/bin/bash\nf() { curl -fsS u | jq . # c\n}\nf\n", 2},
+		// a bare exit or return, or one of $?, hands on the status of the pipeline
+		"bare-exit.sh":     {"#!/bin/bash\ncurl -fsS u | jq . # c\nexit\n", 2},
+		"exit-status.sh":   {"#!/bin/bash\ncurl -fsS u | jq . # c\nexit $?\n", 2},
+		"bare-return.sh":   {"#!/bin/bash\nf() {\ncurl -fsS u | jq . # c\nreturn\n}\nf\n", 3},
+		"exit-after-if.sh": {"#!/bin/bash\nif true; then\ncurl -fsS u | jq . # c\nfi\nexit\n", 3},
+	} {
+		assert.Equal(t, []string{fmt.Sprintf("%s:%d", name, tc.line)}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{name: tc.script}), name)
+	}
+
+	for name, script := range map[string]string{
+		"if-followed.sh":        "#!/bin/bash\nif true; then\ncurl -fsS u | jq . # c\nfi\necho x\n",
+		"if-body-next.sh":       "#!/bin/bash\nif true; then\ncurl -fsS u | jq . # c\necho x\nfi\n",
+		"for-body-next.sh":      "#!/bin/bash\nfor i in 1; do\ncurl -fsS u | jq . # c\necho x\ndone\n",
+		"while-body-next.sh":    "#!/bin/bash\nn=0\nwhile [ $n -lt 1 ]; do\ncurl -fsS u | jq . # c\nn=1\necho x\ndone\n",
+		"case-body-next.sh":     "#!/bin/bash\ncase x in\nx) curl -fsS u | jq . # c\necho x ;;\nesac\n",
+		"heredoc-followed.sh":   "#!/bin/bash\ncurl -fsS -d @- u <<EOF | jq . # c\nbody\nEOF\necho x\n",
+		"semicolon-comment.sh":  "#!/bin/bash\ncurl -fsS u | jq .; # c\necho x\n",
+		"tab-comment.sh":        "#!/bin/bash\ncurl -fsS u | jq .\t# c\necho x\n",
+		"exit-code.sh":          "#!/bin/bash\ncurl -fsS u | jq . # c\nexit 0\n",
+		"return-code.sh":        "#!/bin/bash\nf() {\ncurl -fsS u | jq . # c\nreturn 1\n}\nf\n",
+		"exit-captured.sh":      "#!/bin/bash\ncurl -fsS u | jq . # c\nexit $rc\n",
+		"function-body-next.sh": "#!/bin/bash\nf() { curl -fsS u | jq . # c\necho x; }\n",
+	} {
+		assert.Empty(t, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{name: script}), name)
+	}
 
 	// CR is part of jq's final argument, so the semicolon still ends the group.
-	shellWanted(t, "shell-status-of-pipe-tail", "cr-comment-in-group.sh", "#!/bin/bash\n{ curl -fsS u | jq .\r# c; }\n")
+	assert.Equal(t, []string{"cr-comment-in-group.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"cr-comment-in-group.sh": "#!/bin/bash\n{ curl -fsS u | jq .\r# c; }\n",
+	}))
+	assert.Equal(t, []string{"crlf-heredoc.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
+		"crlf-heredoc.sh": "#!/bin/bash\r\ncurl -fsS -d @- u <<EOF | jq . # c\r\nbody\r\nEOF\r\n",
+	}))
 	// The quoted semicolon remains an argument; neither case has a command
 	// after the pipeline whose status could replace its tail's status.
 	assert.Equal(t, []string{"cr-comment-quoted-separator.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{

@@ -316,15 +316,7 @@ func shellPipelines(tree *syntax.File, text string) []shellPipeline {
 func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
 	var out []*core.Violation
 	pipestatus := strings.LastIndex(unit.Text, "PIPESTATUS")
-	pipelineTree := facts.tree
-	if strings.ContainsRune(unit.Text, '\r') {
-		// Bash treats CR as a word byte. Normalize it to another word byte for
-		// the parser so pipelines after CR-attached text keep their true tail.
-		if parsed := parseShellUnit(strings.ReplaceAll(unit.Text, "\r", "x")); parsed != nil {
-			pipelineTree = parsed
-		}
-	}
-	for _, p := range shellPipelines(pipelineTree, unit.Text) {
+	for _, p := range shellPipelines(facts.tree, unit.Text) {
 		producer := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.first), ""))
 		tail := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.last), ""))
 		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || facts.inCondition(p.start) || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) {
@@ -333,14 +325,15 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		// A later list command replaces this pipeline's status.
 		restText := tailWordsAfterCR(unit.Text[p.end:])
 		rawHead := pipelineRestHead(restText)
-		rawRest := strings.Trim(patternkit.WithoutComment(rawHead), " \t\n")
+		withoutComment := patternkit.WithoutComment(rawHead)
+		rawRest := strings.Trim(withoutComment, " \t\n")
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
 		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
-		if !later {
-			later = commandAfterPipelineComment(restText, rawHead)
+		if len(withoutComment) != len(rawHead) {
+			later = commandAfterPipelineComment(facts.tree, p.start)
 		}
 		if later || pipestatus >= p.end {
 			continue
@@ -470,24 +463,125 @@ func laterShellCommand(text string) bool {
 // commandAfterPipelineComment checks the command after a trailing comment.
 // WithoutComment identifies the actual comment boundary, including quotes
 // and hashes that are not the start of a word.
-func commandAfterPipelineComment(rest, head string) bool {
-	without := patternkit.WithoutComment(head)
-	if len(without) == len(head) {
+func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
+	return shellListHasLaterCommand(tree.Stmts, pipelineStart, false)
+}
+
+// shellListHasLaterCommand follows the statement list that contains a
+// pipeline through compound commands. It counts a following statement after
+// the compound, but does not cross a function declaration (whose body is not
+// executed by declaring it) or a command substitution.
+func shellListHasLaterCommand(stmts []*syntax.Stmt, pipelineStart int, outerLater bool) bool {
+	for i, stmt := range stmts {
+		if stmt == nil || pipelineStart < int(stmt.Pos().Offset()) || pipelineStart >= int(stmt.End().Offset()) {
+			continue
+		}
+		later := outerLater
+		if i+1 < len(stmts) {
+			later = !handsOnStatus(stmts[i+1])
+		}
+		if nested, found := shellCompoundListHasLater(stmt.Cmd, pipelineStart, later); found {
+			return nested
+		}
+		return later
+	}
+	return false
+}
+
+// handsOnStatus reports a bare exit or return, or one of $?: it ends the
+// script or the function with the status of the command before it.
+func handsOnStatus(stmt *syntax.Stmt) bool {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 || len(call.Args) > 2 || len(call.Assigns) > 0 {
 		return false
 	}
-	comment := len(without)
-	for comment < len(head) && (head[comment] == ' ' || head[comment] == '\t') {
-		comment++
-	}
-	if comment == len(head) || head[comment] != '#' {
+	if name := call.Args[0].Lit(); name != "exit" && name != "return" {
 		return false
 	}
-	lineEnd := strings.IndexByte(rest[comment:], '\n')
-	if lineEnd < 0 {
+	if len(call.Args) == 1 {
+		return true
+	}
+	if len(call.Args[1].Parts) != 1 {
 		return false
 	}
-	after := rest[comment+lineEnd+1:]
-	return laterShellCommand(strings.TrimLeft(pipelineRestHead(after), ";}) \t\n"))
+	param, ok := call.Args[1].Parts[0].(*syntax.ParamExp)
+	return ok && param.Param.Value == "?"
+}
+
+func shellCompoundListHasLater(cmd syntax.Command, pipelineStart int, outerLater bool) (bool, bool) {
+	contains := func(node syntax.Node) bool {
+		return pipelineStart >= int(node.Pos().Offset()) && pipelineStart < int(node.End().Offset())
+	}
+	switch x := cmd.(type) {
+	case *syntax.Block:
+		if contains(x) {
+			return shellListHasLaterCommand(x.Stmts, pipelineStart, outerLater), true
+		}
+	case *syntax.Subshell:
+		if contains(x) {
+			return shellListHasLaterCommand(x.Stmts, pipelineStart, outerLater), true
+		}
+	case *syntax.IfClause:
+		if contains(x) {
+			for clause := x; clause != nil; clause = clause.Else {
+				if shellListContains(clause.Then, pipelineStart) {
+					return shellListHasLaterCommand(clause.Then, pipelineStart, outerLater), true
+				}
+			}
+		}
+	case *syntax.WhileClause:
+		if contains(x) {
+			if shellListContains(x.Do, pipelineStart) {
+				return shellListHasLaterCommand(x.Do, pipelineStart, outerLater), true
+			}
+		}
+	case *syntax.ForClause:
+		if contains(x) && shellListContains(x.Do, pipelineStart) {
+			return shellListHasLaterCommand(x.Do, pipelineStart, outerLater), true
+		}
+	case *syntax.CaseClause:
+		if contains(x) {
+			for _, item := range x.Items {
+				if shellListContains(item.Stmts, pipelineStart) {
+					return shellListHasLaterCommand(item.Stmts, pipelineStart, outerLater), true
+				}
+			}
+		}
+	case *syntax.FuncDecl:
+		if contains(x) {
+			return shellCompoundListHasLater(x.Body.Cmd, pipelineStart, false)
+		}
+	}
+	if later, found := commandSubstitutionLater(cmd, pipelineStart); found {
+		return later, true
+	}
+	return false, false
+}
+
+func shellListContains(stmts []*syntax.Stmt, pipelineStart int) bool {
+	for _, stmt := range stmts {
+		if stmt != nil && pipelineStart >= int(stmt.Pos().Offset()) && pipelineStart < int(stmt.End().Offset()) {
+			return true
+		}
+	}
+	return false
+}
+
+func commandSubstitutionLater(cmd syntax.Command, pipelineStart int) (bool, bool) {
+	var later bool
+	found := false
+	syntax.Walk(cmd, func(node syntax.Node) bool {
+		switch x := node.(type) {
+		case *syntax.CmdSubst:
+			if pipelineStart >= int(x.Pos().Offset()) && pipelineStart < int(x.End().Offset()) {
+				later = shellListHasLaterCommand(x.Stmts, pipelineStart, false)
+				found = true
+				return false
+			}
+		}
+		return !found
+	})
+	return later, found
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
