@@ -462,8 +462,9 @@ func laterShellCommand(text string) bool {
 
 // commandAfterPipelineComment reports a command that runs after the pipeline
 // and replaces its status: one after the pipeline in its list of statements,
-// or after the compound command the list is in. The body of a function and a
-// command substitution have a status of their own, whatever runs after them.
+// after the compound command the list is in, or after the || that follows it.
+// The body of a function and a command substitution have a status of their
+// own, whatever runs after them.
 func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 	later := false
 	inList := func(stmts []*syntax.Stmt) {
@@ -499,6 +500,12 @@ func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 		case *syntax.CmdSubst:
 			later = false
 			inList(x.Stmts)
+		case *syntax.ProcSubst:
+			inList(x.Stmts)
+		case *syntax.BinaryCmd:
+			if x.Op == syntax.OrStmt && containsOffset(x.X, pipelineStart) {
+				later = !handsOnStatus(x.Y)
+			}
 		}
 		return true
 	})

@@ -586,8 +586,11 @@ func parseShellOptions(text string, initial optionState) (*syntax.File, *shellOp
 	if err == nil {
 		return tree, newShellOptions(file, initial)
 	}
-	if tree != nil && tree != file {
-		return tree, newShellOptions(tree, initial)
+	if tree != nil {
+		// A CR that ends a line is part of no option the set of it may name.
+		if lines := parseShellUnit(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", " \n"), "\r", "x")); lines != nil {
+			return tree, newShellOptions(lines, initial)
+		}
 	}
 	prefix := text
 	for range 3 {
