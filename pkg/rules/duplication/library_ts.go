@@ -221,10 +221,14 @@ type tsSource struct {
 	funcs     []tsFunc
 	decls     []int
 	shorthand map[int]bool
+	// oddSpace is set when the file holds blanks or line ends the scanner
+	// reads otherwise than TypeScript does.
+	oddSpace bool
+	facts    *tsFileFacts
 }
 
 func parseTSSource(lines []string) *tsSource {
-	s := &tsSource{toks: tsTokens(lines), shorthand: make(map[int]bool)}
+	s := &tsSource{toks: tsTokens(lines), shorthand: make(map[int]bool), oddSpace: slices.ContainsFunc(lines, tsOddSpace)}
 	s.match = tsBrackets(s.toks)
 	for i := range s.toks {
 		s.scan(i)

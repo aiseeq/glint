@@ -49,7 +49,7 @@ type DuplicateFuncOfLibraryRule struct {
 	// the Go files, UseProjectFiles reuses them for the TypeScript files.
 	mu        sync.Mutex
 	libraries map[string]*moduleLibrary
-	tsFiles   map[string]*nearIndex
+	tsFiles   map[string]*tsLibrary
 }
 
 // NewDuplicateFuncOfLibraryRule creates the library function duplication rule.
@@ -135,6 +135,8 @@ type libraryNearFunction struct {
 	Lang string   `json:"lang"`
 	File string   `json:"file,omitempty"`
 	Body nearBody `json:"body"`
+	// One is the key of a TypeScript function of one return (oneReturnKey).
+	One string `json:"one,omitempty"`
 }
 type libraryCacheEntry struct {
 	Keys   map[string][]libraryFunction `json:"keys"`
@@ -156,6 +158,7 @@ type moduleLibrary struct {
 	goCandidates        []*nearCandidate
 	goNear              *nearIndex
 	tsNear              []*nearCandidate
+	tsOne               []tsOneReturn
 	inline              []inlineCandidate
 	inlineRunCandidates []inlineRunCandidate
 	inlineRuns          *inlineRunIndex
@@ -546,7 +549,12 @@ func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDepende
 				lib.goCandidates = append(lib.goCandidates, newNearCandidate(match, fn.Body))
 			}
 		case "ts":
-			lib.tsNear = append(lib.tsNear, newNearCandidate(match, fn.Body))
+			if len(fn.Body.Tokens) >= minTSNearCopyTokens {
+				lib.tsNear = append(lib.tsNear, newNearCandidate(match, fn.Body))
+			}
+			if fn.One != "" {
+				lib.tsOne = append(lib.tsOne, tsOneReturn{key: fn.One, fn: match})
+			}
 		}
 	}
 }
