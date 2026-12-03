@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -229,40 +228,49 @@ func use() int {
 
 func TestPartialFlagUnreadDeepNestedType(t *testing.T) {
 	pkg := types.NewPackage("example.com/result", "result")
-	typeAtDepth := make([]types.Type, 26)
-	base := types.NewStruct([]*types.Var{
-		types.NewField(token.NoPos, pkg, "Incomplete", types.Typ[types.Bool], false),
-		types.NewField(token.NoPos, pkg, "Total", types.Typ[types.Int], false),
-	}, nil)
-	typeAtDepth[0] = types.NewNamed(types.NewTypeName(token.NoPos, pkg, "T0", nil), base, nil)
-	for depth := 1; depth <= 25; depth++ {
-		fields := []*types.Var{
-			types.NewField(token.NoPos, pkg, "A", typeAtDepth[depth-1], false),
-			types.NewField(token.NoPos, pkg, "B", typeAtDepth[depth-1], false),
+	// nested is a type of two fields of the type one level below, down to the
+	// fields of the base.
+	nested := func(depth int, fields ...*types.Var) types.Type {
+		var current types.Type
+		for level := range depth + 1 {
+			if level > 0 {
+				fields = []*types.Var{
+					types.NewField(token.NoPos, pkg, "A", current, false),
+					types.NewField(token.NoPos, pkg, "B", current, false),
+				}
+			}
+			current = types.NewNamed(types.NewTypeName(token.NoPos, pkg, fmt.Sprintf("T%d", level), nil), types.NewStruct(fields, nil), nil)
 		}
-		structure := types.NewStruct(fields, nil)
-		name := fmt.Sprintf("T%d", depth)
-		typeAtDepth[depth] = types.NewNamed(types.NewTypeName(token.NoPos, pkg, name, nil), structure, nil)
+		return current
 	}
-
-	root := typeAtDepth[25]
-	var path []*types.Var
-	current := root
-	for range 25 {
-		field := structType(current).Field(0)
-		path = append(path, field)
-		current = field.Type()
+	total := types.NewField(token.NoPos, pkg, "Total", types.Typ[types.Int], false)
+	check := func(depth int) {
+		if containsPartialFlag(nested(depth, total), make(map[types.Type]bool), make(map[types.Type]bool)) {
+			t.Fatal("a type without a partial flag has one")
+		}
+		root := nested(depth, types.NewField(token.NoPos, pkg, "Incomplete", types.Typ[types.Bool], false), total)
+		var path []*types.Var
+		current := root
+		for range depth {
+			field := structType(current).Field(0)
+			path = append(path, field)
+			current = field.Type()
+		}
+		if !containsPartialFlag(root, make(map[types.Type]bool), make(map[types.Type]bool)) {
+			t.Fatal("deep type should contain a partial flag")
+		}
+		flags := partialFlagsAlongPath(root, path)
+		if len(flags) != 1 || flags[0].field.Name() != "Incomplete" || !partialFieldMatchesPrefix("Total", flags[0].prefix) {
+			t.Fatalf("deep selector path did not resolve its flag: %#v", flags)
+		}
 	}
-
-	started := time.Now()
-	if !containsPartialFlag(root, make(map[types.Type]bool), make(map[types.Type]bool)) {
-		t.Fatal("deep type should contain a partial flag")
-	}
-	flags := partialFlagsAlongPath(root, path)
-	if len(flags) != 1 || flags[0].field.Name() != "Incomplete" || !partialFieldMatchesPrefix("Total", flags[0].prefix) {
-		t.Fatalf("deep selector path did not resolve its flag: %#v", flags)
-	}
-	assert.Less(t, time.Since(started), time.Second)
+	const scale, limit = 2, 16
+	growth := rulestest.GrowthAtScale(t, func(depth int) {
+		for range 64 {
+			check(depth)
+		}
+	}, 8, scale)
+	assert.Less(t, growth, float64(limit), "nested type walk growth for scale %d", scale)
 }
 
 func TestPartialFlagUnreadNegatives(t *testing.T) {

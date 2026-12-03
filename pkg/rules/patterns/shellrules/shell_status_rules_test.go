@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -561,29 +561,29 @@ fi
 // functions are called as conditions and report nothing; the other half end
 // in a test and report.
 func TestShellTestAndLastStatusManyFunctions(t *testing.T) {
-	const n = 3000
-	var b strings.Builder
-	var want []string
-	line := 1
-	b.WriteString("#!/bin/bash\n")
-	for i := range n {
-		name := fmt.Sprintf("emit_%d", i)
-		fmt.Fprintf(&b, "%s() {\n  [ -n \"$1\" ] && echo \"$1\"\n}\n", name)
-		if i%2 == 1 {
-			want = append(want, fmt.Sprintf("many.sh:%d", line+2))
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		var b strings.Builder
+		var want []string
+		line := 1
+		b.WriteString("#!/bin/bash\n")
+		for i := range n {
+			name := fmt.Sprintf("emit_%d", i)
+			fmt.Fprintf(&b, "%s() {\n  [ -n \"$1\" ] && echo \"$1\"\n}\n", name)
+			if i%2 == 1 {
+				want = append(want, fmt.Sprintf("many.sh:%d", line+2))
+			}
+			line += 3
 		}
-		line += 3
-	}
-	for i := 0; i < n; i += 2 {
-		fmt.Fprintf(&b, "if emit_%d x; then echo ok; fi\n", i)
-	}
-	b.WriteString("echo done\n")
-	start := time.Now()
-	got := patterntest.ShellFindings(t, "shell-test-and-last-status", map[string]string{"many.sh": b.String()})
-	elapsed := time.Since(start)
-	sort.Slice(got, func(i, j int) bool { return lineOfFinding(got[i]) < lineOfFinding(got[j]) })
-	assert.Equal(t, want, got)
-	assert.Less(t, elapsed, 5*time.Second, "a quadratic search takes minutes on this script")
+		for i := 0; i < n; i += 2 {
+			fmt.Fprintf(&b, "if emit_%d x; then echo ok; fi\n", i)
+		}
+		b.WriteString("echo done\n")
+		got := patterntest.ShellFindings(t, "shell-test-and-last-status", map[string]string{"many.sh": b.String()})
+		sort.Slice(got, func(i, j int) bool { return lineOfFinding(got[i]) < lineOfFinding(got[j]) })
+		assert.Equal(t, want, got)
+	}, 256, scale)
+	assert.Less(t, growth, float64(limit), "function lookup growth for scale %d", scale)
 }
 
 // Each function is looked for only on the lines that hold its name, so the

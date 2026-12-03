@@ -600,14 +600,14 @@ func TestShellTrapInLoopBraceBounds(t *testing.T) {
 			require.True(t, ok)
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := rulestest.ProcessCPUTime(t)
 			reader := trapReader{braces: true}
 			sets := trapSetsExit(reader, call)
-			took := time.Since(start)
+			took := rulestest.ProcessCPUTime(t) - start
 			runtime.ReadMemStats(&after)
 			assert.Equal(t, tc.sets, sets)
 			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(48<<20), "bytes allocated")
-			assert.Less(t, took, time.Second)
+			assert.Less(t, took, 500*time.Millisecond)
 			built := 0
 			reader.built = func(*syntax.Word) { built++ }
 			trapSetsExit(reader, call)

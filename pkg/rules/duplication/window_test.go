@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,18 +28,13 @@ func TestNormalizeLineCollapsesWhitespace(t *testing.T) {
 	}
 }
 
-// The old implementation looped `strings.ReplaceAll(s, "  ", " ")` until no
-// double space remained, which is quadratic in the length of a whitespace run.
+// A long whitespace run is read once, not copied at every blank.
 func TestNormalizeLineHandlesLongWhitespaceRuns(t *testing.T) {
-	line := "x" + strings.Repeat(" ", 200000) + "y"
-	done := make(chan string, 1)
-	go func() { done <- normalizeLine(line) }()
-	select {
-	case got := <-done:
-		assert.Equal(t, "x y", got)
-	case <-time.After(5 * time.Second):
-		t.Fatal("normalizeLine did not finish in 5s on a long whitespace run")
-	}
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		assert.Equal(t, "x y", normalizeLine("x"+strings.Repeat(" ", n)+"y"))
+	}, 1<<21, scale)
+	assert.Less(t, growth, float64(limit), "whitespace run growth for scale %d", scale)
 }
 
 // A file with many identical windows used to cost O(n^2) window hashes.
@@ -49,31 +44,28 @@ func TestDuplicateBlockScalesLinearly(t *testing.T) {
 	}
 	rule := NewDuplicateBlockRule()
 
-	var b strings.Builder
-	b.WriteString("package main\n")
-	for range 400 {
-		b.WriteString("func settlementHandler(ctx context.Context, id int) (*Result, error) {\n")
-		b.WriteString("\tconnection := database.GetConnectionFromPool(ctx)\n")
-		b.WriteString("\tvalidator := NewIncomingPayloadValidator(connection)\n")
-		b.WriteString("\tprocessor := NewRecordProcessor(validator, connection)\n")
-		b.WriteString("\thandler := processor.CreateRequestHandler(id, connection)\n")
-		b.WriteString("\tresults, err := handler.ExecuteWithRetries(ctx, id)\n")
-		b.WriteString("\treport := generateSettlementReport(results, validator)\n")
-		b.WriteString("\tif err := saveResults(ctx, results, report); err != nil {\n")
-		b.WriteString("\t\treturn nil, fmt.Errorf(\"save settlement results: %w\", err)\n")
-		b.WriteString("\t}\n")
-		b.WriteString("\treturn results, nil\n")
-		b.WriteString("}\n")
-	}
-	ctx := createTestContext(t, "backend/big.go", b.String())
-
-	start := time.Now()
-	violations := rule.AnalyzeFile(ctx)
-	elapsed := time.Since(start)
-
-	require.NotEmpty(t, violations, "identical handlers must be reported as duplicates")
-	assert.Less(t, elapsed, 2*time.Second,
-		"analysis of %d lines took %s — window hashing is not linear", len(ctx.Lines), elapsed)
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		var b strings.Builder
+		b.WriteString("package main\n")
+		for range n {
+			b.WriteString("func settlementHandler(ctx context.Context, id int) (*Result, error) {\n")
+			b.WriteString("\tconnection := database.GetConnectionFromPool(ctx)\n")
+			b.WriteString("\tvalidator := NewIncomingPayloadValidator(connection)\n")
+			b.WriteString("\tprocessor := NewRecordProcessor(validator, connection)\n")
+			b.WriteString("\thandler := processor.CreateRequestHandler(id, connection)\n")
+			b.WriteString("\tresults, err := handler.ExecuteWithRetries(ctx, id)\n")
+			b.WriteString("\treport := generateSettlementReport(results, validator)\n")
+			b.WriteString("\tif err := saveResults(ctx, results, report); err != nil {\n")
+			b.WriteString("\t\treturn nil, fmt.Errorf(\"save settlement results: %w\", err)\n")
+			b.WriteString("\t}\n")
+			b.WriteString("\treturn results, nil\n")
+			b.WriteString("}\n")
+		}
+		ctx := createTestContext(t, "backend/big.go", b.String())
+		require.NotEmpty(t, rule.AnalyzeFile(ctx), "identical handlers must be reported as duplicates")
+	}, 64, scale)
+	assert.Less(t, growth, float64(limit), "window hashing growth for scale %d", scale)
 }
 
 func TestRawStringLineSet(t *testing.T) {

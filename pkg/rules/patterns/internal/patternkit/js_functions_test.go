@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
+	"github.com/stretchr/testify/assert"
 )
 
 // jsFunctionsAgree compares JsFunctions with FunctionAtBrace on every '{'.
@@ -133,21 +136,18 @@ func TestJsFunctionsMatchesFunctionAtBrace(t *testing.T) {
 // The work per brace does not grow with the header: each brace of a nested
 // group has the whole group in its header.
 func TestJsFunctionsNestedHeadersStayLinear(t *testing.T) {
-	for _, unit := range []string{" f(x){})", " formatX{})", " x = (y) => {})", " a: (y) => {})", " function g(y){})"} {
-		code := ""
-		for range 20000 {
-			code = "(" + code
-		}
-		code += strings.Repeat(unit, 20000)
-		start := time.Now()
-		index := JsFlat{Code: code}.Functions()
-		for i := 0; i < len(code); i++ {
-			if code[i] == '{' {
-				index.AtBrace(i)
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		for _, unit := range []string{" f(x){})", " formatX{})", " x = (y) => {})", " a: (y) => {})", " function g(y){})"} {
+			code := strings.Repeat("(", n) + strings.Repeat(unit, n)
+			index := JsFlat{Code: code}.Functions()
+			for i := 0; i < len(code); i++ {
+				if code[i] == '{' {
+					index.AtBrace(i)
+				}
 			}
+			assert.NotNil(t, index)
 		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("%q nested 20000 deep took %s", unit, elapsed)
-		}
-	}
+	}, 1024, scale)
+	assert.Less(t, growth, float64(limit), "nested header growth for scale %d", scale)
 }
