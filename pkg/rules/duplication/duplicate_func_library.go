@@ -166,7 +166,8 @@ type moduleLibrary struct {
 	// special holds the library functions by the hash of their statements:
 	// a parameter stands for an expression, so a special case has the
 	// statements of its library function.
-	special map[uint64][]specCandidate
+	special   map[uint64][]specCandidate
+	skeletons map[uint64]bool
 }
 type goModule struct{ path, dir, goMod string }
 
@@ -529,9 +530,9 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 	}
 	mergeImportableFunctions(lib.keys, project, dep, entry)
 	mergeNearFunctions(lib, project, dep, entry)
-	for _, fn := range entry.Special {
-		if packageImportableFrom(project.path, fn.ImportPath) {
-			lib.addSpecial(fn, dep.path)
+	for i := range entry.Special {
+		if fn := &entry.Special[i]; packageImportableFrom(project.path, fn.ImportPath) {
+			lib.addSpecial(*fn, dep.path)
 		}
 	}
 	for _, fn := range entry.Inline {

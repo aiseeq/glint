@@ -32,3 +32,15 @@ func IsObjectIdent(info *types.Info, expr ast.Expr, obj types.Object) bool {
 	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	return ok && info.Uses[ident] == obj
 }
+
+// IdentIn reports an identifier called name in node.
+func IdentIn(name string, node ast.Node) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if ident, ok := n.(*ast.Ident); ok && ident.Name == name {
+			found = true
+		}
+		return !found
+	})
+	return found
+}

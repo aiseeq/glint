@@ -20,9 +20,11 @@ import (
 //     its expression;
 //   - utf8.RuneCountInString(s) is len([]rune(s));
 //   - a range over strings.Split(s, sep) is one over strings.SplitSeq(s, sep);
-//   - x := make([]T, 0, n) is var x []T where nothing tells an empty slice
-//     from nil;
+//   - x := make([]T, 0, n) is var x []T, and one of another n, where nothing
+//     tells an empty slice from nil and sees the room;
 //   - the text of an error message the library lets its caller name.
+//
+// A variable of the library is one variable of the function of the same role.
 
 // specNode is a node of a body in that form.
 type specNode struct {
@@ -32,8 +34,9 @@ type specNode struct {
 	Var int `json:"v,omitempty"`
 	// Empty marks a slice that starts empty, not nil.
 	Empty bool `json:"e,omitempty"`
-	// Shown are the variables other than parameters a message of the
-	// library prints.
+	// Room is the room such a slice is made with.
+	Room *specNode `json:"r,omitempty"`
+	// Shown are the variables a message of the library prints.
 	Shown []int       `json:"s,omitempty"`
 	Kids  []*specNode `json:"c,omitempty"`
 
@@ -49,16 +52,21 @@ type specParam struct {
 	Text bool `json:"x,omitempty"`
 	// Written marks a parameter the body writes or takes the address of.
 	Written bool `json:"w,omitempty"`
+	// Read marks a slice the body only reads the elements of.
+	Read bool `json:"r,omitempty"`
 }
 
-// specBody is the form of a function. Size counts the nodes the comparison
-// rests on, Shape is the hash of the statements.
+// specBody is the form of a function. Named counts its named results, Size
+// the nodes the comparison rests on, Shape is the hash of the statements,
+// Skeleton that of those in every form.
 type specBody struct {
 	Params   []specParam `json:"params"`
 	Variadic bool        `json:"variadic,omitempty"`
 	Results  []string    `json:"results"`
+	Named    int         `json:"named,omitempty"`
 	Size     int         `json:"size"`
 	Shape    uint64      `json:"shape"`
+	Skeleton uint64      `json:"skeleton"`
 	Root     *specNode   `json:"root"`
 }
 
@@ -73,9 +81,11 @@ type specBuilder struct {
 	info *types.Info
 	fd   *ast.FuncDecl
 	vars map[types.Object]int
-	// params are the parameters and the receiver.
-	params map[types.Object]bool
-	scan   *specScan
+	// params are the parameters and the receiver; they and the named results
+	// take the numbers up to declared.
+	params   map[types.Object]bool
+	declared int
+	scan     *specScan
 	// messages are the error messages whose text the caller names.
 	messages map[*ast.CallExpr]specMessage
 	typeText map[types.Type]string
@@ -83,7 +93,7 @@ type specBuilder struct {
 
 // newSpecBuilder reads the variables of fd; nil when the form cannot hold it.
 func newSpecBuilder(info *types.Info, fd *ast.FuncDecl) *specBuilder {
-	if fd.Type.TypeParams != nil || fd.Body == nil {
+	if fd.Type.TypeParams != nil || fd.Body == nil || bindsTypeSwitch(fd.Body) {
 		return nil
 	}
 	b := &specBuilder{info: info, fd: fd, vars: make(map[types.Object]int), params: make(map[types.Object]bool), typeText: make(map[types.Type]string)}
@@ -98,8 +108,23 @@ func newSpecBuilder(info *types.Info, fd *ast.FuncDecl) *specBuilder {
 	for _, obj := range b.fieldVars(fd.Type.Results) {
 		b.vars[obj] = len(b.vars) + 1
 	}
+	b.declared = len(b.vars)
 	b.scan = scanSpecBody(b)
 	return b
+}
+
+// bindsTypeSwitch reports a type switch with a variable: it has an object in
+// every clause and none in its declaration, so it has no number.
+func bindsTypeSwitch(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if x, ok := n.(*ast.TypeSwitchStmt); ok {
+			_, binds := x.Assign.(*ast.AssignStmt)
+			found = found || binds
+		}
+		return !found
+	})
+	return found
 }
 
 func (b *specBuilder) fieldVars(fields *ast.FieldList) []types.Object {
@@ -118,9 +143,9 @@ func (b *specBuilder) fieldVars(fields *ast.FieldList) []types.Object {
 }
 
 func (b *specBuilder) results() []string {
-	var out []string
+	out := make([]string, 0, b.fd.Type.Results.NumFields())
 	if b.fd.Type.Results == nil {
-		return nil
+		return out
 	}
 	for _, field := range b.fd.Type.Results.List {
 		text := b.typeString(b.info.TypeOf(field.Type))
@@ -166,16 +191,20 @@ func specLibraryFunction(fd *ast.FuncDecl, info *types.Info, size int) (specBody
 	if b == nil {
 		return specBody{}, false
 	}
-	body := specBody{Results: b.results()}
+	body := specBody{Results: b.results(), Named: b.declared - len(b.params)}
 	text := b.findMessages()
 	for _, obj := range b.fieldVars(fd.Type.Params) {
-		body.Params = append(body.Params, specParam{Name: obj.Name(), Type: b.typeString(obj.Type()), Text: text[obj], Written: b.scan.written[obj]})
+		read, returned := readsElements(info, fd, obj)
+		body.Params = append(body.Params, specParam{
+			Name: obj.Name(), Type: b.typeString(obj.Type()), Text: text[obj], Written: b.scan.written[obj], Read: read && !returned,
+		})
 	}
 	if fields := fd.Type.Params.List; len(fields) > 0 {
 		_, body.Variadic = fields[len(fields)-1].Type.(*ast.Ellipsis)
 	}
 	body.Root = b.node(fd.Body)
 	body.Shape = b.shape()
+	body.Skeleton = skeleton(fd.Body)
 	body.Size = size
 	for _, message := range b.messages {
 		for _, arg := range message.text {
@@ -239,8 +268,27 @@ func (b *specBuilder) shape() uint64 {
 	return hash
 }
 
+// skeleton is the hash of the statements that are in every form of a body: a
+// form leaves out declarations only. It is cheaper than shape.
+func skeleton(body *ast.BlockStmt) uint64 {
+	hash := uint64(fnvOffset64)
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.DeclStmt:
+		case *ast.AssignStmt:
+			if x.Tok != token.DEFINE {
+				hash = fnvMix(hash, nodeKind(x))
+			}
+		case ast.Stmt:
+			hash = fnvMix(hash, nodeKind(x))
+		}
+		return true
+	})
+	return hash
+}
+
 func (b *specBuilder) stmtKind(stmt ast.Stmt) string {
-	if name, _ := b.sliceStart(stmt); name != nil {
+	if name, _, _ := b.sliceStart(stmt); name != nil {
 		return "slice"
 	}
 	return nodeKind(stmt)
@@ -251,7 +299,7 @@ func (b *specBuilder) stmtKind(stmt ast.Stmt) string {
 func optionalParts(n ast.Node) string {
 	switch x := n.(type) {
 	case *ast.SliceExpr:
-		return fmt.Sprint(x.Low != nil, x.High != nil, x.Max != nil)
+		return fmt.Sprint(x.Low != nil, x.High != nil)
 	case *ast.ForStmt:
 		return fmt.Sprint(x.Init != nil, x.Cond != nil, x.Post != nil)
 	case *ast.CommClause:
@@ -266,7 +314,8 @@ func (b *specBuilder) expr(e ast.Expr) *specNode {
 	e = ast.Unparen(e)
 	tv := b.info.Types[e]
 	if tv.IsType() {
-		return &specNode{Kind: "type " + b.typeString(tv.Type), expr: e}
+		// No expression: a parameter does not stand for a type.
+		return &specNode{Kind: "type " + b.typeString(tv.Type)}
 	}
 	if lit, ok := e.(*ast.BasicLit); ok && tv.Value != nil {
 		return &specNode{Kind: lit.Kind.String() + " " + exactValue(tv.Value), expr: e}
@@ -344,8 +393,6 @@ func (b *specBuilder) ident(id *ast.Ident) *specNode {
 		return &specNode{Kind: objectText(obj)}
 	case *types.Label:
 		return b.variable(obj)
-	case nil:
-		return &specNode{Kind: "type switch variable"}
 	}
 	return &specNode{Kind: objectText(obj)}
 }
@@ -444,12 +491,16 @@ func (b *specBuilder) specialStmt(stmt ast.Stmt) *specNode {
 		out.Kids = append(out.Kids, b.node(x.Body))
 		return out
 	}
-	name, empty := b.sliceStart(stmt)
+	name, empty, room := b.sliceStart(stmt)
 	if name == nil {
 		return nil
 	}
 	obj := b.info.Defs[name]
-	return &specNode{Kind: "slice " + b.typeString(obj.Type()), Empty: empty, Kids: []*specNode{b.expr(name)}, local: obj}
+	out := &specNode{Kind: "slice " + b.typeString(obj.Type()), Empty: empty, Kids: []*specNode{b.expr(name)}, local: obj}
+	if room != nil {
+		out.Room = b.expr(room)
+	}
+	return out
 }
 
 // splitRange returns the variable and the call of a range over the parts of
@@ -472,40 +523,44 @@ func (b *specBuilder) splitRange(stmt *ast.RangeStmt) (ast.Expr, *ast.CallExpr) 
 	return nil, nil
 }
 
-// sliceStart returns the variable of var x []T and x := make([]T, 0, n) and
-// whether it starts empty, not nil.
-func (b *specBuilder) sliceStart(stmt ast.Stmt) (*ast.Ident, bool) {
+// sliceStart returns the variable of var x []T and x := make([]T, 0, n),
+// whether it starts empty, not nil, and its room.
+func (b *specBuilder) sliceStart(stmt ast.Stmt) (*ast.Ident, bool, ast.Expr) {
 	var name *ast.Ident
+	var room ast.Expr
 	empty := false
 	switch x := stmt.(type) {
 	case *ast.DeclStmt:
 		decl, ok := x.Decl.(*ast.GenDecl)
 		if !ok || decl.Tok != token.VAR || len(decl.Specs) != 1 {
-			return nil, false
+			return nil, false, nil
 		}
 		spec, ok := decl.Specs[0].(*ast.ValueSpec)
 		if !ok || len(spec.Names) != 1 || len(spec.Values) != 0 {
-			return nil, false
+			return nil, false, nil
 		}
 		name = spec.Names[0]
 	case *ast.AssignStmt:
 		if x.Tok != token.DEFINE || len(x.Lhs) != 1 || len(x.Rhs) != 1 {
-			return nil, false
+			return nil, false, nil
 		}
 		call, ok := ast.Unparen(x.Rhs[0]).(*ast.CallExpr)
 		if !ok || !b.builtin(call, "make") || !b.emptyRoom(call.Args) {
-			return nil, false
+			return nil, false, nil
 		}
 		name, _ = x.Lhs[0].(*ast.Ident)
 		empty = true
+		if len(call.Args) > 2 {
+			room = call.Args[2]
+		}
 	}
 	if name == nil || b.info.Defs[name] == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	if _, ok := b.info.Defs[name].Type().Underlying().(*types.Slice); !ok {
-		return nil, false
+		return nil, false, nil
 	}
-	return name, empty
+	return name, empty, room
 }
 
 // emptyRoom reports the arguments of make of a slice with no elements and a
@@ -582,18 +637,19 @@ func formatVerbs(format string) ([]rune, bool) {
 }
 
 // findMessages finds the messages whose text the caller of a library function
-// names: those that print a string parameter which goes nowhere but into
-// such texts. It returns those parameters.
+// names: those the function returns as an error and that print a string
+// parameter which goes nowhere but into such texts. It returns those
+// parameters.
 func (b *specBuilder) findMessages() map[types.Object]bool {
 	var found []specMessage
 	inText := make(map[types.Object]int)
-	ast.Inspect(b.fd.Body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
+	inspectPath(b.fd.Body, func(path []ast.Node) bool {
+		call, ok := path[len(path)-1].(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		message, ok := b.messageCall(call)
-		if !ok || !b.plainText(message) {
+		if !ok || !b.plainText(message) || !b.givesError(path) {
 			return true
 		}
 		found = append(found, message)
@@ -660,10 +716,9 @@ func (b *specBuilder) message(message specMessage) *specNode {
 	}
 	for _, arg := range message.text {
 		b.eachUse(arg, func(obj types.Object) {
-			if _, ok := obj.(*types.Var); !ok || b.params[obj] || !b.own(obj) {
-				return
+			if _, ok := obj.(*types.Var); ok {
+				out.Shown = append(out.Shown, b.variable(obj).Var)
 			}
-			out.Shown = append(out.Shown, b.variable(obj).Var)
 		})
 	}
 	return out

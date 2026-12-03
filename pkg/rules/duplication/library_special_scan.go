@@ -24,12 +24,51 @@ type specDef struct {
 	expr ast.Expr
 }
 
+// writeScan collects the variables code writes after their declaration.
+type writeScan struct {
+	info    *types.Info
+	written map[types.Object]bool
+}
+
+func (w *writeScan) visit(n ast.Node) {
+	switch x := n.(type) {
+	case *ast.AssignStmt:
+		for _, lhs := range x.Lhs {
+			// := also writes the variables it does not declare.
+			id, ok := lhs.(*ast.Ident)
+			if !ok || w.info.Defs[id] == nil {
+				w.write(lhs)
+			}
+		}
+	case *ast.IncDecStmt:
+		w.write(x.X)
+	case *ast.RangeStmt:
+		if x.Tok == token.ASSIGN {
+			w.write(x.Key)
+			w.write(x.Value)
+		}
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			w.write(x.X)
+		}
+	case *ast.SliceExpr:
+		if t := w.info.TypeOf(x.X); t != nil {
+			if _, ok := t.Underlying().(*types.Array); ok {
+				w.write(x.X)
+			}
+		}
+	case *ast.SelectorExpr:
+		w.method(x)
+	}
+}
+
 type specScanner struct {
-	b     *specBuilder
-	scan  *specScan
-	stack []ast.Node
-	lits  []*ast.FuncLit
-	found []specDef
+	b      *specBuilder
+	scan   *specScan
+	writes writeScan
+	stack  []ast.Node
+	lits   []*ast.FuncLit
+	found  []specDef
 	// byObj is the function literal that holds the declaration.
 	byObj map[types.Object]*ast.FuncLit
 	// kept are the variables the form keeps, fresh those of a new slice.
@@ -42,15 +81,34 @@ func scanSpecBody(b *specBuilder) *specScan {
 		written: make(map[types.Object]bool), defs: make(map[types.Object]ast.Expr), dropped: make(map[ast.Stmt]bool),
 	}, byObj: make(map[types.Object]*ast.FuncLit), kept: make(map[types.Object]bool), fresh: make(map[types.Object]bool)}
 	b.scan = s.scan
+	s.writes = writeScan{info: b.info, written: s.scan.written}
 	ast.Inspect(b.fd.Body, s.visit)
 	for _, def := range s.found {
-		if s.kept[def.obj] || s.scan.written[def.obj] || !b.pure(def.expr) {
+		if s.kept[def.obj] || s.scan.written[def.obj] || !b.pure(def.expr) || s.constant(def.expr) || s.readsDef(def.expr) {
 			continue
 		}
 		s.scan.defs[def.obj] = def.expr
 		s.scan.dropped[def.stmt] = true
 	}
 	return s.scan
+}
+
+// constant reports an expression the compiler computes: a variable of it is
+// no constant, so what stands in its place is computed otherwise.
+func (s *specScanner) constant(e ast.Expr) bool { return s.b.info.Types[e].Value != nil }
+
+// readsDef reports an expression over a variable the form leaves out: a chain
+// of them would double at every link.
+func (s *specScanner) readsDef(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			_, isDef := s.scan.defs[s.b.info.Uses[id]]
+			found = found || isDef
+		}
+		return !found
+	})
+	return found
 }
 
 func (s *specScanner) visit(n ast.Node) bool {
@@ -69,26 +127,8 @@ func (s *specScanner) visit(n ast.Node) bool {
 		s.use(x)
 	case *ast.AssignStmt:
 		s.assign(x)
-	case *ast.IncDecStmt:
-		s.write(x.X)
-	case *ast.RangeStmt:
-		if x.Tok == token.ASSIGN {
-			s.write(x.Key)
-			s.write(x.Value)
-		}
-	case *ast.UnaryExpr:
-		if x.Op == token.AND {
-			s.write(x.X)
-		}
-	case *ast.SliceExpr:
-		if t := s.b.info.TypeOf(x.X); t != nil {
-			if _, ok := t.Underlying().(*types.Array); ok {
-				s.write(x.X)
-			}
-		}
-	case *ast.SelectorExpr:
-		s.method(x)
 	}
+	s.writes.visit(n)
 	s.stack = append(s.stack, n)
 	return true
 }
@@ -100,15 +140,8 @@ func (s *specScanner) lit() *ast.FuncLit {
 	return s.lits[len(s.lits)-1]
 }
 
-// assign notes a declaration of one variable and the writes of any other
-// assignment; := also writes the variables it does not declare.
+// assign notes a declaration of one variable.
 func (s *specScanner) assign(x *ast.AssignStmt) {
-	for _, lhs := range x.Lhs {
-		id, ok := lhs.(*ast.Ident)
-		if !ok || x.Tok != token.DEFINE || s.b.info.Defs[id] == nil {
-			s.write(lhs)
-		}
-	}
 	if x.Tok != token.DEFINE || len(x.Lhs) != 1 || len(x.Rhs) != 1 {
 		return
 	}
@@ -159,12 +192,12 @@ func (s *specScanner) toString(n ast.Node) bool {
 
 // write marks the variable an expression writes, or whose element or field
 // it writes.
-func (s *specScanner) write(e ast.Expr) {
+func (w *writeScan) write(e ast.Expr) {
 	for e != nil {
 		switch x := e.(type) {
 		case *ast.Ident:
-			if obj := s.b.info.ObjectOf(x); obj != nil {
-				s.scan.written[obj] = true
+			if obj := w.info.ObjectOf(x); obj != nil {
+				w.written[obj] = true
 			}
 			return
 		case *ast.ParenExpr:
@@ -172,7 +205,7 @@ func (s *specScanner) write(e ast.Expr) {
 		case *ast.IndexExpr:
 			e = x.X
 		case *ast.SelectorExpr:
-			if s.b.info.Selections[x] == nil {
+			if w.info.Selections[x] == nil {
 				e = x.Sel
 			} else {
 				e = x.X
@@ -184,8 +217,8 @@ func (s *specScanner) write(e ast.Expr) {
 }
 
 // method marks a variable whose address a method call takes.
-func (s *specScanner) method(sel *ast.SelectorExpr) {
-	selection := s.b.info.Selections[sel]
+func (w *writeScan) method(sel *ast.SelectorExpr) {
+	selection := w.info.Selections[sel]
 	if selection == nil || selection.Kind() != types.MethodVal {
 		return
 	}
@@ -197,7 +230,7 @@ func (s *specScanner) method(sel *ast.SelectorExpr) {
 		return
 	}
 	if _, pointer := selection.Recv().Underlying().(*types.Pointer); !pointer {
-		s.write(sel.X)
+		w.write(sel.X)
 	}
 }
 

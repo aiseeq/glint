@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -19,15 +20,16 @@ type specCandidate struct {
 
 func (lib *moduleLibrary) addSpecial(fn librarySpecialFunction, dep string) {
 	if lib.special == nil {
-		lib.special = make(map[uint64][]specCandidate)
+		lib.special, lib.skeletons = make(map[uint64][]specCandidate), make(map[uint64]bool)
 	}
+	lib.skeletons[fn.Body.Skeleton] = true
 	lib.special[fn.Body.Shape] = append(lib.special[fn.Body.Shape], specCandidate{fn: fn, dep: dep, body: &fn.Body})
 }
 
 // specialDuplicates reports a function that is a library function with
 // parameters replaced by one value each.
 func (r *DuplicateFuncOfLibraryRule) specialDuplicates(ctx *core.GoProjectContext, file *core.FileContext, info *types.Info, fd *ast.FuncDecl, lib *moduleLibrary) []*core.Violation {
-	if len(lib.special) == 0 {
+	if fd.Body == nil || !lib.skeletons[skeleton(fd.Body)] {
 		return nil
 	}
 	b := newSpecBuilder(info, fd)
@@ -39,6 +41,7 @@ func (r *DuplicateFuncOfLibraryRule) specialDuplicates(ctx *core.GoProjectContex
 		return nil
 	}
 	root := b.node(fd.Body)
+	project := &specProject{ctx: ctx, pkg: packageOfInfo(ctx, info)}
 	var best *specCandidate
 	var call string
 	for i := range candidates {
@@ -46,8 +49,8 @@ func (r *DuplicateFuncOfLibraryRule) specialDuplicates(ctx *core.GoProjectContex
 		if best != nil && !libraryMatchLess(candidate.match(), best.match()) {
 			continue
 		}
-		m := newSpecMatch(b, candidate.body)
-		if m.matches(root) && m.sameNil(ctx) {
+		m := newSpecMatch(b, candidate.body, project)
+		if m.matches(root) && m.sameNil() {
 			best, call = candidate, m.call()
 		}
 	}
@@ -64,21 +67,34 @@ func (c *specCandidate) match() libraryMatch {
 
 // specMatch compares the body of a function with one library function.
 type specMatch struct {
-	b   *specBuilder
-	lib *specBody
+	b       *specBuilder
+	lib     *specBody
+	project *specProject
 	// values are the expressions the parameters of the library stand for.
 	values []*specNode
-	// ours numbers the other variables of the library in the body.
-	ours map[int]int
+	// ours numbers the other variables of the library in the body, taken holds
+	// the variables of the body so numbered.
+	ours  map[int]int
+	taken map[int]bool
+	// late marks the parameters a function literal, a deferred call or a
+	// goroutine reads; later counts those around the place compared.
+	late  []bool
+	later int
 	// replaced counts the places where a parameter stands for another
 	// expression than a variable.
 	replaced int
-	// empty are the slices that start empty where the library has nil.
+	// empty are the slices that start empty where the library has nil, or with
+	// another room; rooms are the slices made with a room in both, the library
+	// first.
 	empty []types.Object
+	rooms [][2]*specNode
 }
 
-func newSpecMatch(b *specBuilder, lib *specBody) *specMatch {
-	return &specMatch{b: b, lib: lib, values: make([]*specNode, len(lib.Params)), ours: make(map[int]int)}
+func newSpecMatch(b *specBuilder, lib *specBody, project *specProject) *specMatch {
+	return &specMatch{
+		b: b, lib: lib, project: project, values: make([]*specNode, len(lib.Params)),
+		ours: make(map[int]int), taken: make(map[int]bool), late: make([]bool, len(lib.Params)),
+	}
 }
 
 // matches reports that a call of the library function does what the body
@@ -87,11 +103,13 @@ func (m *specMatch) matches(root *specNode) bool {
 	if !slices.Equal(m.b.results(), m.lib.Results) {
 		return false
 	}
-	for i, obj := range m.b.fieldVars(m.b.fd.Type.Results) {
-		m.ours[len(m.lib.Params)+1+i] = m.b.vars[obj]
-	}
 	if !m.same(m.lib.Root, root) {
 		return false
+	}
+	for _, pair := range m.rooms {
+		if !m.same(pair[0].Room, pair[1].Room) {
+			m.empty = append(m.empty, pair[1].local)
+		}
 	}
 	special := false
 	for i := range m.lib.Params {
@@ -109,12 +127,19 @@ func (m *specMatch) matches(root *specNode) bool {
 }
 
 // sameVar reports that the body uses one variable of its own wherever the
-// library function uses the variable lib.
+// library function uses the variable lib, and nowhere else: a local for a
+// local, the named result of the same place for a named result.
 func (m *specMatch) sameVar(lib, own int) bool {
+	if result := lib - len(m.lib.Params); result <= m.lib.Named {
+		return own == len(m.b.params)+result && own <= m.b.declared
+	}
 	ours, seen := m.ours[lib]
 	if !seen {
-		m.ours[lib] = own
-		return own > 0
+		if own <= m.b.declared || m.taken[own] {
+			return false
+		}
+		m.ours[lib], m.taken[own] = own, true
+		return true
 	}
 	return ours == own
 }
@@ -132,15 +157,28 @@ func (m *specMatch) same(lib, own *specNode) bool {
 	if lib.Kind != own.Kind || len(lib.Kids) != len(own.Kids) {
 		return false
 	}
-	if lib.Empty != own.Empty {
+	if lib.Room != nil && own.Room != nil {
+		m.rooms = append(m.rooms, [2]*specNode{lib, own})
+	} else if lib.Empty != own.Empty || lib.Room != own.Room {
 		m.empty = append(m.empty, own.local)
 	}
+	if strings.HasPrefix(lib.Kind, "func ") || lib.Kind == "DeferStmt" || lib.Kind == "GoStmt" {
+		m.later++
+		defer func() { m.later-- }()
+	}
+	replaced := m.replaced
 	for i := range lib.Kids {
 		if !m.same(lib.Kids[i], own.Kids[i]) {
 			return false
 		}
 	}
-	return true
+	return m.replaced == replaced || !m.constant(own)
+}
+
+// constant reports an expression the compiler computes, exactly and without
+// a size: with a parameter in it, it is another expression.
+func (m *specMatch) constant(n *specNode) bool {
+	return n.expr != nil && m.b.info.Types[n.expr].Value != nil
 }
 
 func (m *specMatch) isParam(num int) bool {
@@ -161,6 +199,7 @@ func (m *specMatch) value(param int, own *specNode) bool {
 	if own.Var == 0 {
 		m.replaced++
 	}
+	m.late[param] = m.late[param] || m.later > 0
 	if m.values[param] == nil {
 		m.values[param] = own
 		return true
@@ -194,8 +233,9 @@ func (m *specMatch) sameMessage(lib, own *specNode) bool {
 	for _, num := range lib.Shown {
 		shown[m.ours[num]] = true
 	}
+	text := specEager{b: m.b, shown: shown, text: true, value: func(*types.Var) bool { return true }}
 	for _, arg := range message.text {
-		if !m.b.eager(arg, shown, true) {
+		if !text.expr(arg) {
 			return false
 		}
 	}
@@ -212,7 +252,11 @@ func (m *specMatch) passable(param int) bool {
 	if declared.Written {
 		return m.isParam(value.Var) && m.alone(param, value.Var)
 	}
-	return m.b.eager(value.expr, nil, false)
+	if _, call := value.expr.(*ast.CallExpr); call && !declared.Read && !basicType(m.b.info.TypeOf(value.expr)) {
+		return false
+	}
+	argument := specEager{b: m.b, value: func(v *types.Var) bool { return !m.late[param] && m.project.steady(v) }}
+	return argument.expr(value.expr)
 }
 
 // alone reports that no other parameter of the library stands for the
@@ -226,58 +270,68 @@ func (m *specMatch) alone(param, num int) bool {
 	return true
 }
 
-// eager reports an expression over the parameters of the function, constants
-// and package values that has one value during the whole body and can be
-// computed before it. What a pointer points at may change, and the pointer may
-// be nil: only the text of a message reads it. The text also prints the
-// variables in shown.
-func (b *specBuilder) eager(e ast.Expr, shown map[int]bool, text bool) bool {
+// specEager tells an expression over the parameters of the function,
+// constants and package values that has one value during the whole body and
+// can be computed before it. What a pointer points at may change, and the
+// pointer may be nil: only the text of a message reads it. The text also
+// prints the variables in shown.
+type specEager struct {
+	b     *specBuilder
+	shown map[int]bool
+	text  bool
+	// value reports a package variable that has one value.
+	value func(*types.Var) bool
+}
+
+func (s *specEager) expr(e ast.Expr) bool {
 	e = ast.Unparen(e)
-	if tv := b.info.Types[e]; tv.Value != nil || tv.IsType() {
+	if tv := s.b.info.Types[e]; tv.Value != nil || tv.IsType() {
 		return true
 	}
-	again := func(e ast.Expr) bool { return b.eager(e, shown, text) }
 	switch x := e.(type) {
 	case *ast.Ident:
-		return b.eagerName(x, shown, text)
+		return s.name(x)
 	case *ast.SelectorExpr:
-		selection := b.info.Selections[x]
+		selection := s.b.info.Selections[x]
 		if selection == nil {
-			return b.eagerName(x.Sel, shown, text)
+			return s.name(x.Sel)
 		}
-		return selection.Kind() == types.FieldVal && again(x.X) && (!selection.Indirect() || text)
+		return selection.Kind() == types.FieldVal && s.expr(x.X) && (!selection.Indirect() || s.text)
 	case *ast.UnaryExpr:
-		return x.Op != token.ARROW && again(x.X)
+		return x.Op != token.ARROW && s.expr(x.X)
 	case *ast.BinaryExpr:
-		return b.pureOperator(x) && again(x.X) && again(x.Y)
+		return s.b.pureOperator(x) && s.expr(x.X) && s.expr(x.Y)
 	case *ast.CallExpr:
-		return b.pureCall(x, again)
+		return s.b.pureCall(x, s.expr)
 	}
 	return false
 }
 
-func (b *specBuilder) eagerName(id *ast.Ident, shown map[int]bool, text bool) bool {
-	obj := b.info.ObjectOf(id)
-	if def, ok := b.scan.defs[obj]; ok {
-		return b.eager(def, shown, text)
+func (s *specEager) name(id *ast.Ident) bool {
+	obj := s.b.info.ObjectOf(id)
+	if def, ok := s.b.scan.defs[obj]; ok {
+		return s.expr(def)
 	}
-	if b.scan.written[obj] {
+	if s.b.scan.written[obj] {
 		return false
 	}
 	switch obj := obj.(type) {
 	case *types.Func:
 		return true
 	case *types.Var:
-		return b.params[obj] || !b.own(obj) || shown[b.vars[obj]]
+		if !s.b.own(obj) {
+			return s.value(obj)
+		}
+		return s.b.params[obj] || s.shown[s.b.vars[obj]]
 	}
 	return false
 }
 
 // sameNil reports that nothing tells the empty slices of the function from
-// the nil ones of the library: the function only appends to them, reads
-// their elements and returns them, and it is not exported and whoever calls
-// it only reads the elements.
-func (m *specMatch) sameNil(ctx *core.GoProjectContext) bool {
+// the nil ones of the library and sees the room of the others: the function
+// only appends to them, reads their elements and returns them, and it is not
+// exported and whoever calls it only reads the elements.
+func (m *specMatch) sameNil() bool {
 	returned := false
 	for _, obj := range m.empty {
 		read, ret := readsElements(m.b.info, m.b.fd, obj)
@@ -293,8 +347,8 @@ func (m *specMatch) sameNil(ctx *core.GoProjectContext) bool {
 	if !ok || fn.Exported() || fn.Signature().Recv() != nil {
 		return false
 	}
-	pkg := packageOfInfo(ctx, m.b.info)
-	return pkg != nil && callersReadElements(pkg, fn)
+	pkg := m.project.pkg
+	return pkg != nil && callersReadElements(pkg, fn) && !namedInUnreadFile(pkg, fn.Name())
 }
 
 func packageOfInfo(ctx *core.GoProjectContext, info *types.Info) *packages.Package {
@@ -306,19 +360,27 @@ func packageOfInfo(ctx *core.GoProjectContext, info *types.Info) *packages.Packa
 	return nil
 }
 
+// inspectPath visits the nodes of root with the nodes around them, the
+// innermost last.
+func inspectPath(root ast.Node, visit func(path []ast.Node) bool) {
+	var path []ast.Node
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			path = path[:len(path)-1]
+			return true
+		}
+		path = append(path, n)
+		return visit(path)
+	})
+}
+
 // parentsOf lists the nodes around every identifier of root that uses obj,
 // the innermost last.
 func parentsOf(info *types.Info, root ast.Node, obj types.Object) [][]ast.Node {
 	var out [][]ast.Node
-	var stack []ast.Node
-	ast.Inspect(root, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
-			return true
-		}
-		stack = append(stack, n)
-		if id, ok := n.(*ast.Ident); ok && info.Uses[id] == obj {
-			out = append(out, slices.Clone(stack))
+	inspectPath(root, func(path []ast.Node) bool {
+		if id, ok := path[len(path)-1].(*ast.Ident); ok && info.Uses[id] == obj {
+			out = append(out, slices.Clone(path))
 		}
 		return true
 	})
@@ -347,7 +409,7 @@ func readsElements(info *types.Info, fd *ast.FuncDecl, obj types.Object) (bool, 
 				continue
 			}
 		}
-		if !elementRead(info, path[at-1]) {
+		if !elementRead(info, path[at-1]) || elementAddress(info, path, obj) {
 			return false, false
 		}
 	}
@@ -368,12 +430,7 @@ func appendsTo(info *types.Info, assign *ast.AssignStmt, obj types.Object) bool 
 	if !ok || !isBuiltin(info, call, "append") {
 		return false
 	}
-	return usesObject(info, assign.Lhs[0], obj) && usesObject(info, call.Args[0], obj)
-}
-
-func usesObject(info *types.Info, e ast.Expr, obj types.Object) bool {
-	id, ok := ast.Unparen(e).(*ast.Ident)
-	return ok && info.Uses[id] == obj
+	return helpers.IsObjectIdent(info, assign.Lhs[0], obj) && helpers.IsObjectIdent(info, call.Args[0], obj)
 }
 
 func isBuiltin(info *types.Info, call *ast.CallExpr, name string) bool {
@@ -405,6 +462,21 @@ func elementRead(info *types.Info, parent ast.Node) bool {
 	return false
 }
 
+// elementAddress reports an address of an element of the slice, or of a part
+// of it, taken by the nodes of path.
+func elementAddress(info *types.Info, path []ast.Node, obj types.Object) bool {
+	writes := writeScan{info: info, written: make(map[types.Object]bool)}
+	for _, n := range path {
+		switch n.(type) {
+		case *ast.UnaryExpr, *ast.SliceExpr, *ast.SelectorExpr:
+			writes.visit(n)
+		}
+	}
+	return writes.written[obj]
+}
+
+// callersReadElements reports that whoever names a function calls it and only
+// reads the elements of what it returns.
 func callersReadElements(pkg *packages.Package, fn *types.Func) bool {
 	for _, file := range pkg.Syntax {
 		for _, path := range parentsOf(pkg.TypesInfo, file, fn) {
@@ -431,7 +503,11 @@ func callReadsElements(info *types.Info, path []ast.Node) bool {
 	if assign.Tok != token.DEFINE || len(assign.Lhs) != 1 {
 		return false
 	}
-	obj := info.Defs[assign.Lhs[0].(*ast.Ident)]
+	id, ok := assign.Lhs[0].(*ast.Ident)
+	if !ok {
+		return false
+	}
+	obj := info.Defs[id]
 	for _, use := range parentsOf(info, path[0], obj) {
 		if !elementRead(info, use[len(use)-2]) {
 			return false
@@ -447,7 +523,9 @@ func (m *specMatch) call() string {
 	for i, value := range m.values {
 		args[i] = "<" + m.lib.Params[i].Name + ">"
 		if value != nil {
-			args[i] = types.ExprString(value.expr)
+			if arg, ok := m.b.expand(value.expr); ok {
+				args[i] = types.ExprString(arg)
+			}
 		}
 	}
 	text := strings.Join(args, ", ")
@@ -455,4 +533,63 @@ func (m *specMatch) call() string {
 		text += "..."
 	}
 	return "(" + text + ")"
+}
+
+// expand returns an expression over what the function is given for one over
+// the variables the form leaves out; not ok when it names something else the
+// body declares.
+func (b *specBuilder) expand(e ast.Expr) (ast.Expr, bool) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		obj := b.info.ObjectOf(x)
+		if def, ok := b.scan.defs[obj]; ok {
+			return b.expandDef(def)
+		}
+		return x, !b.own(obj) || b.params[obj]
+	case *ast.ParenExpr:
+		inner, ok := b.expand(x.X)
+		return &ast.ParenExpr{X: inner}, ok
+	case *ast.SelectorExpr:
+		inner, ok := b.expand(x.X)
+		return &ast.SelectorExpr{X: inner, Sel: x.Sel}, ok
+	case *ast.UnaryExpr:
+		inner, ok := b.expand(x.X)
+		return &ast.UnaryExpr{Op: x.Op, X: inner}, ok
+	case *ast.BinaryExpr:
+		left, ok := b.expand(x.X)
+		right, also := b.expand(x.Y)
+		return &ast.BinaryExpr{X: left, Op: x.Op, Y: right}, ok && also
+	case *ast.CallExpr:
+		fun, ok := b.expand(x.Fun)
+		out := &ast.CallExpr{Fun: fun, Ellipsis: x.Ellipsis}
+		for _, arg := range x.Args {
+			inner, also := b.expand(arg)
+			out.Args, ok = append(out.Args, inner), ok && also
+		}
+		return out, ok
+	}
+	return e, b.namesOutside(e)
+}
+
+func (b *specBuilder) expandDef(def ast.Expr) (ast.Expr, bool) {
+	out, ok := b.expand(def)
+	switch out.(type) {
+	case *ast.UnaryExpr, *ast.BinaryExpr:
+		return &ast.ParenExpr{X: out}, ok
+	}
+	return out, ok
+}
+
+// namesOutside reports an expression that names nothing the function
+// declares.
+func (b *specBuilder) namesOutside(e ast.Expr) bool {
+	outside := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			obj := b.info.ObjectOf(id)
+			outside = outside && (obj == nil || !b.own(obj))
+		}
+		return outside
+	})
+	return outside
 }

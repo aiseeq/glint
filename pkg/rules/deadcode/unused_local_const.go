@@ -5,6 +5,7 @@ import (
 	"go/token"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // unusedLocalConstants reports the constants declared in a function body that
@@ -110,7 +111,7 @@ func linkedConstGroup(gen *ast.GenDecl) bool {
 			return true
 		}
 		for _, value := range spec.Values {
-			if identIn("iota", value) {
+			if helpers.IdentIn("iota", value) {
 				return true
 			}
 		}
@@ -134,26 +135,14 @@ func constSpecs(gen *ast.GenDecl) []*ast.ValueSpec {
 // group or in the statements after it.
 func namedIn(name string, specs []ast.Spec, stmts []ast.Stmt) bool {
 	for _, spec := range specs {
-		if identIn(name, spec) {
+		if helpers.IdentIn(name, spec) {
 			return true
 		}
 	}
 	for _, stmt := range stmts {
-		if identIn(name, stmt) {
+		if helpers.IdentIn(name, stmt) {
 			return true
 		}
 	}
 	return false
-}
-
-// identIn reports an identifier called name in node.
-func identIn(name string, node ast.Node) bool {
-	found := false
-	ast.Inspect(node, func(n ast.Node) bool {
-		if ident, ok := n.(*ast.Ident); ok && ident.Name == name {
-			found = true
-		}
-		return !found
-	})
-	return found
 }

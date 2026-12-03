@@ -20,7 +20,7 @@ func pairSource(t *testing.T, pkg, body string) string {
 	t.Helper()
 	var imports strings.Builder
 	for name, path := range map[string]string{
-		"errors.": "errors", "fmt.": "fmt", "os.": "os", "slices.": "slices", "strconv.": "strconv",
+		"errors.": "errors", "fmt.": "fmt", "io.": "io", "os.": "os", "slices.": "slices", "strconv.": "strconv",
 		"strings.": "strings", "utf8.": "unicode/utf8", "lib.": "example.com/owner/lib",
 	} {
 		if strings.Contains(body, name) {
