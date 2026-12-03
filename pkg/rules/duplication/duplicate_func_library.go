@@ -36,7 +36,9 @@ func init() { rules.Register(NewDuplicateFuncOfLibraryRule()) }
 // listed in library_modules. Function names do not affect a match. Besides a
 // body equal token for token, a near copy counts (nearCopyThreshold): one with
 // independent statements swapped, or a method that runs the body of a library
-// function over its own element type. The TypeScript of the project is
+// function over its own element type; and so does a special case (specMatch):
+// the body of a library function with parameters replaced by one value each.
+// The TypeScript of the project is
 // compared with the exported TypeScript functions those libraries ship.
 type DuplicateFuncOfLibraryRule struct {
 	*rules.BaseRule
@@ -143,6 +145,8 @@ type libraryCacheEntry struct {
 	Near   []libraryNearFunction        `json:"near,omitempty"`
 	Inline []inlineFunction             `json:"inline,omitempty"`
 	Runs   []inlineRunFunction          `json:"runs,omitempty"`
+	// Special are the functions a project function may be a special case of.
+	Special []librarySpecialFunction `json:"special,omitempty"`
 }
 type libraryMatch struct {
 	name, module, packageName, importPath string
@@ -162,6 +166,11 @@ type moduleLibrary struct {
 	inline              []inlineCandidate
 	inlineRunCandidates []inlineRunCandidate
 	inlineRuns          *inlineRunIndex
+	// special holds the library functions by the hash of their statements:
+	// a parameter stands for an expression, so a special case has the
+	// statements of its library function.
+	special   map[uint64][]specCandidate
+	skeletons map[uint64]bool
 }
 type goModule struct{ path, dir, goMod string }
 
@@ -524,6 +533,11 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 	}
 	mergeImportableFunctions(lib.keys, project, dep, entry)
 	mergeNearFunctions(lib, project, dep, entry)
+	for i := range entry.Special {
+		if fn := &entry.Special[i]; packageImportableFrom(project.path, fn.ImportPath) {
+			lib.addSpecial(*fn, dep.path)
+		}
+	}
 	for _, fn := range entry.Inline {
 		if packageImportableFrom(project.path, fn.ImportPath) {
 			lib.inline = append(lib.inline, inlineCandidate{inlineFunction: fn, module: dep.path})
@@ -612,6 +626,10 @@ func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectCo
 			return !candidate.fn.peer || sameStrings(functionTypeSet, stringSet(candidate.fn.types))
 		})
 		if candidate == nil {
+			if found := r.specialDuplicates(ctx, file, info, fd, lib); len(found) > 0 {
+				out = append(out, found...)
+				continue
+			}
 			out = append(out, r.inlineRunDuplicates(ctx, file, info, fd, lib)...)
 			out = append(out, r.inlineDuplicates(ctx, file, info, fd, lib)...)
 			continue
@@ -877,14 +895,7 @@ func (r *DuplicateFuncOfLibraryRule) libraryViolation(file *core.FileContext, fd
 		v.WithSuggestion(fmt.Sprintf("Move the shared function %s into a common module", match.name))
 		return v
 	}
-	packageName := match.packageName
-	for _, spec := range file.GoAST.Imports {
-		importPath, err := strconv.Unquote(spec.Path.Value)
-		if err == nil && importPath == match.importPath && spec.Name != nil {
-			packageName = spec.Name.Name
-			break
-		}
-	}
+	packageName := importedName(file, match)
 	message := fmt.Sprintf("Function %s duplicates function %s of library %s — call %s.%s instead", fd.Name.Name, match.name, match.module, packageName, match.name)
 	if !exact {
 		message = fmt.Sprintf("Function %s is a near copy (%d%% alike) of function %s of library %s — call %s.%s instead", funcDisplayName(fd), int(score*100), match.name, match.module, packageName, match.name)
@@ -893,6 +904,28 @@ func (r *DuplicateFuncOfLibraryRule) libraryViolation(file *core.FileContext, fd
 	v.WithCode(strings.TrimSpace(file.GetLine(line)))
 	v.WithSuggestion(fmt.Sprintf("Call %s.%s instead of keeping a copy", packageName, match.name))
 	return v
+}
+
+// specialViolation reports a function that a call of a library function with
+// the arguments in call does the work of.
+func (r *DuplicateFuncOfLibraryRule) specialViolation(file *core.FileContext, fd *ast.FuncDecl, line int, match libraryMatch, call string) *core.Violation {
+	call = importedName(file, match) + "." + match.name + call
+	v := r.CreateViolation(file.RelPath, line, fmt.Sprintf("Function %s is a special case of function %s of library %s — call %s instead", funcDisplayName(fd), match.name, match.module, call))
+	v.WithCode(strings.TrimSpace(file.GetLine(line)))
+	v.WithSuggestion(fmt.Sprintf("Call %s instead of keeping a copy", call))
+	return v
+}
+
+// importedName is the name the file knows the package of a library function
+// by.
+func importedName(file *core.FileContext, match libraryMatch) string {
+	for _, spec := range file.GoAST.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err == nil && importPath == match.importPath && spec.Name != nil && spec.Name.Name != "_" {
+			return spec.Name.Name
+		}
+	}
+	return match.packageName
 }
 
 func (r *DuplicateFuncOfLibraryRule) warnLibraryInput(path, action string, err error) {
@@ -1307,6 +1340,9 @@ func addLibraryFunction(entry *libraryCacheEntry, pkg *packages.Package, fd *ast
 	if n.nodes >= minimumDuplicateBodyNodes {
 		if body := goNearBody(pkg.TypesInfo, fd, true); len(body.Tokens) >= minGoNearCopyTokens {
 			entry.Near = append(entry.Near, libraryNearFunction{libraryFunction: found, Lang: "go", Body: body})
+		}
+		if body, ok := specLibraryFunction(fd, pkg.TypesInfo, n.nodes); ok && !includeUnexported {
+			entry.Special = append(entry.Special, librarySpecialFunction{libraryFunction: found, Body: body})
 		}
 	}
 }
