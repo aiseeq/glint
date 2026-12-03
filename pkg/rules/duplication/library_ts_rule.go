@@ -19,6 +19,44 @@ import (
 
 func (idx *nearIndex) empty() bool { return idx == nil || len(idx.groups) == 0 }
 
+// tsLibrary is the TypeScript functions a file is compared with: those long
+// enough for a near copy, and those of one return by their key.
+type tsLibrary struct {
+	near *nearIndex
+	one  map[string]libraryMatch
+}
+
+// tsOneReturn is a library function of one return (oneReturnKey).
+type tsOneReturn struct {
+	key string
+	fn  libraryMatch
+}
+
+func newTSLibrary(near []*nearCandidate, one []tsOneReturn) *tsLibrary {
+	byKey := make(map[string]libraryMatch, len(one))
+	for _, o := range one {
+		if known, ok := byKey[o.key]; !ok || libraryMatchLess(o.fn, known) {
+			byKey[o.key] = o.fn
+		}
+	}
+	return &tsLibrary{near: newNearIndex(near, minTSNearCopyTokens), one: byKey}
+}
+
+func (l *tsLibrary) empty() bool { return l == nil || l.near.empty() && len(l.one) == 0 }
+
+// match is the library function f copies, and how it does.
+func (l *tsLibrary) match(src *tsSource, f tsFunc) (libraryMatch, string, bool) {
+	candidate, score, body := l.near.best(src.tsNearBody(f, false), func() nearBody { return src.tsNearBody(f, true) })
+	if candidate != nil {
+		if slices.Equal(body.Tokens, candidate.body.Tokens) && slices.Equal(body.Vars, candidate.body.Vars) {
+			return candidate.fn, "duplicates", true
+		}
+		return candidate.fn, fmt.Sprintf("is a near copy (%d%% alike) of", int(score*100)), true
+	}
+	fn, ok := l.one[src.oneReturnKey(f)]
+	return fn, "duplicates", ok
+}
+
 // UseProjectFiles prepares the TypeScript comparison of the root: every
 // TypeScript file is compared with the TypeScript functions of the libraries
 // its Go module requires, or of all modules of the root when it lies in none
@@ -65,15 +103,17 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 		fileModule[file.Path] = id
 	}
 	libraries := r.loadProjectLibraryKeys(modules, allowed, true)
-	byModule := make(map[string]*nearIndex, len(libraries))
+	byModule := make(map[string]*tsLibrary, len(libraries))
 	var all []*nearCandidate
+	var allOne []tsOneReturn
 	for _, id := range slices.Sorted(maps.Keys(libraries)) {
 		lib := libraries[id]
-		byModule[id] = newNearIndex(lib.tsNear, minTSNearCopyTokens)
+		byModule[id] = newTSLibrary(lib.tsNear, lib.tsOne)
 		all = append(all, lib.tsNear...)
+		allOne = append(allOne, lib.tsOne...)
 	}
-	union := newNearIndex(uniqueNearCandidates(all), minTSNearCopyTokens)
-	index := make(map[string]*nearIndex, len(tsFiles))
+	union := newTSLibrary(uniqueNearCandidates(all), allOne)
+	index := make(map[string]*tsLibrary, len(tsFiles))
 	for _, file := range tsFiles {
 		if id, ok := fileModule[file.Path]; ok {
 			index[file.Path] = byModule[id]
@@ -137,23 +177,19 @@ func libraryTSSourceFile(file *core.FileContext) bool {
 // TypeScript sources only, so a Go file finds none and is AnalyzeGoProject's.
 func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	r.mu.Lock()
-	idx := r.tsFiles[ctx.Path]
+	lib := r.tsFiles[ctx.Path]
 	r.mu.Unlock()
-	if idx.empty() {
+	if lib.empty() {
 		return nil
 	}
 	src := parseTSSource(ctx.Lines)
 	var out []*core.Violation
 	for _, f := range src.funcs {
-		candidate, score, body := idx.best(src.tsNearBody(f, false), func() nearBody { return src.tsNearBody(f, true) })
-		if candidate == nil || ctx.IsSuppressed(f.line, r.Name()) {
+		match, copies, found := lib.match(src, f)
+		if !found || ctx.IsSuppressed(f.line, r.Name()) {
 			continue
 		}
-		match := candidate.fn
-		message := fmt.Sprintf("%s duplicates function %s of library %s (%s) — import %s from %s instead", src.displayName(f), match.name, match.module, match.importPath, match.name, match.packageName)
-		if !slices.Equal(body.Tokens, candidate.body.Tokens) || !slices.Equal(body.Vars, candidate.body.Vars) {
-			message = fmt.Sprintf("%s is a near copy (%d%% alike) of function %s of library %s (%s) — import %s from %s instead", src.displayName(f), int(score*100), match.name, match.module, match.importPath, match.name, match.packageName)
-		}
+		message := fmt.Sprintf("%s %s function %s of library %s (%s) — import %s from %s instead", src.displayName(f), copies, match.name, match.module, match.importPath, match.name, match.packageName)
 		v := r.CreateViolation(ctx.RelPath, f.line, message)
 		v.WithCode(strings.TrimSpace(ctx.GetLine(f.line)))
 		v.WithSuggestion(fmt.Sprintf("Import %s from %s instead of keeping a copy", match.name, match.packageName))
@@ -229,11 +265,12 @@ func libraryTSFunctions(dir string) ([]libraryNearFunction, error) {
 				continue
 			}
 			body := src.tsNearBody(f, true)
-			if len(body.Tokens) < minTSNearCopyTokens {
+			one := src.oneReturnKey(f)
+			if len(body.Tokens) < minTSNearCopyTokens && one == "" {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}
-			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body})
+			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one})
 		}
 	}
 	return out, nil
