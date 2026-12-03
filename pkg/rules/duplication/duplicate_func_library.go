@@ -37,7 +37,9 @@ func init() { rules.Register(NewDuplicateFuncOfLibraryRule()) }
 // body equal token for token, a near copy counts (nearCopyThreshold): one with
 // independent statements swapped, or a method that runs the body of a library
 // function over its own element type. The TypeScript of the project is
-// compared with the exported TypeScript functions those libraries ship.
+// compared with the exported TypeScript functions those libraries ship; a
+// short one counts when it is the same token for token, and so does an object
+// that holds the functions of a library object among its own.
 type DuplicateFuncOfLibraryRule struct {
 	*rules.BaseRule
 	warningWriter   io.Writer
@@ -49,7 +51,7 @@ type DuplicateFuncOfLibraryRule struct {
 	// the Go files, UseProjectFiles reuses them for the TypeScript files.
 	mu        sync.Mutex
 	libraries map[string]*moduleLibrary
-	tsFiles   map[string]*nearIndex
+	tsFiles   map[string]*tsLibraryIndex
 }
 
 // NewDuplicateFuncOfLibraryRule creates the library function duplication rule.

@@ -19,6 +19,25 @@ import (
 
 func (idx *nearIndex) empty() bool { return idx == nil || len(idx.groups) == 0 }
 
+// tsLibraryIndex is the TypeScript functions of the libraries: the ones a near
+// copy is compared with, and the exact forms of the short ones and of the
+// ones that return an object of functions.
+type tsLibraryIndex struct {
+	near  *nearIndex
+	exact *tsExactIndex
+	empty bool
+}
+
+func newTSLibraryIndex(candidates []*nearCandidate) *tsLibraryIndex {
+	var near []*nearCandidate
+	for _, c := range candidates {
+		if len(c.body.Tokens) >= minTSNearCopyTokens {
+			near = append(near, c)
+		}
+	}
+	return &tsLibraryIndex{near: newNearIndex(near, minTSNearCopyTokens), exact: newTSExactIndex(candidates), empty: len(candidates) == 0}
+}
+
 // UseProjectFiles prepares the TypeScript comparison of the root: every
 // TypeScript file is compared with the TypeScript functions of the libraries
 // its Go module requires, or of all modules of the root when it lies in none
@@ -65,15 +84,15 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 		fileModule[file.Path] = id
 	}
 	libraries := r.loadProjectLibraryKeys(modules, allowed, true)
-	byModule := make(map[string]*nearIndex, len(libraries))
+	byModule := make(map[string]*tsLibraryIndex, len(libraries))
 	var all []*nearCandidate
 	for _, id := range slices.Sorted(maps.Keys(libraries)) {
 		lib := libraries[id]
-		byModule[id] = newNearIndex(lib.tsNear, minTSNearCopyTokens, minTSExactCopyTokens)
+		byModule[id] = newTSLibraryIndex(lib.tsNear)
 		all = append(all, lib.tsNear...)
 	}
-	union := newNearIndex(uniqueNearCandidates(all), minTSNearCopyTokens, minTSExactCopyTokens)
-	index := make(map[string]*nearIndex, len(tsFiles))
+	union := newTSLibraryIndex(uniqueNearCandidates(all))
+	index := make(map[string]*tsLibraryIndex, len(tsFiles))
 	for _, file := range tsFiles {
 		if id, ok := fileModule[file.Path]; ok {
 			index[file.Path] = byModule[id]
@@ -139,19 +158,23 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 	r.mu.Lock()
 	idx := r.tsFiles[ctx.Path]
 	r.mu.Unlock()
-	if idx.empty() {
+	if idx == nil || idx.empty {
 		return nil
 	}
 	src := parseTSSource(ctx.Lines)
 	var out []*core.Violation
 	for _, f := range src.funcs {
-		candidate, score, body := idx.best(src.tsNearBody(f, false), func() nearBody { return src.tsNearBody(f, true) })
+		candidate, score, body := idx.near.best(src.tsNearBody(f, false), func() nearBody { return src.tsNearBody(f, true) })
+		whole := candidate != nil && slices.Equal(body.Tokens, candidate.body.Tokens) && slices.Equal(body.Vars, candidate.body.Vars)
+		if candidate == nil {
+			candidate, score, whole = idx.exact.find(src, f, body.Tokens)
+		}
 		if candidate == nil || ctx.IsSuppressed(f.line, r.Name()) {
 			continue
 		}
 		match := candidate.fn
 		message := fmt.Sprintf("%s duplicates function %s of library %s (%s) — import %s from %s instead", src.displayName(f), match.name, match.module, match.importPath, match.name, match.packageName)
-		if !slices.Equal(body.Tokens, candidate.body.Tokens) || !slices.Equal(body.Vars, candidate.body.Vars) {
+		if !whole {
 			message = fmt.Sprintf("%s is a near copy (%d%% alike) of function %s of library %s (%s) — import %s from %s instead", src.displayName(f), int(score*100), match.name, match.module, match.importPath, match.name, match.packageName)
 		}
 		v := r.CreateViolation(ctx.RelPath, f.line, message)
@@ -229,7 +252,8 @@ func libraryTSFunctions(dir string) ([]libraryNearFunction, error) {
 				continue
 			}
 			body := src.tsNearBody(f, true)
-			if len(body.Tokens) < minTSExactCopyTokens {
+			body.Exact = src.libraryExact(f, body.Tokens)
+			if len(body.Tokens) < minTSNearCopyTokens && body.Exact == nil {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}

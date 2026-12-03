@@ -221,6 +221,7 @@ type tsSource struct {
 	funcs     []tsFunc
 	decls     []int
 	shorthand map[int]bool
+	names     *tsNames
 }
 
 func parseTSSource(lines []string) *tsSource {
@@ -231,7 +232,7 @@ func parseTSSource(lines []string) *tsSource {
 	}
 	slices.Sort(s.decls)
 	s.decls = slices.Compact(s.decls)
-	return s
+	return s.withoutTypes()
 }
 
 func tsBrackets(toks []tsToken) []int {
@@ -602,12 +603,7 @@ func (s *tsSource) tsNearBody(f tsFunc, detailed bool) nearBody {
 	w := &tsNearWalker{s: s, b: newNearBodyBuilder(detailed), blocks: []tsBlock{{seed: fnvOffset64, parent: -1}}, scopes: make(map[int]bool)}
 	w.reopen()
 	w.params(f, locals)
-	typeTokens := s.arrowTypeTokens(f)
 	for i := f.bodyOpen + 1; i < f.bodyClose; i++ {
-		w.b.sourceToken = i
-		if typeTokens[i] {
-			continue
-		}
 		tok := s.toks[i]
 		if w.depth == 0 && i > f.bodyOpen+1 && tok.line > s.toks[i-1].line && !w.b.fresh() {
 			w.endStmt()
@@ -619,11 +615,7 @@ func (s *tsSource) tsNearBody(f tsFunc, detailed bool) nearBody {
 		}
 		switch tok.kind {
 		case tsIdent:
-			if typeTokens[i+1] && s.text(i+1) == ":" {
-				w.b.emitVar(locals.number(tok.text), false)
-			} else {
-				i += s.emitName(w.b, i, locals)
-			}
+			i += s.emitName(w.b, i, locals)
 		case tsString:
 			value := tok.text[1:max(1, len(tok.text)-1)]
 			w.b.emitAnchor(`"`+value+`"`, "s:"+value, nearLiteralMask)
@@ -639,170 +631,15 @@ func (s *tsSource) tsNearBody(f tsFunc, detailed bool) nearBody {
 				w.b.emit(tok.text)
 			}
 			w.punct(i)
+			if key, ok := s.parameterDefaults(f, i); ok {
+				w.b.ops[key] = true
+			}
 		}
 		if tok.text == "else" && s.text(i+1) != "{" {
 			w.hold(true)
 		}
 	}
-	body := w.b.finish()
-	body.ObjectCopy = s.tsReturnedObjectCopy(f, body)
-	return body
-}
-
-// arrowTypeTokens marks parameter and result annotations on arrow functions
-// inside a body. They do not affect the code the arrow runs.
-func (s *tsSource) arrowTypeTokens(f tsFunc) []bool {
-	ignored := make([]bool, len(s.toks))
-	markType := func(colon, end int) {
-		for k := colon; k < end; k++ {
-			ignored[k] = true
-		}
-	}
-	for i := f.bodyOpen + 1; i < f.bodyClose; i++ {
-		if s.text(i) != "=>" {
-			continue
-		}
-		close := -1
-		if s.text(i-1) == ")" {
-			close = i - 1
-		} else {
-			// A result annotation is possible only after a parameter list. This
-			// avoids treating the `: y` in `c ? (x) : y => z` as a type.
-			for colon := i - 1; colon > f.bodyOpen && s.text(colon) != ";"; colon-- {
-				if s.text(colon) == ":" && !s.conditionalElse(colon) && s.skipReturnType(colon+1) == i {
-					if s.text(colon-1) == ")" {
-						close = colon - 1
-					}
-					break
-				}
-			}
-		}
-		if close < 0 || s.text(close) != ")" || s.match[close] < 0 {
-			continue
-		}
-		open := s.match[close]
-		if open < f.bodyOpen {
-			continue
-		}
-		for start := open + 1; start < close; {
-			end := start
-			for end < close {
-				if s.text(end) == "," {
-					break
-				}
-				if s.match[end] > end {
-					end = s.match[end]
-				}
-				end++
-			}
-			depth, angle, equals := 0, 0, false
-			for j := start; j < end; j++ {
-				switch s.text(j) {
-				case "(", "[", "{":
-					depth++
-				case ")", "]", "}":
-					depth--
-				case "<":
-					angle++
-				case ">":
-					angle--
-				case "=":
-					if depth == 0 && angle == 0 {
-						equals = true
-					}
-				case ":":
-					if depth == 0 && angle == 0 && !equals {
-						markType(j, end)
-						j = end
-					}
-				}
-			}
-			start = end + 1
-		}
-		if s.text(close+1) == ":" && !s.conditionalElse(close+1) && s.skipReturnType(close+2) == i {
-			markType(close+1, i)
-		}
-	}
-	return ignored
-}
-
-func (s *tsSource) tsReturnedObjectCopy(f tsFunc, body nearBody) *nearObjectCopy {
-	for i := f.bodyOpen + 1; i < f.bodyClose; i++ {
-		if s.text(i) != "return" || s.text(i+1) != "{" || s.match[i+1] <= i+1 {
-			continue
-		}
-		open, close := i+1, s.match[i+1]
-		members := make([]nearObjectMember, 0)
-		starts := []int{open + 1}
-		for j := open + 1; j < close; j++ {
-			if s.match[j] > j {
-				j = s.match[j]
-				continue
-			}
-			if s.text(j) == "," {
-				starts = append(starts, j+1)
-			}
-		}
-		ends := make([]int, len(starts))
-		for n, start := range starts {
-			end := close
-			if n+1 < len(starts) {
-				end = starts[n+1] - 1
-			}
-			ends[n] = end
-			if start >= end {
-				continue
-			}
-			at := start
-			for at+1 < end && (s.text(at) == "*" || slices.Contains([]string{"get", "set", "async"}, s.text(at)) && !slices.Contains([]string{"(", ":", ","}, s.text(at+1))) {
-				at++
-			}
-			key := s.text(at)
-			if s.toks[at].kind == tsString {
-				key = strings.Trim(s.toks[at].text, "'\"` ")
-			}
-			part := nearTokenRoles{Tokens: []string{}, Vars: []int{}}
-			for k, source := range body.SourceTokens {
-				if source < start || source >= end {
-					continue
-				}
-				part.Tokens = append(part.Tokens, body.Tokens[k])
-				vr := -1
-				if k < len(body.Vars) {
-					vr = body.Vars[k]
-				}
-				part.Vars = append(part.Vars, vr)
-			}
-			members = append(members, nearObjectMember{Key: key, Tokens: part})
-		}
-		skeleton := nearTokenRoles{Tokens: []string{}, Vars: []int{}}
-		for k, source := range body.SourceTokens {
-			inside := source > open && source < close
-			memberToken := false
-			for n, start := range starts {
-				if source >= start && source < ends[n] {
-					memberToken = true
-					break
-				}
-			}
-			if inside && s.text(source) == "," {
-				memberToken = true
-			}
-			if inside && memberToken {
-				continue
-			}
-			skeleton.Tokens = append(skeleton.Tokens, body.Tokens[k])
-			vr := -1
-			if k < len(body.Vars) {
-				vr = body.Vars[k]
-			}
-			skeleton.Vars = append(skeleton.Vars, vr)
-		}
-		if len(members) > 0 {
-			return &nearObjectCopy{Skeleton: skeleton, Members: members}
-		}
-	}
-	return nil
+	return w.b.finish()
 }
 
 // params emits the patterns among the parameters of f as a statement before

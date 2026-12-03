@@ -29,13 +29,8 @@ const nearCopyThreshold = 0.8
 // end, so 40 tokens are the 20 nodes of minimumDuplicateBodyNodes; 20
 // TypeScript tokens are a function of two or three statements.
 const (
-	minGoNearCopyTokens  = 40
-	minTSNearCopyTokens  = 20
-	minTSExactCopyTokens = 8
-	// minObjectCopyShare: an object of its own that happens to hold the
-	// members of a library object is not a copy of it when the members make
-	// up less than half of it.
-	minObjectCopyShare = 0.5
+	minGoNearCopyTokens = 40
+	minTSNearCopyTokens = 20
 )
 
 // nearBody is the comparable form of a function body: its normalized token
@@ -46,11 +41,10 @@ const (
 // or carries a value the library function does not is no copy of it however
 // alike the rest is.
 type nearBody struct {
-	Tokens       []string        `json:"tokens"`
-	SourceTokens []int           `json:"source_tokens,omitempty"`
-	ObjectCopy   *nearObjectCopy `json:"object_copy,omitempty"`
-	Stmts        []uint64        `json:"stmts"`
-	Roles        []nearRole      `json:"roles"`
+	Tokens []string   `json:"tokens"`
+	Exact  *tsExact   `json:"exact,omitempty"`
+	Stmts  []uint64   `json:"stmts"`
+	Roles  []nearRole `json:"roles"`
 	// Owners is the statement in Roles every token belongs to, -1 for none;
 	// Vars the number of the variable a token is, nearAnchor for a literal
 	// or the name of a called function, -1 for another token.
@@ -61,21 +55,6 @@ type nearBody struct {
 	Lits   []string `json:"lits"`
 	// Roots is the variable whose field a field variable in Vars reads.
 	Roots map[int]int `json:"roots,omitempty"`
-}
-
-type nearObjectCopy struct {
-	Skeleton nearTokenRoles     `json:"skeleton"`
-	Members  []nearObjectMember `json:"members"`
-}
-
-type nearObjectMember struct {
-	Key    string         `json:"key"`
-	Tokens nearTokenRoles `json:"tokens"`
-}
-
-type nearTokenRoles struct {
-	Tokens []string `json:"tokens"`
-	Vars   []int    `json:"vars"`
 }
 
 // field records that field reads a field of the variable root.
@@ -170,12 +149,11 @@ type nearBodyBuilder struct {
 	roleOf []int
 	// panics are the statements, by their order of opening, that may
 	// panic, and shown the variables their roles show (nearRole.Shows).
-	panics      []int
-	shown       []int
-	sourceToken int
-	calls       map[string]bool
-	ops         map[string]bool
-	lits        map[string]bool
+	panics []int
+	shown  []int
+	calls  map[string]bool
+	ops    map[string]bool
+	lits   map[string]bool
 }
 
 type nearStmt struct {
@@ -193,7 +171,7 @@ const (
 )
 
 func newNearBodyBuilder(detailed bool) *nearBodyBuilder {
-	return &nearBodyBuilder{detailed: detailed, sourceToken: -1, calls: map[string]bool{}, ops: map[string]bool{}, lits: map[string]bool{}}
+	return &nearBodyBuilder{detailed: detailed, calls: map[string]bool{}, ops: map[string]bool{}, lits: map[string]bool{}}
 }
 
 // emit adds a token that is the same in every form of the body.
@@ -269,7 +247,6 @@ func (b *nearBodyBuilder) emitAnchor(tok, value, mask string) { b.add(tok, mask,
 
 func (b *nearBodyBuilder) add(tok, shape, anchor string, vr int) {
 	b.body.Tokens = append(b.body.Tokens, tok)
-	b.body.SourceTokens = append(b.body.SourceTokens, b.sourceToken)
 	if len(b.open) == 0 {
 		if b.detailed {
 			b.body.Vars = append(b.body.Vars, vr)
@@ -1791,37 +1768,15 @@ func newNearCandidate(fn libraryMatch, body nearBody) *nearCandidate {
 // nearIndex groups library functions by the functions they call and their
 // operators: a copy keeps both, so only a group can hold its original.
 type nearIndex struct {
-	groups       map[string][]*nearCandidate
-	shortTokens  map[string][]*nearCandidate
-	objectCopies map[string][]*nearCandidate
-	minTokens    int
-	exactTokens  int
-	threshold    float64
+	groups    map[string][]*nearCandidate
+	minTokens int
 }
 
-func newNearIndex(candidates []*nearCandidate, minTokens int, exact ...int) *nearIndex {
-	exactTokens := minTokens
-	if len(exact) != 0 {
-		exactTokens = exact[0]
-	}
-	idx := &nearIndex{
-		groups:       make(map[string][]*nearCandidate),
-		shortTokens:  make(map[string][]*nearCandidate),
-		objectCopies: make(map[string][]*nearCandidate),
-		minTokens:    minTokens,
-		exactTokens:  exactTokens,
-	}
-	idx.threshold = nearCopyThreshold
+func newNearIndex(candidates []*nearCandidate, minTokens int) *nearIndex {
+	idx := &nearIndex{groups: make(map[string][]*nearCandidate), minTokens: minTokens}
 	for _, c := range candidates {
 		key := c.calls + "\x01" + c.ops
 		idx.groups[key] = append(idx.groups[key], c)
-		if len(c.body.Tokens) >= exactTokens && len(c.body.Tokens) < minTokens {
-			idx.shortTokens[nearTokensKey(c.body.Tokens)] = append(idx.shortTokens[nearTokensKey(c.body.Tokens)], c)
-		}
-		if c.body.ObjectCopy != nil {
-			objectKey := nearObjectCopyKey(c.body.ObjectCopy)
-			idx.objectCopies[objectKey] = append(idx.objectCopies[objectKey], c)
-		}
 	}
 	for key := range idx.groups {
 		slices.SortFunc(idx.groups[key], func(a, b *nearCandidate) int {
@@ -1845,23 +1800,7 @@ func (idx *nearIndex) best(body nearBody, detail func() nearBody) (*nearCandidat
 }
 
 func (idx *nearIndex) bestFiltered(body nearBody, detail func() nearBody, allow func(*nearCandidate) bool) (*nearCandidate, float64, nearBody) {
-	if idx == nil || len(body.Tokens) < idx.exactTokens {
-		return nil, 0, body
-	}
-	if len(body.Tokens) < idx.minTokens {
-		candidates := idx.shortTokens[nearTokensKey(body.Tokens)]
-		if len(candidates) == 0 {
-			return nil, 0, body
-		}
-		body = detail()
-		for _, c := range candidates {
-			if allow != nil && !allow(c) {
-				continue
-			}
-			if slices.Equal(body.Vars, c.body.Vars) {
-				return c, 1, body
-			}
-		}
+	if idx == nil || len(body.Tokens) < idx.minTokens {
 		return nil, 0, body
 	}
 	key := strings.Join(body.Calls, "\x00") + "\x01" + strings.Join(body.Ops, "\x00")
@@ -1876,7 +1815,7 @@ func (idx *nearIndex) bestFiltered(body nearBody, detail func() nearBody, allow 
 			continue
 		}
 		score := nearSimilarity(c, body)
-		if score < idx.threshold || score <= bestScore {
+		if score < nearCopyThreshold || score <= bestScore {
 			continue
 		}
 		if !detailed {
@@ -1886,94 +1825,7 @@ func (idx *nearIndex) bestFiltered(body nearBody, detail func() nearBody, allow 
 			best, bestScore = c, score
 		}
 	}
-	if body.ObjectCopy != nil {
-		candidates := idx.objectCopies[nearObjectCopyKey(body.ObjectCopy)]
-		if len(candidates) != 0 {
-			if !detailed {
-				body, detailed = detail(), true
-			}
-			if body.ObjectCopy == nil {
-				return best, bestScore, body
-			}
-			for _, c := range candidates {
-				if c.body.ObjectCopy == nil || allow != nil && !allow(c) {
-					continue
-				}
-				if !sameNearObjectCopy(c.body.ObjectCopy, body.ObjectCopy) {
-					continue
-				}
-				share := float64(len(c.body.Tokens)) / float64(len(body.Tokens))
-				if share < minObjectCopyShare {
-					continue
-				}
-				best, bestScore = c, share
-			}
-		}
-	}
 	return best, bestScore, body
-}
-
-func nearTokensKey(tokens []string) string { return strings.Join(tokens, "\x00") }
-
-func nearObjectCopyKey(copy *nearObjectCopy) string {
-	if copy == nil {
-		return ""
-	}
-	return nearTokensKey(copy.Skeleton.Tokens)
-}
-
-func sameNearObjectCopy(lib, own *nearObjectCopy) bool {
-	if lib == nil || own == nil {
-		return false
-	}
-	forward, reverse := map[int]int{}, map[int]int{}
-	if !sameNearTokenRoles(lib.Skeleton, own.Skeleton, forward, reverse) {
-		return false
-	}
-	libKeys := map[string]bool{}
-	for _, want := range lib.Members {
-		libKeys[want.Key] = true
-	}
-	matched := 0
-	for _, got := range own.Members {
-		if matched < len(lib.Members) && got.Key == lib.Members[matched].Key &&
-			sameNearTokenRoles(lib.Members[matched].Tokens, got.Tokens, forward, reverse) {
-			matched++
-			continue
-		}
-		// an extra member that may write a member of the library over: a
-		// spread, a computed key, a key of the library once more
-		if got.Key == "..." || got.Key == "[" || libKeys[got.Key] {
-			return false
-		}
-	}
-	return matched == len(lib.Members)
-}
-
-func sameNearTokenRoles(a, b nearTokenRoles, forward, reverse map[int]int) bool {
-	if len(a.Tokens) != len(b.Tokens) || len(a.Vars) != len(a.Tokens) || len(b.Vars) != len(b.Tokens) {
-		return false
-	}
-	for i := range a.Tokens {
-		if a.Tokens[i] != b.Tokens[i] {
-			return false
-		}
-		av, bv := a.Vars[i], b.Vars[i]
-		if av < 0 || bv < 0 {
-			if av != bv {
-				return false
-			}
-			continue
-		}
-		if mapped, ok := forward[av]; ok && mapped != bv {
-			return false
-		}
-		if mapped, ok := reverse[bv]; ok && mapped != av {
-			return false
-		}
-		forward[av], reverse[bv] = bv, av
-	}
-	return true
 }
 
 func subsetOf(sub, set []string) bool {
