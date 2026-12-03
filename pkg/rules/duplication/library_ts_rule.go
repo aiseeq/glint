@@ -69,10 +69,10 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 	var all []*nearCandidate
 	for _, id := range slices.Sorted(maps.Keys(libraries)) {
 		lib := libraries[id]
-		byModule[id] = newNearIndex(lib.tsNear, minTSNearCopyTokens)
+		byModule[id] = newNearIndex(lib.tsNear, minTSNearCopyTokens, minTSExactCopyTokens)
 		all = append(all, lib.tsNear...)
 	}
-	union := newNearIndex(uniqueNearCandidates(all), minTSNearCopyTokens)
+	union := newNearIndex(uniqueNearCandidates(all), minTSNearCopyTokens, minTSExactCopyTokens)
 	index := make(map[string]*nearIndex, len(tsFiles))
 	for _, file := range tsFiles {
 		if id, ok := fileModule[file.Path]; ok {
@@ -229,7 +229,7 @@ func libraryTSFunctions(dir string) ([]libraryNearFunction, error) {
 				continue
 			}
 			body := src.tsNearBody(f, true)
-			if len(body.Tokens) < minTSNearCopyTokens {
+			if len(body.Tokens) < minTSExactCopyTokens {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}

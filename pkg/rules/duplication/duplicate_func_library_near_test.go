@@ -613,6 +613,110 @@ func TestDuplicateFuncOfLibraryTypeScriptCopyUnderOtherName(t *testing.T) {
 	}
 }
 
+func TestDuplicateFuncOfLibraryTypeScriptShortExactCopy(t *testing.T) {
+	lib := `export function formatProjectDate(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+`
+	copy := `function payprovDate(value: Date): string {
+  return value.toISOString().slice(0, 10)
+}
+`
+	violations := tsLibraryFilesFindings(t, map[string]string{"index.ts": lib, "package.json": `{"name":"@owner/lib"}`}, "frontend/date.ts", "backend", copy)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "payprovDate duplicates function formatProjectDate")
+	for _, neighbor := range []string{
+		`function payprovDate(value: Date): string { return value.toUTCString().slice(0, 10) }`,
+		`function payprovDate(value: Date): string { return value.toISOString().slice(0, 8) }`,
+	} {
+		assert.Empty(t, tsLibraryFilesFindings(t, map[string]string{"index.ts": lib, "package.json": `{"name":"@owner/lib"}`}, "frontend/date.ts", "backend", neighbor))
+	}
+}
+
+func TestDuplicateFuncOfLibraryTypeScriptTypedObjectCopy(t *testing.T) {
+	lib := `export function makeProjectStorage() {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value) },
+    removeItem: (key) => { values.delete(key) },
+  }
+}
+`
+	copy := `const payprovStorage = (() => {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key: string): string | null => values.get(key) ?? null,
+    setItem: (key: string, value: string): void => { values.set(key, value) },
+    removeItem: (key: string): void => { values.delete(key) },
+    clear: (): void => { values.clear() },
+    hasToken: (token: string): boolean => [...values.values()].some(value => value.includes(token)),
+  }
+})()
+`
+	violations := tsLibraryFilesFindings(t, map[string]string{"index.ts": lib, "package.json": `{"name":"@owner/lib"}`}, "frontend/storage.ts", "backend", copy)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "function makeProjectStorage")
+	untyped := strings.NewReplacer(": string | null", "", ": string", "", ": void", "", ": boolean", "").Replace(copy)
+	violations = tsLibraryFilesFindings(t, map[string]string{"index.ts": lib, "package.json": `{"name":"@owner/lib"}`}, "frontend/storage.ts", "backend", untyped)
+	require.Len(t, violations, 1, "an extra member is independent of type annotations")
+	assert.NotContains(t, violations[0].Message, "100% alike", "two members of five are not in the library")
+	var payprovOwnMembers strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&payprovOwnMembers, "    own%d: (key) => values.get(key + '%d') ?? values.get('%d'),\n", i, i, i)
+	}
+	neighbors := map[string]string{
+		"P1 reordered members": strings.Replace(untyped, "getItem: (key) => values.get(key) ?? null,\n    setItem: (key, value) => { values.set(key, value) },\n    removeItem: (key) => { values.delete(key) },", "setItem: (key, value) => { values.set(key, value) },\n    getItem: (key) => values.get(key) ?? null,\n    removeItem: (key) => { values.delete(key) },", 1),
+		"P2 extra guard":       strings.Replace(untyped, "values.set(key, value)", "if (key.length === 0) return\n      values.set(key, value)", 1),
+		"P3 swapped arguments": strings.Replace(untyped, "values.set(key, value)", "values.set(value, key)", 1),
+		"different result":     strings.Replace(untyped, "values.get(key) ?? null", "values.get(key) ?? ''", 1),
+		"spread overrides":     strings.Replace(untyped, "    clear: () => { values.clear() },", "    ...payprovOverrides,", 1),
+		"later key overrides":  strings.Replace(untyped, "    clear: () => { values.clear() },", "    setItem: (key, value) => { values.set(key, value + '!') },", 1),
+		"mostly own members":   strings.Replace(untyped, "    clear: () => { values.clear() },", payprovOwnMembers.String(), 1),
+		"missing member":       strings.Replace(untyped, "    removeItem: (key) => { values.delete(key) },\n", "", 1),
+		"getter overrides":     strings.Replace(untyped, "    clear: () => { values.clear() },", "    get setItem() { return null },", 1),
+		"computed key":         strings.Replace(untyped, "    clear: () => { values.clear() },", "    [payprovKey]: () => null,", 1),
+	}
+	for name, neighbor := range neighbors {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, tsLibraryFilesFindings(t, map[string]string{"index.ts": lib, "package.json": `{"name":"@owner/lib"}`}, "frontend/storage.ts", "backend", neighbor))
+		})
+	}
+}
+
+func TestTSArrowTypeAnnotationsDoNotEraseExpressionTokens(t *testing.T) {
+	cases := []struct {
+		source string
+		want   []string
+		absent string
+	}{
+		{`function payprovConditional(c, x, y) { return c ? (x) : y => y }`, []string{"?", "(", ")", ":", "=>"}, ""},
+		{`function payprovDefault(c) { return (a = c ? 1 : 2) => a }`, []string{"=", "?", "1", ":", "2", "=>"}, ""},
+		{`function payprovDestructure() { return ({ a: b }: T) => b }`, []string{"a", ":", "$L", "=>"}, "T"},
+	}
+	for _, tc := range cases {
+		source := tc.source
+		src := parseTSSource(strings.Split(source, "\n"))
+		require.NotEmpty(t, src.funcs)
+		body := src.tsNearBody(src.funcs[0], true)
+		for _, token := range tc.want {
+			assert.Contains(t, body.Tokens, token, source)
+		}
+		if tc.absent != "" {
+			assert.NotContains(t, body.Tokens, tc.absent, source)
+		}
+		if strings.Contains(source, "payprovConditional") {
+			locals := 0
+			for _, token := range body.Tokens {
+				if token == "$L" {
+					locals++
+				}
+			}
+			assert.Equal(t, 4, locals, source)
+		}
+	}
+}
+
 // Lines that set the fields in the reverse order, each with a call, are no
 // copy: nothing proves them independent.
 func TestDuplicateFuncOfLibraryTypeScriptStatementsInReverseOrder(t *testing.T) {
