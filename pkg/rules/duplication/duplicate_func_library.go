@@ -754,7 +754,7 @@ func typeChildren(typ types.Type) []types.Type {
 // package needs no check of its own: no library function is such a call.
 func nearCopyCandidate(fd *ast.FuncDecl, info *types.Info) bool {
 	if fd.Recv == nil {
-		return IsDuplicateFuncBodyCandidate(fd, info) || shortReassignedParameterCandidate(fd, info)
+		return hasDuplicateFuncBody(fd, info) || shortReassignedParameterCandidate(fd, info)
 	}
 	if fd.Body == nil || fd.Name == nil || fd.Type == nil || fd.Type.Params == nil || info == nil {
 		return false
@@ -1282,7 +1282,7 @@ func addLibraryFunction(entry *libraryCacheEntry, pkg *packages.Package, fd *ast
 			entry.Inline = append(entry.Inline, fn)
 		}
 	}
-	if fd.Name == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil || fd.Type.Params.NumFields() == 0 || !includeUnexported && !fd.Name.IsExported() || delegates(fd.Body, pkg.TypesInfo, pkg.Types) {
+	if fd.Name == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil || fd.Name.Name == "init" || fd.Name.Name == "_" || !includeUnexported && !fd.Name.IsExported() || delegates(fd.Body, pkg.TypesInfo, pkg.Types) {
 		return
 	}
 	fn, ok := pkg.TypesInfo.Defs[fd.Name].(*types.Func)

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/duplication"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -166,7 +167,25 @@ func defaultHeaders() map[string]string {
 	}
 	return h
 }`
-	assert.Equal(t, []int{4}, rulestest.GoFileRuleLines(t, NewMirrorCommentCopyRule(), "src/defaults.go", source))
+	ctx := typedGoFile(t, "src/defaults.go", source)
+	assert.False(t, duplication.IsDuplicateFuncBodyCandidate(ctx.GoAST.Decls[0].(*ast.FuncDecl), ctx.GoTypesInfo))
+	violations := NewMirrorCommentCopyRule().AnalyzeFile(ctx)
+	if assert.Len(t, violations, 1) {
+		assert.Equal(t, 4, violations[0].Line)
+	}
+}
+
+// typedGoFile is a file of one package with its types.
+func typedGoFile(t *testing.T, path, source string) *core.FileContext {
+	t.Helper()
+	ctx := rulestest.GoFile(t, path, source)
+	ctx.GoTypesInfo = &types.Info{
+		Defs: make(map[*ast.Ident]types.Object),
+		Uses: make(map[*ast.Ident]types.Object),
+	}
+	_, err := (&types.Config{}).Check("example.com/api", ctx.GoFileSet, []*ast.File{ctx.GoAST}, ctx.GoTypesInfo)
+	assert.NoError(t, err)
+	return ctx
 }
 
 func TestMirrorCommentCopyGoBodyCandidateRemainsWithBodyRule(t *testing.T) {
@@ -187,15 +206,8 @@ func derive(n int) bool {
 	}
 	return value > 0
 }`
-	ctx := rulestest.GoFile(t, "src/stream.go", source)
-	info := &types.Info{
-		Defs: make(map[*ast.Ident]types.Object),
-		Uses: make(map[*ast.Ident]types.Object),
-	}
-	_, err := (&types.Config{}).Check("example.com/api", ctx.GoFileSet, []*ast.File{ctx.GoAST}, info)
-	assert.NoError(t, err)
-	ctx.GoTypesInfo = info
-	assert.True(t, duplication.IsDuplicateFuncBodyCandidate(ctx.GoAST.Decls[0].(*ast.FuncDecl), info))
+	ctx := typedGoFile(t, "src/stream.go", source)
+	assert.True(t, duplication.IsDuplicateFuncBodyCandidate(ctx.GoAST.Decls[0].(*ast.FuncDecl), ctx.GoTypesInfo))
 	assert.Empty(t, NewMirrorCommentCopyRule().AnalyzeFile(ctx))
 }
 
