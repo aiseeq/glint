@@ -1,12 +1,21 @@
 package shellrules
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // A word with a command substitution, $(...) or backquotes, is one word even
 // with blanks inside, so env NAME=$(id -u) curl runs curl. A -- that is the
 // value of a sudo option does not end its options, but sudo, like its
 // parse_args.c, takes no VAR=value after a word -- and runs that word.
 func TestShellWrapperSubstitutionWords(t *testing.T) {
+	for _, words := range [][]string{{"sudo", "--", "FOO=1", "curl"}, {"sudo", "--", "-n", "curl"}} {
+		next, runs := skipSudoWrapper(words, 0)
+		if next != 2 || !runs {
+			t.Errorf("skipSudoWrapper(%q) = (%d, %t), want (2, true)", words, next, runs)
+		}
+	}
 	shellWanted(t, "shell-failure-fallback-value", "wrap.sh", `#!/bin/bash
 a=$(env UID_=$(id -u) curl -s http://x || echo 0) # want
 b=$(env H=$(hostname -s) ssh h true || echo 0) # want
@@ -47,13 +56,18 @@ sudo -u "--" FOO=1 grep x /f | grep -q y || true # want
 sudo "\--" grep x /f | grep -q y || true # want
 sudo -u $'--' FOO=1 grep x /f | grep -q y || true # want
 `)
-	shellWanted(t, "shell-status-of-pipe-tail", "tail.sh", `#!/bin/bash
-sudo -u -- -n git log | sort # want
-sudo -u "--" FOO=1 git log | sort
-sudo '\--' git log | sort
-sudo "\--" git log | sort
-sudo "'--'" git log | sort
-sudo -u '\--' FOO=1 git log | sort # want
-sudo $'--' git log | sort # want
-`)
+	// each wrapper form as the last command of a script of its own: the
+	// script returns the status of the pipeline only there
+	for i, line := range []string{
+		"sudo -u -- -n git log | sort # want",
+		"sudo -u \"--\" FOO=1 git log | sort",
+		"sudo '\\--' git log | sort",
+		"sudo \"\\--\" git log | sort",
+		"sudo \"'--'\" git log | sort",
+		"sudo -u '\\--' FOO=1 git log | sort # want",
+		"sudo $'--' git log | sort # want",
+	} {
+		shellWanted(t, "shell-status-of-pipe-tail", fmt.Sprintf("tail%d.sh", i), "#!/bin/bash\n"+line+"\n")
+	}
+	shellWanted(t, "shell-status-of-pipe-tail", "tail-after-double-dash.sh", "#!/bin/bash\nsudo -u -- FOO=1 git log | sort\nsudo -- -n curl -s http://x | grep -q x\n")
 }

@@ -323,12 +323,19 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 			continue
 		}
 		// A later list command replaces this pipeline's status.
-		rawRest := strings.Trim(patternkit.WithoutComment(pipelineRestHead(tailWordsAfterCR(unit.Text[p.end:]))), " \t\n")
+		restText := tailWordsAfterCR(unit.Text[p.end:])
+		rawHead := pipelineRestHead(restText)
+		withoutComment := patternkit.WithoutComment(rawHead)
+		rawRest := strings.Trim(withoutComment, " \t\n")
 		if strings.HasPrefix(rawRest, "&") {
 			continue // a background pipeline does not determine the script status
 		}
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
-		if laterShellCommand(rest) && !strings.HasPrefix(rest, ">") || pipestatus >= p.end {
+		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
+		if len(withoutComment) != len(rawHead) {
+			later = commandAfterPipelineComment(facts.tree, p.start)
+		}
+		if later || pipestatus >= p.end {
 			continue
 		}
 		line := graftCommandLine(src, unit, p.start, producer)
@@ -429,8 +436,8 @@ func lastAssignmentValueSubstitution(word *syntax.Word) *syntax.CmdSubst {
 
 // pipelineRestHead returns the head of the text after a pipeline that
 // decides what follows it: list operators and blanks up to the first other
-// byte, which starts a command, a redirection or a comment. The rest of the text decides
-// nothing, and reading it for every pipeline would take time square in the
+// byte, which starts a command, a redirection or a comment. The rest of the
+// text decides nothing, and reading it for every pipeline would take time square in the
 // length of a script.
 func pipelineRestHead(rest string) string {
 	for i := 0; i < len(rest); i++ {
@@ -451,6 +458,91 @@ func pipelineRestHead(rest string) string {
 // blanks separate words in bash: a Unicode space is a word, a command.
 func laterShellCommand(text string) bool {
 	return strings.Trim(text, ";&| \t\n") != ""
+}
+
+// commandAfterPipelineComment reports a command that runs after the pipeline
+// and replaces its status: one after the pipeline in its list of statements,
+// after the compound command the list is in, or after the || that follows it.
+// The body of a function and a command substitution have a status of their
+// own, whatever runs after them.
+func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
+	later := false
+	inList := func(stmts []*syntax.Stmt) {
+		for i, stmt := range stmts {
+			if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
+				later = !handsOnStatus(stmts[i+1])
+			}
+		}
+	}
+	inList(tree.Stmts)
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if _, ok := node.(*syntax.File); ok {
+			return true
+		}
+		if node == nil || !containsOffset(node, pipelineStart) {
+			return false
+		}
+		switch x := node.(type) {
+		case *syntax.Block:
+			inList(x.Stmts)
+		case *syntax.Subshell:
+			inList(x.Stmts)
+		case *syntax.IfClause:
+			inList(x.Then)
+		case *syntax.WhileClause:
+			inList(x.Do)
+		case *syntax.ForClause:
+			inList(x.Do)
+		case *syntax.CaseItem:
+			inList(x.Stmts)
+		case *syntax.FuncDecl:
+			later = false
+		case *syntax.CmdSubst:
+			later = false
+			inList(x.Stmts)
+		case *syntax.ProcSubst:
+			inList(x.Stmts)
+		case *syntax.BinaryCmd:
+			if x.Op == syntax.OrStmt && containsOffset(x.X, pipelineStart) {
+				later = !handsOnStatus(x.Y)
+			}
+		}
+		return true
+	})
+	return later
+}
+
+func containsOffset(node syntax.Node, offset int) bool {
+	return offset >= int(node.Pos().Offset()) && offset < int(node.End().Offset())
+}
+
+// handsOnStatus reports a statement that ends the script or the function with
+// the status of the command before it, or keeps that status for later: a bare
+// exit or return, or one of $?, and an assignment of $?.
+func handsOnStatus(stmt *syntax.Stmt) bool {
+	switch x := stmt.Cmd.(type) {
+	case *syntax.DeclClause:
+		return readsStatus(x)
+	case *syntax.CallExpr:
+		if len(x.Args) == 0 {
+			return readsStatus(x)
+		}
+		name := x.Args[0].Lit()
+		return (name == "exit" || name == "return") && (len(x.Args) == 1 || readsStatus(x))
+	}
+	return false
+}
+
+// readsStatus reports $? in a command.
+func readsStatus(cmd syntax.Command) bool {
+	found := false
+	syntax.Walk(cmd, func(node syntax.Node) bool {
+		if param, ok := node.(*syntax.ParamExp); ok && param.Param.Value == "?" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {

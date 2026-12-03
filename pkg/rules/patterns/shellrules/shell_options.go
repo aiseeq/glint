@@ -578,8 +578,19 @@ func readScriptOptions(src *patternkit.ShellSource) *scriptOptions {
 // a few times, and the text after it gets the state the prefix leaves.
 func parseShellOptions(text string, initial optionState) (*syntax.File, *shellOptions) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	tree := file
+	if strings.Contains(text, "\r") {
+		// The parser takes CR for a blank, and Bash for a character of a word.
+		tree = parseShellUnit(strings.ReplaceAll(text, "\r", "x"))
+	}
 	if err == nil {
-		return file, newShellOptions(file, initial)
+		return tree, newShellOptions(file, initial)
+	}
+	if tree != nil {
+		// A CR that ends a line is part of no option the set of it may name.
+		if lines := parseShellUnit(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", " \n"), "\r", "x")); lines != nil {
+			return tree, newShellOptions(lines, initial)
+		}
 	}
 	prefix := text
 	for range 3 {
