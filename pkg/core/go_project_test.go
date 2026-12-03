@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -203,7 +204,8 @@ func TestDeclarationForObjectTrimpathLookupScalesWithDeclarations(t *testing.T) 
 		}
 	}
 	require.NotNil(t, field)
-	started := time.Now()
+	var before syscall.Rusage
+	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &before))
 	var resolvedFile *FileContext
 	var resolved types.Object
 	for range 1000 {
@@ -211,11 +213,13 @@ func TestDeclarationForObjectTrimpathLookupScalesWithDeclarations(t *testing.T) 
 		resolvedFile, resolved, err = project.DeclarationForObject(field)
 		require.NoError(t, err)
 	}
-	elapsed := time.Since(started)
+	var after syscall.Rusage
+	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &after))
+	elapsed := time.Duration(after.Utime.Nano() + after.Stime.Nano() - before.Utime.Nano() - before.Stime.Nano())
 	t.Logf("%d declarations, 1000 lookups: %s", fieldCount, elapsed)
 	assert.Equal(t, "shared/many.go", resolvedFile.RelPath)
 	assert.Equal(t, "Field4799", resolved.Name())
-	assert.Less(t, elapsed, time.Second)
+	assert.Less(t, elapsed, 500*time.Millisecond)
 }
 
 func writeGoModule(t *testing.T, files map[string]string) (string, []*FileContext) {

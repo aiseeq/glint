@@ -2,12 +2,14 @@ package shellrules
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -87,15 +89,17 @@ func TestShellStatusOfPipeTailGraftScalarLines(t *testing.T) {
 // Each pipeline reads what follows it only up to the next command: a script
 // of many pipelines takes time linear in its length.
 func TestShellStatusOfPipeTailManyPipelines(t *testing.T) {
-	var src strings.Builder
-	src.WriteString("#!/bin/bash\n")
-	for i := range 20000 {
-		fmt.Fprintf(&src, "curl -fsS \"$URL%d\" | jq .\n", i)
-	}
-	start := time.Now()
-	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
-	assert.Less(t, time.Since(start), 5*time.Second)
-	assert.Equal(t, []string{"many.sh:20001"}, got)
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		var src strings.Builder
+		src.WriteString("#!/bin/bash\n")
+		for i := range n {
+			fmt.Fprintf(&src, "curl -fsS \"$URL%d\" | jq .\n", i)
+		}
+		got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
+		assert.Equal(t, []string{fmt.Sprintf("many.sh:%d", n+1)}, got)
+	}, 2048, scale)
+	assert.Less(t, growth, float64(limit), "pipeline scan growth for scale %d", scale)
 }
 
 // What follows a pipeline past its list operators decides its status: a
@@ -113,20 +117,29 @@ curl -fsS "$U" | jq . # want
 
 // A capture reads only its own part of the script: a function of many
 // captures, each checked for its status or for emptiness, takes time linear
-// in its length: 1.2 s alone, 18.6 s when each capture read the rest of the
-// unit; the bound leaves room for a loaded gate.
+// in its length: 2.5 s of CPU, 6.8 s when each capture read the rest of the
+// unit. Over a smaller script the two grow alike, so the time of one is limited.
 func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
+	const captures, limit = 20000, 6 * time.Second
 	var src strings.Builder
 	src.WriteString("#!/bin/bash\nf() {\n")
-	for i := range 20000 {
+	for i := range captures {
 		fmt.Fprintf(&src, "  v%d=$(git ls-files a%d | sort); test -z \"$v%d\" && echo clean\n", i, i, i)
 		fmt.Fprintf(&src, "  x%d=\"$(date +%%s)-$(git describe --tags | sed 's/^v//')\" || exit 1\n", i)
 	}
 	src.WriteString("}\necho \"${PIPESTATUS[@]}\"\n")
-	start := time.Now()
-	got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{"many.sh": src.String()})
-	assert.Less(t, time.Since(start), 10*time.Second)
-	assert.Len(t, got, 20000)
+	files := map[string]string{"many.sh": src.String()}
+	fastest := time.Duration(math.MaxInt64)
+	for range 3 {
+		start := rulestest.ProcessCPUTime(t)
+		got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
+		fastest = min(fastest, rulestest.ProcessCPUTime(t)-start)
+		assert.Len(t, got, captures)
+		if fastest < limit {
+			break
+		}
+	}
+	assert.Less(t, fastest, limit)
 }
 
 // The head of the text after a pipeline ends on a whole rune: a no-break

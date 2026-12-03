@@ -5,7 +5,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -679,17 +678,19 @@ func TestSpreadsheetRawDoubleSignificantLocalConst15IsNormalization(t *testing.T
 }
 
 func TestSpreadsheetRawDoubleSignificantExpansionDoesNotBranch(t *testing.T) {
-	var chain strings.Builder
-	chain.WriteString("v0 := 1\n")
-	for i := 1; i <= 10; i++ {
-		terms := make([]string, 10)
-		for j := range terms {
-			terms[j] = fmt.Sprintf("v%d", i-1)
+	const scale, limit = 2, 8
+	growth := rulestest.GrowthAtScale(t, func(k int) {
+		var chain strings.Builder
+		chain.WriteString("v0 := 1\n")
+		for i := 1; i <= k; i++ {
+			terms := make([]string, 10)
+			for j := range terms {
+				terms[j] = fmt.Sprintf("v%d", i-1)
+			}
+			fmt.Fprintf(&chain, "v%d := %s\n", i, strings.Join(terms, " + "))
 		}
-		fmt.Fprintf(&chain, "v%d := %s\n", i, strings.Join(terms, " + "))
-	}
-	files := map[string]string{
-		"sheet/read.go": `package sheet
+		files := map[string]string{
+			"sheet/read.go": `package sheet
 import (
 	"github.com/shopspring/decimal"
 	"github.com/xuri/excelize/v2"
@@ -697,19 +698,15 @@ import (
 func read(rows *excelize.Rows) {
 	cells, _ := rows.Columns(excelize.Options{RawCellValue: true})
 	value, _ := decimal.NewFromString(cells[0])
-` + chain.String() + `	_ = value.Round(int32(v10))
-}
-`,
-		"third_party/decimal/decimal.go": spreadsheetDecimalStub(),
-	}
-	project := spreadsheetProject(t, files)
-	start := time.Now()
-	violations, err := NewSpreadsheetRawDoubleParsedAsExactDecimalRule().AnalyzeGoProject(project)
-	elapsed := time.Since(start)
-	require.NoError(t, err)
-	assert.NotEmpty(t, patterntest.FoundLines(violations))
-	t.Logf("rule analysis for k=10 expansion: %s", elapsed)
-	assert.Less(t, elapsed, 100*time.Millisecond)
+` + chain.String() + fmt.Sprintf("\t_ = value.Round(int32(v%d))\n}\n", k),
+			"third_party/decimal/decimal.go": spreadsheetDecimalStub(),
+		}
+		project := spreadsheetProject(t, files)
+		violations, err := NewSpreadsheetRawDoubleParsedAsExactDecimalRule().AnalyzeGoProject(project)
+		require.NoError(t, err)
+		assert.NotEmpty(t, patterntest.FoundLines(violations))
+	}, 3, scale)
+	assert.Less(t, growth, float64(limit), "expansion analysis growth for scale %d", scale)
 }
 
 func spreadsheetDecimalStub() string {

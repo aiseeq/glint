@@ -3,7 +3,6 @@ package shellrules
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
@@ -52,16 +51,18 @@ kill $PPID # want
 
 // Many here-documents inside one substitution are read in linear time.
 func TestSignalImplicitTargetManyHeredocsInSubstitutionLinear(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("x=$(\n")
-	for range 6600 {
-		b.WriteString("cat <<EOF\nline\nEOF\n")
-	}
-	b.WriteString(")\nkill 0\n")
-	lines := strings.Split(b.String(), "\n")
-	inputs := textInputs(lines, func(i int) int { return i + 1 })
-	start := rulestest.ProcessCPUTime(t)
-	got := scanSignalLines(inputs, false)
-	assert.Less(t, rulestest.ProcessCPUTime(t)-start, 3*time.Second)
-	assert.Equal(t, []int{len(lines) - 1}, got)
+	const scale, limit = 8, 24
+	growth := rulestest.GrowthAtScale(t, func(n int) {
+		var b strings.Builder
+		b.WriteString("x=$(\n")
+		for range n {
+			b.WriteString("cat <<EOF\nline\nEOF\n")
+		}
+		b.WriteString(")\nkill 0\n")
+		lines := strings.Split(b.String(), "\n")
+		inputs := textInputs(lines, func(i int) int { return i + 1 })
+		got := scanSignalLines(inputs, false)
+		assert.Equal(t, []int{len(lines) - 1}, got)
+	}, 256, scale)
+	assert.Less(t, growth, float64(limit), "heredoc scan growth for scale %d", scale)
 }
