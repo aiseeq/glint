@@ -460,128 +460,82 @@ func laterShellCommand(text string) bool {
 	return strings.Trim(text, ";&| \t\n") != ""
 }
 
-// commandAfterPipelineComment checks the command after a trailing comment.
-// WithoutComment identifies the actual comment boundary, including quotes
-// and hashes that are not the start of a word.
+// commandAfterPipelineComment reports a command that runs after the pipeline
+// and replaces its status: one after the pipeline in its list of statements,
+// or after the compound command the list is in. The body of a function and a
+// command substitution have a status of their own, whatever runs after them.
 func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
-	return shellListHasLaterCommand(tree.Stmts, pipelineStart, false)
-}
-
-// shellListHasLaterCommand follows the statement list that contains a
-// pipeline through compound commands. It counts a following statement after
-// the compound, but does not cross a function declaration (whose body is not
-// executed by declaring it) or a command substitution.
-func shellListHasLaterCommand(stmts []*syntax.Stmt, pipelineStart int, outerLater bool) bool {
-	for i, stmt := range stmts {
-		if stmt == nil || pipelineStart < int(stmt.Pos().Offset()) || pipelineStart >= int(stmt.End().Offset()) {
-			continue
-		}
-		later := outerLater
-		if i+1 < len(stmts) {
-			later = !handsOnStatus(stmts[i+1])
-		}
-		if nested, found := shellCompoundListHasLater(stmt.Cmd, pipelineStart, later); found {
-			return nested
-		}
-		return later
-	}
-	return false
-}
-
-// handsOnStatus reports a bare exit or return, or one of $?: it ends the
-// script or the function with the status of the command before it.
-func handsOnStatus(stmt *syntax.Stmt) bool {
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 || len(call.Args) > 2 || len(call.Assigns) > 0 {
-		return false
-	}
-	if name := call.Args[0].Lit(); name != "exit" && name != "return" {
-		return false
-	}
-	if len(call.Args) == 1 {
-		return true
-	}
-	if len(call.Args[1].Parts) != 1 {
-		return false
-	}
-	param, ok := call.Args[1].Parts[0].(*syntax.ParamExp)
-	return ok && param.Param.Value == "?"
-}
-
-func shellCompoundListHasLater(cmd syntax.Command, pipelineStart int, outerLater bool) (bool, bool) {
-	contains := func(node syntax.Node) bool {
-		return pipelineStart >= int(node.Pos().Offset()) && pipelineStart < int(node.End().Offset())
-	}
-	switch x := cmd.(type) {
-	case *syntax.Block:
-		if contains(x) {
-			return shellListHasLaterCommand(x.Stmts, pipelineStart, outerLater), true
-		}
-	case *syntax.Subshell:
-		if contains(x) {
-			return shellListHasLaterCommand(x.Stmts, pipelineStart, outerLater), true
-		}
-	case *syntax.IfClause:
-		if contains(x) {
-			for clause := x; clause != nil; clause = clause.Else {
-				if shellListContains(clause.Then, pipelineStart) {
-					return shellListHasLaterCommand(clause.Then, pipelineStart, outerLater), true
-				}
+	later := false
+	inList := func(stmts []*syntax.Stmt) {
+		for i, stmt := range stmts {
+			if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
+				later = !handsOnStatus(stmts[i+1])
 			}
 		}
-	case *syntax.WhileClause:
-		if contains(x) {
-			if shellListContains(x.Do, pipelineStart) {
-				return shellListHasLaterCommand(x.Do, pipelineStart, outerLater), true
-			}
-		}
-	case *syntax.ForClause:
-		if contains(x) && shellListContains(x.Do, pipelineStart) {
-			return shellListHasLaterCommand(x.Do, pipelineStart, outerLater), true
-		}
-	case *syntax.CaseClause:
-		if contains(x) {
-			for _, item := range x.Items {
-				if shellListContains(item.Stmts, pipelineStart) {
-					return shellListHasLaterCommand(item.Stmts, pipelineStart, outerLater), true
-				}
-			}
-		}
-	case *syntax.FuncDecl:
-		if contains(x) {
-			return shellCompoundListHasLater(x.Body.Cmd, pipelineStart, false)
-		}
 	}
-	if later, found := commandSubstitutionLater(cmd, pipelineStart); found {
-		return later, true
-	}
-	return false, false
-}
-
-func shellListContains(stmts []*syntax.Stmt, pipelineStart int) bool {
-	for _, stmt := range stmts {
-		if stmt != nil && pipelineStart >= int(stmt.Pos().Offset()) && pipelineStart < int(stmt.End().Offset()) {
+	inList(tree.Stmts)
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if _, ok := node.(*syntax.File); ok {
 			return true
 		}
+		if node == nil || !containsOffset(node, pipelineStart) {
+			return false
+		}
+		switch x := node.(type) {
+		case *syntax.Block:
+			inList(x.Stmts)
+		case *syntax.Subshell:
+			inList(x.Stmts)
+		case *syntax.IfClause:
+			inList(x.Then)
+		case *syntax.WhileClause:
+			inList(x.Do)
+		case *syntax.ForClause:
+			inList(x.Do)
+		case *syntax.CaseItem:
+			inList(x.Stmts)
+		case *syntax.FuncDecl:
+			later = false
+		case *syntax.CmdSubst:
+			later = false
+			inList(x.Stmts)
+		}
+		return true
+	})
+	return later
+}
+
+func containsOffset(node syntax.Node, offset int) bool {
+	return offset >= int(node.Pos().Offset()) && offset < int(node.End().Offset())
+}
+
+// handsOnStatus reports a statement that ends the script or the function with
+// the status of the command before it, or keeps that status for later: a bare
+// exit or return, or one of $?, and an assignment of $?.
+func handsOnStatus(stmt *syntax.Stmt) bool {
+	switch x := stmt.Cmd.(type) {
+	case *syntax.DeclClause:
+		return readsStatus(x)
+	case *syntax.CallExpr:
+		if len(x.Args) == 0 {
+			return readsStatus(x)
+		}
+		name := x.Args[0].Lit()
+		return (name == "exit" || name == "return") && (len(x.Args) == 1 || readsStatus(x))
 	}
 	return false
 }
 
-func commandSubstitutionLater(cmd syntax.Command, pipelineStart int) (bool, bool) {
-	var later bool
+// readsStatus reports $? in a command.
+func readsStatus(cmd syntax.Command) bool {
 	found := false
 	syntax.Walk(cmd, func(node syntax.Node) bool {
-		switch x := node.(type) {
-		case *syntax.CmdSubst:
-			if pipelineStart >= int(x.Pos().Offset()) && pipelineStart < int(x.End().Offset()) {
-				later = shellListHasLaterCommand(x.Stmts, pipelineStart, false)
-				found = true
-				return false
-			}
+		if param, ok := node.(*syntax.ParamExp); ok && param.Param.Value == "?" {
+			found = true
 		}
 		return !found
 	})
-	return later, found
+	return found
 }
 
 func capturedProducerPipesFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
