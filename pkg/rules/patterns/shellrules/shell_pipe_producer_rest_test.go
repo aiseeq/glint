@@ -214,6 +214,8 @@ func TestShellStatusOfPipeTailCommentThenLine(t *testing.T) {
 		"block-comment-command.sh":       "#!/bin/bash\n{ curl -fsS u | jq . # c\necho x; }\n",
 		"subshell-comment-command.sh":    "#!/bin/bash\n( curl -fsS u | jq . # c\necho x\n)\n",
 		"subst-comment-command.sh":       "#!/bin/bash\nx=$(curl -fsS u | jq . # c\necho x\n)\n",
+		"subst-list-then-command.sh":     "#!/bin/bash\ncat <(curl -fsS u | jq . # c\n)\necho x\n",
+		"crlf-exit-group.sh":             "#!/bin/bash\ncurl -fsS u | jq . # c\r\nexit\r\n{ :\r# c; }\n",
 	} {
 		assert.Empty(t, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{name: script}), name)
 	}
@@ -235,6 +237,8 @@ func TestShellStatusOfPipeTailCommentThenLine(t *testing.T) {
 		script string
 		line   int
 	}{
+		"or-exit-then.sh":  {"#!/bin/bash\n{ curl -fsS u | jq . # c\n} || exit\necho x\n", 2},
+		"crlf-offsets.sh":  {"#!/bin/bash\n" + strings.Repeat(":\r\n", 60) + "curl -fsS u | jq . # c\nexit\nset -o pipefail\n{ :\r# c; }\n", 62},
 		"if-close.sh":      {"#!/bin/bash\nif true; then\ncurl -fsS u | jq . # c\nfi\n", 3},
 		"if-else-close.sh": {"#!/bin/bash\nif false; then\necho x\nelse\ncurl -fsS u | jq . # c\nfi\n", 5},
 		"for-close.sh":     {"#!/bin/bash\nfor i in 1; do\ncurl -fsS u | jq . # c\ndone\n", 3},
