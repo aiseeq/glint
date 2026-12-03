@@ -437,7 +437,13 @@ func bodyFuncs(file *ast.File, info *types.Info) []*types.Func {
 // the body rule's receiver, parameter, delegation, and normalized-size filters.
 // It uses the declaration AST directly so file rules can share the same gate.
 func IsDuplicateFuncBodyCandidate(fd *ast.FuncDecl, info *types.Info) bool {
-	if fd == nil || fd.Recv != nil || fd.Body == nil || fd.Name == nil || fd.Type == nil || fd.Type.Params == nil || fd.Type.Params.NumFields() == 0 {
+	return fd != nil && fd.Type != nil && fd.Type.Params.NumFields() > 0 && hasDuplicateFuncBody(fd, info)
+}
+
+// hasDuplicateFuncBody is IsDuplicateFuncBodyCandidate for a function with or
+// without parameters.
+func hasDuplicateFuncBody(fd *ast.FuncDecl, info *types.Info) bool {
+	if fd == nil || fd.Recv != nil || fd.Body == nil || fd.Name == nil || fd.Type == nil || fd.Type.Params == nil {
 		return false
 	}
 	if info == nil || delegates(fd.Body, info, funcPackage(fd, info)) {
