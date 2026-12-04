@@ -512,3 +512,63 @@ func Plain(s string) (int, error) {
 	assert.Empty(t, rule.AnalyzeFile(ctx))
 	assert.Equal(t, []int{7}, ctx.TakeSuppressionHits(rule.Name()), "the suppression silences the finding")
 }
+
+// A checked pointer to an error value returned by dereference hands the
+// error on just like returning the pointer itself; returning nil in the same
+// branch still drops it.
+func TestSilentErrorHandling_DereferencedErrorIsPropagated(t *testing.T) {
+	const source = `package payprov
+
+type Result struct{ Code string }
+
+func check(id string) *Result {
+	if id == "" {
+		return &Result{Code: "NOT_FOUND"}
+	}
+	return nil
+}
+
+func Create(id string) Result {
+	if userError := check(id); userError != nil {
+		return *userError
+	}
+	return Result{}
+}
+
+func CreateParen(id string) Result {
+	if userError := check(id); userError != nil {
+		return (*userError)
+	}
+	return Result{}
+}
+
+func Lookup(id string) *Result {
+	if userError := check(id); userError != nil {
+		return nil
+	}
+	return &Result{}
+}
+`
+	ctx := rulestest.GoFile(t, "payprov/create.go", source)
+	assert.Equal(t, []int{27}, rulestest.ViolationLines(NewSilentErrorHandlingRule().AnalyzeFile(ctx)))
+}
+
+// Dereferencing an ordinary pointer hands no error on: the branch drops err.
+func TestSilentErrorHandling_DereferencedFallbackDropsError(t *testing.T) {
+	const source = `package payprov
+
+import "strconv"
+
+type Result struct{ Code string }
+
+func Load(id string, fallback *Result) Result {
+	_, err := strconv.Atoi(id)
+	if err != nil {
+		return *fallback
+	}
+	return Result{}
+}
+`
+	ctx := rulestest.GoFile(t, "payprov/load.go", source)
+	assert.Equal(t, []int{9}, rulestest.ViolationLines(NewSilentErrorHandlingRule().AnalyzeFile(ctx)))
+}
