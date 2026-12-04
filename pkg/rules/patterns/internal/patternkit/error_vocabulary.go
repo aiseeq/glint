@@ -29,9 +29,13 @@ func IsSentinelErrorName(name string) bool {
 // ExprCarriesError reports whether the expression hands an error on: an
 // error variable (err, dbErr), a sentinel (ErrNotFound, store.ErrClosed), a
 // call creating an error (errors.New, fmt.Errorf, newInputError) or a
-// call wrapping one of those (errors.Wrap(err, "..."), withStack(err)).
+// call wrapping one of those (errors.Wrap(err, "..."), withStack(err)), or
+// a dereference of one (*userErr).
 func ExprCarriesError(expr ast.Expr) bool {
-	switch e := expr.(type) {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.StarExpr:
+		// *userError hands on the value the checked pointer points to.
+		return ExprCarriesError(e.X)
 	case *ast.Ident:
 		return IsErrorVarName(e.Name) || IsSentinelErrorName(e.Name)
 	case *ast.SelectorExpr:
