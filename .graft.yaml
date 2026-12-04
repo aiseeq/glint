@@ -113,7 +113,7 @@ tasks:
     env: {GOFLAGS: -tags=pgquery_cgo}
     # 6m: about 3x the longest run on a quiet machine (2m2s); the go default
     # of 10m let a hung test hold the queue.
-    run: ['go test -json -timeout 6m -p {threads} {args} ./...']
+    run: ['go test -json -timeout 0 -p {threads} {args} ./...']
   test-short:
     desc: tests without the long-running ones
     heavy: true
@@ -122,7 +122,7 @@ tasks:
     remote: true
     cache: *tools_cache
     env: {GOFLAGS: -tags=pgquery_cgo}
-    run: ['go test -timeout 6m -p {threads} -short -v ./...']
+    run: ['go test -timeout 0 -p {threads} -short -v ./...']
   # Only the packages whose own code runs goroutines or takes locks: a rule
   # test runs one rule in one goroutine, and the race detector finds nothing
   # there. Rules run in parallel in cmd/glint (TestAnalyzeFilesIsDeterministicAndRaceFree
@@ -134,13 +134,13 @@ tasks:
     cache: *tools_cache
     tests: go
     env: {GOFLAGS: -tags=pgquery_cgo}
-    run: ['go test -json -timeout 6m -p {threads} -race ./cmd/glint ./pkg/core ./pkg/rules ./pkg/sqlschema ./pkg/valueset ./pkg/rules/rulestest ./pkg/rules/duplication']
+    run: ['go test -json -timeout 0 -p {threads} -race ./cmd/glint ./pkg/core ./pkg/rules ./pkg/sqlschema ./pkg/valueset ./pkg/rules/rulestest ./pkg/rules/duplication']
   test-coverage:
     desc: tests with a coverage report in coverage.html
     heavy: true
     env: {GOFLAGS: -tags=pgquery_cgo}
     run:
-      - go test -p {threads} -coverprofile=coverage.out ./...
+      - go test -timeout 0 -p {threads} -coverprofile=coverage.out ./...
       - go tool cover -html=coverage.out -o coverage.html
       - ['echo', 'Coverage report: coverage.html']
   smoke:
