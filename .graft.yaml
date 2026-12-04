@@ -111,8 +111,8 @@ tasks:
     tests: go
     usage: <go test flags, e.g. -run TestX>
     env: {GOFLAGS: -tags=pgquery_cgo}
-    # 6m: about 3x the longest run on a quiet machine (2m2s); the go default
-    # of 10m let a hung test hold the queue.
+    # -timeout 0: a slow run is looked into, not killed with the work done;
+    # graft reports a run still going every 30 minutes.
     run: ['go test -json -timeout 0 -p {threads} {args} ./...']
   test-short:
     desc: tests without the long-running ones
