@@ -46,7 +46,7 @@ func build(ctx context.Context, version string) error {
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
 		return fmt.Errorf("create bin: %w", err)
 	}
-	ldflags := fmt.Sprintf("-X main.version=%s -X main.cacheBuildManifest=%s", version, manifest)
+	ldflags := buildLDFlags(version, manifest)
 	link := func(out string) error {
 		cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", out, "./cmd/glint")
 		cmd.Dir, cmd.Stdout, cmd.Stderr = root, os.Stdout, os.Stderr
@@ -66,6 +66,12 @@ func build(ctx context.Context, version string) error {
 		return buildmanifest.VerifyStable(before, after)
 	}
 	return publishVerified(filepath.Join(root, "bin", "glint"), link, verify)
+}
+
+// buildLDFlags stamps the version and the build manifest and leaves DWARF and the
+// symbol table out: link then writes about a third of the full binary.
+func buildLDFlags(version, manifest string) string {
+	return fmt.Sprintf("-s -w -X main.version=%s -X main.cacheBuildManifest=%s", version, manifest)
 }
 
 // publishVerified links the binary next to out and moves it there only after
