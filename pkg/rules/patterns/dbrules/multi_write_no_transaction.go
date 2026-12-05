@@ -74,6 +74,9 @@ func init() {
 //     opens a transaction (BeginTx) and calls its callback parameter, or hands that
 //     callback on into another runner's callback (withLedgerTx over
 //     runInDBTx).
+//   - Writes on paths guarded by a configured transaction_guards bool check that receives
+//     the function's context, directly or through a project helper that returns an error
+//     when the context is not in a transaction.
 //
 // Deliberately separate steps do exist: crediting a deposit and auto-investing it are two
 // operations, and rolling back the credit because the investment failed would be worse than
@@ -87,6 +90,7 @@ type MultiWriteNoTransactionRule struct {
 	mutation  *regexp.Regexp
 	storeType *regexp.Regexp
 	txRunners map[string]bool
+	txGuards  map[string]bool
 	txOpeners map[string]bool
 	// independent — вызовы, чьи записи принадлежат другой единице работы: запускалки
 	// фоновых задач (аргумент выполняется в чужой горутине) и телеметрия, которая обязана
@@ -111,6 +115,7 @@ func NewMultiWriteNoTransactionRule() *MultiWriteNoTransactionRule {
 		).DeclareSettings(
 			rules.NewSettingSpec("store_types", "string", `(?i)(repo|repository|store|dao)(interface|impl)?$`, "Regular expression matching store and repository type names.", "(?i)(repo|store)$"),
 			rules.NewSettingSpec("transaction_functions", "string list", "", "Function names that run their callback inside a transaction.", []string{"WithTx", "RunInTransaction"}),
+			rules.NewSettingSpec("transaction_guards", "string list", "", "Bool function names that verify the function context carries a transaction.", []string{"InTx"}),
 			rules.NewSettingSpec("independent_calls", "string list", "", "Write calls allowed to run independently of a transaction.", []string{"WriteAuditEvent"}),
 		),
 	}
@@ -133,6 +138,7 @@ func (r *MultiWriteNoTransactionRule) setDefaults() {
 	}
 	// Функция, сама открывающая транзакцию и пишущая через её объект, а не через колбэк.
 	r.txOpeners = map[string]bool{"BeginTx": true, "BeginTxx": true, "Begin": true}
+	r.txGuards = map[string]bool{"InTx": true}
 	// Проектные запускалки горутин и телеметрия задаются в конфиге: в языке ни те, ни
 	// другие ничем не выделены. Голый `go` разбирается без настройки.
 	r.independent = map[string]bool{}
@@ -161,6 +167,13 @@ func (r *MultiWriteNoTransactionRule) Configure(settings map[string]any) error {
 	}
 	if present {
 		r.txRunners = txRunners
+	}
+	txGuards, present, err := rules.NameSetSetting(settings, r.Name(), "transaction_guards")
+	if err != nil {
+		return err
+	}
+	if present {
+		r.txGuards = txGuards
 	}
 	independent, present, err := rules.NameSetSetting(settings, r.Name(), "independent_calls")
 	if err != nil {
@@ -257,7 +270,8 @@ func (r *MultiWriteNoTransactionRule) projectHasWriteCandidates(ctx *core.GoProj
 
 // writeCall is one mutating call.
 type writeCall struct {
-	method string
+	method  string
+	guarded bool
 	// via — цепочка хелперов от разбираемой функции до самой записи. Без неё находку
 	// через два уровня вызовов невозможно проверить: в теле функции записи не видно.
 	via []string
@@ -278,7 +292,7 @@ func (w writeCall) where() string {
 
 // through returns the write as seen from a caller of helper.
 func (w writeCall) through(helper string) writeCall {
-	return writeCall{method: w.method, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
+	return writeCall{method: w.method, guarded: w.guarded, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
 }
 
 // errOutcome is what a path knows about an error value: nothing, that it is
@@ -311,7 +325,8 @@ const (
 // that failed did not happen, and a helper that returned an error goes on
 // with its failing exits only.
 type writePath struct {
-	write *writeCall
+	write   *writeCall
+	guarded bool
 	// failing: the path is inside the handling of an error, in a branch that
 	// ends the function.
 	failing bool
@@ -354,7 +369,7 @@ func writePathKey(path writePath) string {
 		flagVar = patternkit.FlowPosKey(path.flagVar.Pos())
 	}
 	return patternkit.FlowPathKey(method, strconv.FormatBool(path.failing), errVar, strconv.Itoa(int(path.errState)), resultCall, strconv.Itoa(int(path.result)),
-		flagVar, strconv.Itoa(int(path.flagState)), strconv.Itoa(int(path.resultFlag)))
+		flagVar, strconv.Itoa(int(path.flagState)), strconv.Itoa(int(path.resultFlag)), strconv.FormatBool(path.guarded))
 }
 
 func joinWritePaths(left, right []writePath) []writePath {
@@ -374,6 +389,8 @@ type funcNode struct {
 type writeSummary struct {
 	// exits are the states of the paths that return to the caller.
 	exits []writePath
+	// contextParamIndex identifies the context parameter used to summarize guard effects.
+	contextParamIndex int
 	// writes lists every write the function may perform, one per method,
 	// including those on paths that never return.
 	writes []writeCall
@@ -387,7 +404,7 @@ type writeSummary struct {
 
 func (s *writeSummary) record(write writeCall) {
 	for i, known := range s.writes {
-		if known.method == write.method {
+		if known.method == write.method && known.guarded == write.guarded {
 			// A write made on the main path pairs in the callers; the same
 			// method met only while handling a failure does not.
 			if known.failing && !write.failing {
@@ -434,14 +451,22 @@ func (g *callGraph) summary(name string) *writeSummary {
 	if g.visiting[name] {
 		// A recursive call re-enters a function still being summarised: its
 		// writes are already on the paths of the outer activation.
-		return &writeSummary{exits: []writePath{{}}}
+		return &writeSummary{exits: []writePath{{}}, contextParamIndex: -1}
 	}
 	g.visiting[name] = true
-	summary := &writeSummary{}
+	summary := &writeSummary{contextParamIndex: -1}
 	analyzer := &writeFlowAnalyzer{graph: g, info: node.info, summary: summary, aborting: loopAbortingCalls(node.decl.Body)}
 	var signature *types.Signature
 	if fn, ok := node.info.Defs[node.decl.Name].(*types.Func); ok {
 		signature, _ = fn.Type().(*types.Signature)
+	}
+	if signature != nil {
+		for i := 0; i < signature.Params().Len(); i++ {
+			if patternkit.IsContextArg(signature.Params().At(i).Type()) {
+				summary.contextParamIndex = i
+				break
+			}
+		}
 	}
 	summary.exits = analyzer.walkBody(node.decl.Body, signature, []writePath{{}})
 	delete(g.visiting, name)
@@ -521,7 +546,8 @@ type writeFlowAnalyzer struct {
 	// exits collects the paths returning from the body being walked.
 	exits []writePath
 	// signature is the signature of the body being walked, nil when unknown.
-	signature *types.Signature
+	signature    *types.Signature
+	contextParam types.Object
 	// aborting are the calls made once per item of a loop that returns at
 	// the first one failing.
 	aborting map[*ast.CallExpr]bool
@@ -530,12 +556,21 @@ type writeFlowAnalyzer struct {
 // walkBody walks a function or closure body and returns the states of the
 // paths leaving it.
 func (a *writeFlowAnalyzer) walkBody(body *ast.BlockStmt, signature *types.Signature, paths []writePath) []writePath {
-	outer, outerSignature := a.exits, a.signature
+	outer, outerSignature, outerContextParam := a.exits, a.signature, a.contextParam
 	a.exits, a.signature = nil, signature
+	a.contextParam = nil
+	if signature != nil {
+		for param := range signature.Params().Variables() {
+			if patternkit.IsContextArg(param.Type()) {
+				a.contextParam = param
+				break
+			}
+		}
+	}
 	walker := &patternkit.FlowWalker[[]writePath, struct{}]{Rule: a}
 	edges := walker.Walk(body, paths, struct{}{})
 	exits := joinWritePaths(a.exits, settleWritePaths(edges.Next))
-	a.exits, a.signature = outer, outerSignature
+	a.exits, a.signature, a.contextParam = outer, outerSignature, outerContextParam
 	return exits
 }
 
@@ -575,7 +610,16 @@ func (a *writeFlowAnalyzer) SimpleStmt(stmt ast.Stmt, paths []writePath, _ struc
 		return nil, true
 	case *ast.AssignStmt:
 		paths = a.bindErrors(node, a.scan(node, paths))
+		if assignsContext(node, a.info) {
+			clearWriteGuards(paths)
+		}
 		return paths, len(paths) == 0
+	case *ast.DeclStmt:
+		paths = a.scan(node, paths)
+		if declaresContext(node, a.info) {
+			clearWriteGuards(paths)
+		}
+		return settleWritePaths(paths), false
 	case *ast.GoStmt:
 		// Тело горутины — отдельная единица работы: она переживает возврат из
 		// функции и физически не может делить с ней транзакцию. Аргументы вызова
@@ -609,9 +653,16 @@ func settleWritePaths(paths []writePath) []writePath {
 
 func (a *writeFlowAnalyzer) IfCondition(stmt *ast.IfStmt, paths []writePath, _ struct{}) ([]writePath, []writePath) {
 	paths = settleWritePaths(a.scan(stmt.Cond, paths))
+	guard, positive := a.transactionGuard(stmt.Cond)
 	thenFacts, elseFacts := a.errorFacts(stmt.Cond)
 	thenPaths := assumeErrors(slices.Clone(paths), thenFacts)
 	elsePaths := assumeErrors(paths, elseFacts)
+	if guard && positive {
+		setWriteGuards(thenPaths)
+	}
+	if guard && !positive && branchTerminates(stmt.Body, a.info) {
+		setWriteGuards(elsePaths)
+	}
 	if failureFact(thenFacts) && branchEndsFunction(stmt.Body, a.info) {
 		thenPaths = markFailing(thenPaths)
 	}
@@ -619,6 +670,86 @@ func (a *writeFlowAnalyzer) IfCondition(stmt *ast.IfStmt, paths []writePath, _ s
 		elsePaths = markFailing(elsePaths)
 	}
 	return thenPaths, elsePaths
+}
+
+// transactionGuard recognizes only G(ctx), !G(ctx), and !G(ctx) || extra.
+// The latter guards the continuation only when the true branch terminates.
+func (a *writeFlowAnalyzer) transactionGuard(cond ast.Expr) (guarded, positive bool) {
+	cond = ast.Unparen(cond)
+	if binary, ok := cond.(*ast.BinaryExpr); ok && binary.Op == token.LOR {
+		unary, ok := ast.Unparen(binary.X).(*ast.UnaryExpr)
+		if !ok || unary.Op != token.NOT || !a.isTransactionGuardCall(unary.X) {
+			return false, false
+		}
+		return true, false
+	}
+	if unary, ok := cond.(*ast.UnaryExpr); ok && unary.Op == token.NOT {
+		return a.isTransactionGuardCall(unary.X), false
+	}
+	return a.isTransactionGuardCall(cond), true
+}
+
+func (a *writeFlowAnalyzer) isTransactionGuardCall(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || a.contextParam == nil || !a.graph.rule.txGuards[patternkit.MutationCalleeName(call.Fun)] {
+		return false
+	}
+	signature, ok := a.info.TypeOf(call.Fun).(*types.Signature)
+	if !ok || signature.Results().Len() == 0 || !patternkit.IsBoolType(signature.Results().At(0).Type()) {
+		return false
+	}
+	arg, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+	return ok && a.info.Uses[arg] == a.contextParam && patternkit.IsContextArg(a.info.TypeOf(arg))
+}
+
+func setWriteGuards(paths []writePath) {
+	for i := range paths {
+		paths[i].guarded = true
+	}
+}
+
+func clearWriteGuards(paths []writePath) {
+	for i := range paths {
+		paths[i].guarded = false
+	}
+}
+
+func assignsContext(assign *ast.AssignStmt, info *types.Info) bool {
+	for _, lhs := range assign.Lhs {
+		if ident, ok := lhs.(*ast.Ident); ok {
+			obj := info.Defs[ident]
+			if obj == nil {
+				obj = info.Uses[ident]
+			}
+			if obj != nil && patternkit.IsContextArg(obj.Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func declaresContext(decl *ast.DeclStmt, info *types.Info) bool {
+	gen, ok := decl.Decl.(*ast.GenDecl)
+	if !ok {
+		return false
+	}
+	for _, spec := range gen.Specs {
+		value, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, ident := range value.Names {
+			if obj := info.Defs[ident]; obj != nil && patternkit.IsContextArg(obj.Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func branchTerminates(stmt ast.Stmt, info *types.Info) bool {
+	return branchEndsFunction(stmt, info)
 }
 
 func (a *writeFlowAnalyzer) FlowExpr(expr ast.Expr, paths []writePath, _ struct{}) []writePath {
@@ -846,7 +977,6 @@ func withResult(paths []writePath, call *ast.CallExpr, outcome errOutcome) []wri
 // returned an error.
 func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.CallExpr) []writePath {
 	write.failing = allFailing(paths)
-	a.summary.record(write)
 	if a.aborting[call] && !write.failing {
 		// The items written before the failing one stay written.
 		next := write
@@ -855,15 +985,19 @@ func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.
 	}
 	next := make([]writePath, 0, 2*len(paths))
 	for _, path := range paths {
+		current := write
+		current.guarded = path.guarded
+		a.summary.record(current)
 		switch {
 		case path.write == nil:
 			written := write
 			written.failing = path.failing
+			written.guarded = path.guarded
 			applied := path
 			applied.write = &written
 			next = append(next, applied)
-		case path.write.method != write.method && !path.failing:
-			a.summary.offend(*path.write, write)
+		case path.write.method != write.method && !path.failing && (!path.write.guarded || !path.guarded):
+			a.summary.offend(*path.write, current)
 			next = append(next, path)
 		default:
 			// A retry of the same write is one write attempted twice; a
@@ -884,17 +1018,19 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		a.summary.calleeOffends = true
 		a.summary.offend(callee.pair[0].through(helper), callee.pair[1].through(helper))
 	}
-	failing := allFailing(paths)
+	sameContext := callee.contextParamIndex >= 0 && callee.contextParamIndex < len(call.Args) && a.contextArgument(call.Args[callee.contextParamIndex])
 	for _, write := range callee.writes {
 		write = write.through(helper)
-		recorded := write
-		recorded.failing = write.failing || failing
-		a.summary.record(recorded)
-		if write.failing {
-			continue
-		}
 		for _, path := range paths {
-			if path.write != nil && path.write.method != write.method && !path.failing {
+			effectiveGuard := write.guarded || (sameContext && path.guarded)
+			recorded := write
+			recorded.failing = write.failing || path.failing
+			recorded.guarded = effectiveGuard
+			a.summary.record(recorded)
+			if write.failing {
+				continue
+			}
+			if path.write != nil && path.write.method != write.method && !path.failing && (!path.write.guarded || !effectiveGuard) {
 				a.summary.offend(*path.write, write)
 			}
 		}
@@ -903,10 +1039,14 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 	for _, path := range paths {
 		for _, exit := range callee.exits {
 			continued := path
+			if sameContext {
+				continued.guarded = path.guarded || exit.guarded
+			}
 			continued.resultCall, continued.result, continued.resultFlag = call, exit.errState, exit.flagState
 			if path.write == nil && exit.write != nil {
 				written := exit.write.through(helper)
 				written.failing = written.failing || path.failing
+				written.guarded = written.guarded || (sameContext && path.guarded)
 				continued.write = &written
 			}
 			// Otherwise the path's own write stays; a different one from
@@ -915,6 +1055,11 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		}
 	}
 	return joinWritePaths(next, nil)
+}
+
+func (a *writeFlowAnalyzer) contextArgument(expr ast.Expr) bool {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	return ok && a.contextParam != nil && a.info.Uses[ident] == a.contextParam
 }
 
 // allFailing reports whether every path is handling a failure.

@@ -46,7 +46,7 @@ func TestRuleSettingsDeclared(t *testing.T) {
 		"error-string":                    {"proper_nouns": "NameSetSetting parses the list and has no default argument."},
 		"migration-duplicate-version":     {"require_pairs": "Configure parses the boolean directly from the raw settings map."},
 		"model-not-approved":              {"approved_file": "Configure retains the package-level default path when the key is absent."},
-		"multi-write-no-transaction":      {"store_types": "Configure uses the package default regular expression when the key is absent.", "independent_calls": "NameSetSetting has no fallback argument.", "transaction_functions": "NameSetSetting has no fallback argument."},
+		"multi-write-no-transaction":      {"store_types": "Configure uses the package default regular expression when the key is absent.", "independent_calls": "NameSetSetting has no fallback argument.", "transaction_functions": "NameSetSetting has no fallback argument.", "transaction_guards": "NameSetSetting has no fallback argument."},
 		"sql-concept-table-outside-owner": {"concepts": "Configure parses the nested list of maps directly from the raw settings map."},
 		"ts-period-boundary-by-hand":      {"period_modules": "GetStringListSetting reports presence and has no fallback argument."},
 		"duplicate-func-of-library":       {"library_modules": "GetStringListSetting reports presence and has no fallback argument.", "peer_roots": "GetStringListSetting reports presence and has no fallback argument."},

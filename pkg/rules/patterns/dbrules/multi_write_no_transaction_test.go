@@ -126,6 +126,174 @@ func (s *Service) Complete(ctx context.Context) error {
 	assert.Equal(t, core.SeverityHigh, violations[0].Severity)
 }
 
+func TestMultiWriteNoTransactionRule_TransactionContextGuards(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"guard before writes", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx)
+	return s.repo.CreateThing(ctx)
+}`, 0},
+		{"positive guard branch", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) {
+	if InTx(ctx) { _ = s.repo.UpdateThing(ctx); _ = s.repo.CreateThing(ctx) }
+}`, 0},
+		{"or guard with exit", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context, ok bool) error {
+	if !InTx(ctx) || ok { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 0},
+		{"helper guard", `func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.requireTx(ctx); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx)
+	return s.repo.CreateThing(ctx)
+}`, 0},
+		{"guard helper bypass exit", `func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context, bypass bool) error { if bypass { return nil }; if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.requireTx(ctx, true); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"ignored helper error", `func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	_ = s.requireTx(ctx)
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"overwritten helper error", `func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func other() error { return nil }
+func (s *Service) Save(ctx context.Context) error {
+	err := s.requireTx(ctx); err = other(); _ = err
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"guard branch without exit", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) {
+	if !InTx(ctx) { fmt.Println("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); _ = s.repo.CreateThing(ctx)
+}`, 1},
+		{"write before guard", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	_ = s.repo.UpdateThing(ctx)
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	return s.repo.CreateThing(ctx)
+}`, 1},
+		{"reassigned context", `func InTx(context.Context) bool { return true }
+func Detach(ctx context.Context) context.Context { return ctx }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	ctx = Detach(ctx)
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"declared context", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	var detached context.Context = context.Background()
+	_ = s.repo.UpdateThing(detached); return s.repo.CreateThing(detached)
+}`, 1},
+		{"short redeclared context", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	{ ctx := context.Background(); _ = s.repo.UpdateThing(ctx); _ = s.repo.CreateThing(ctx) }
+	return nil
+}`, 1},
+		{"and guard is unsupported", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context, ok bool) error {
+	if !InTx(ctx) && ok { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"wrong context argument", `func InTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(context.Background()) { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"helper receives unrelated context", `func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.requireTx(context.Background()); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`, 1},
+		{"no guard", `func (s *Service) Save(ctx context.Context) error { _ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx) }`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := analyzeStoreModule(t, tt.body)
+			assert.Len(t, violations, tt.want)
+		})
+	}
+}
+
+func TestMultiWriteNoTransactionRule_ConfiguredContextGuard(t *testing.T) {
+	rule := NewMultiWriteNoTransactionRule()
+	require.NoError(t, rule.Configure(map[string]any{"transaction_guards": []any{"HasTx"}}))
+	violations := analyzeStoreModuleWithRule(t, rule, `
+func InTx(context.Context) bool { return true }
+func HasTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !HasTx(ctx) { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`)
+	assert.Empty(t, violations)
+	violations = analyzeStoreModuleWithRule(t, rule, `
+func InTx(context.Context) bool { return true }
+func HasTx(context.Context) bool { return true }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`)
+	assert.Len(t, violations, 1)
+}
+
+func TestMultiWriteNoTransactionRule_TransactionGuardAcrossPackage(t *testing.T) {
+	root, contexts := writeStoreModule(t, map[string]string{
+		"guard/guard.go": `package guard
+import ("context"; "errors")
+func InTx(context.Context) bool { return true }
+func Require(ctx context.Context) error { if !InTx(ctx) { return errOutside }; return nil }
+var errOutside = errors.New("outside transaction")
+`,
+		"sample.go": `package sample
+import ("context"; "example.com/store/guard")
+` + storeDefinition + `
+func (s *Service) guarded(ctx context.Context) error {
+	if err := guard.Require(ctx); err != nil { return err }
+	return nil
+}
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.guarded(ctx); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx)
+	return s.repo.CreateThing(ctx)
+}
+`,
+	})
+	project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
+	require.NoError(t, err)
+	violations, err := NewMultiWriteNoTransactionRule().AnalyzeGoProject(project)
+	require.NoError(t, err)
+	assert.Empty(t, violations)
+}
+
+func TestMultiWriteNoTransactionRule_GuardedHelperThenCallerWrite(t *testing.T) {
+	violations := analyzeStoreModule(t, `
+func InTx(context.Context) bool { return true }
+func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
+func (s *Service) protectedWrite(ctx context.Context) error {
+	if err := s.requireTx(ctx); err != nil { return err }
+	return s.repo.UpdateThing(ctx)
+}
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.protectedWrite(ctx); err != nil { return err }
+	return s.repo.CreateThing(ctx)
+}`)
+	assert.Empty(t, violations)
+}
+
 // Конфиг умеет исключать находку по имени функции, но только если правило кладёт
 // это имя в контекст. Без него `function:` в .glint.yaml молча не срабатывает, и
 // осознанно разделённую пару записей приходится глушить по всему файлу.
@@ -314,6 +482,7 @@ func TestMultiWriteNoTransactionRule_ConfigureResetsOmittedSettings(t *testing.T
 	require.NoError(t, rule.Configure(map[string]any{
 		"store_types":           "(?i)ledger$",
 		"transaction_functions": []any{"Atomically"},
+		"transaction_guards":    []any{"HasTx"},
 		"independent_calls":     []any{"Go"},
 	}))
 	require.NoError(t, rule.Configure(map[string]any{}))
@@ -322,6 +491,8 @@ func TestMultiWriteNoTransactionRule_ConfigureResetsOmittedSettings(t *testing.T
 	assert.False(t, rule.storeType.MatchString("Ledger"))
 	assert.True(t, rule.txRunners["RunInTx"])
 	assert.False(t, rule.txRunners["Atomically"])
+	assert.True(t, rule.txGuards["InTx"])
+	assert.False(t, rule.txGuards["HasTx"])
 	assert.Empty(t, rule.independent)
 }
 
@@ -333,6 +504,9 @@ func TestMultiWriteNoTransactionRule_ConfigureRejectsBadSettings(t *testing.T) {
 	require.Error(t, rule.Configure(map[string]any{"transaction_functions": "RunInTx"}))
 	require.Error(t, rule.Configure(map[string]any{"transaction_functions": []any{" "}}))
 	require.NoError(t, rule.Configure(map[string]any{"transaction_functions": []any{"Atomically"}}))
+	require.Error(t, rule.Configure(map[string]any{"transaction_guards": "HasTx"}))
+	require.Error(t, rule.Configure(map[string]any{"transaction_guards": []any{" "}}))
+	require.NoError(t, rule.Configure(map[string]any{"transaction_guards": []any{"HasTx"}}))
 
 	require.Error(t, rule.Configure(map[string]any{"independent_calls": "Go"}))
 	require.Error(t, rule.Configure(map[string]any{"independent_calls": []any{7}}))
@@ -394,7 +568,7 @@ func analyzeStoreModule(t *testing.T, body string) []*core.Violation {
 
 func analyzeStoreModuleWithRule(t *testing.T, rule *MultiWriteNoTransactionRule, body string) []*core.Violation {
 	t.Helper()
-	source := "package sample\n\nimport \"context\"\n" + storeDefinition + body
+	source := "package sample\n\nimport (\"context\"; \"fmt\")\nvar _ = fmt.Sprintf\n" + storeDefinition + body
 	root, contexts := writeStoreModule(t, map[string]string{"sample.go": source})
 
 	project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
