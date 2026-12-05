@@ -272,6 +272,9 @@ func (r *MultiWriteNoTransactionRule) projectHasWriteCandidates(ctx *core.GoProj
 type writeCall struct {
 	method  string
 	guarded bool
+	// contextual marks writes whose context argument is the function's context
+	// parameter. Callers may inherit their guard only for these writes.
+	contextual bool
 	// via — цепочка хелперов от разбираемой функции до самой записи. Без неё находку
 	// через два уровня вызовов невозможно проверить: в теле функции записи не видно.
 	via []string
@@ -292,7 +295,7 @@ func (w writeCall) where() string {
 
 // through returns the write as seen from a caller of helper.
 func (w writeCall) through(helper string) writeCall {
-	return writeCall{method: w.method, guarded: w.guarded, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
+	return writeCall{method: w.method, guarded: w.guarded, contextual: w.contextual, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
 }
 
 // errOutcome is what a path knows about an error value: nothing, that it is
@@ -356,6 +359,7 @@ func writePathKey(path writePath) string {
 		if path.write.failing {
 			method += "!"
 		}
+		method += ":" + strconv.FormatBool(path.write.contextual)
 	}
 	errVar, resultCall := "", ""
 	if path.errVar != nil {
@@ -404,7 +408,7 @@ type writeSummary struct {
 
 func (s *writeSummary) record(write writeCall) {
 	for i, known := range s.writes {
-		if known.method == write.method && known.guarded == write.guarded {
+		if known.method == write.method && known.guarded == write.guarded && known.contextual == write.contextual {
 			// A write made on the main path pairs in the callers; the same
 			// method met only while handling a failure does not.
 			if known.failing && !write.failing {
@@ -460,14 +464,7 @@ func (g *callGraph) summary(name string) *writeSummary {
 	if fn, ok := node.info.Defs[node.decl.Name].(*types.Func); ok {
 		signature, _ = fn.Type().(*types.Signature)
 	}
-	if signature != nil {
-		for i := 0; i < signature.Params().Len(); i++ {
-			if patternkit.IsContextArg(signature.Params().At(i).Type()) {
-				summary.contextParamIndex = i
-				break
-			}
-		}
-	}
+	_, summary.contextParamIndex = contextParameter(signature)
 	summary.exits = analyzer.walkBody(node.decl.Body, signature, []writePath{{}})
 	delete(g.visiting, name)
 	g.summaries[name] = summary
@@ -558,20 +555,32 @@ type writeFlowAnalyzer struct {
 func (a *writeFlowAnalyzer) walkBody(body *ast.BlockStmt, signature *types.Signature, paths []writePath) []writePath {
 	outer, outerSignature, outerContextParam := a.exits, a.signature, a.contextParam
 	a.exits, a.signature = nil, signature
-	a.contextParam = nil
-	if signature != nil {
-		for param := range signature.Params().Variables() {
-			if patternkit.IsContextArg(param.Type()) {
-				a.contextParam = param
-				break
-			}
-		}
+	a.contextParam, _ = contextParameter(signature)
+	if a.contextParam == nil {
+		a.contextParam = outerContextParam
+	}
+	if outerContextParam != nil && a.contextParam != nil && outerContextParam != a.contextParam {
+		paths = slices.Clone(paths)
+		clearWriteGuards(paths)
 	}
 	walker := &patternkit.FlowWalker[[]writePath, struct{}]{Rule: a}
 	edges := walker.Walk(body, paths, struct{}{})
 	exits := joinWritePaths(a.exits, settleWritePaths(edges.Next))
 	a.exits, a.signature, a.contextParam = outer, outerSignature, outerContextParam
 	return exits
+}
+
+func contextParameter(signature *types.Signature) (types.Object, int) {
+	if signature == nil || signature.Params() == nil {
+		return nil, -1
+	}
+	for i := 0; i < signature.Params().Len(); i++ {
+		param := signature.Params().At(i)
+		if patternkit.IsContextArg(param.Type()) {
+			return param, i
+		}
+	}
+	return nil, -1
 }
 
 func (a *writeFlowAnalyzer) CloneState(paths []writePath) []writePath { return slices.Clone(paths) }
@@ -660,7 +669,7 @@ func (a *writeFlowAnalyzer) IfCondition(stmt *ast.IfStmt, paths []writePath, _ s
 	if guard && positive {
 		setWriteGuards(thenPaths)
 	}
-	if guard && !positive && branchTerminates(stmt.Body, a.info) {
+	if guard && !positive {
 		setWriteGuards(elsePaths)
 	}
 	if failureFact(thenFacts) && branchEndsFunction(stmt.Body, a.info) {
@@ -748,10 +757,6 @@ func declaresContext(decl *ast.DeclStmt, info *types.Info) bool {
 	return false
 }
 
-func branchTerminates(stmt ast.Stmt, info *types.Info) bool {
-	return branchEndsFunction(stmt, info)
-}
-
 func (a *writeFlowAnalyzer) FlowExpr(expr ast.Expr, paths []writePath, _ struct{}) []writePath {
 	return settleWritePaths(a.scan(expr, paths))
 }
@@ -837,6 +842,10 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writeP
 	for i, arg := range call.Args {
 		if _, ok := ast.Unparen(arg).(*ast.FuncLit); ok && a.graph.closureDeferred(call, i, a.info) {
 			continue
+		}
+		if _, ok := ast.Unparen(arg).(*ast.FuncLit); ok && a.graph.funcs[resolvedCalleeName(call, a.info)] == nil {
+			paths = slices.Clone(paths)
+			clearWriteGuards(paths)
 		}
 		paths = a.scan(arg, paths)
 	}
@@ -977,7 +986,8 @@ func withResult(paths []writePath, call *ast.CallExpr, outcome errOutcome) []wri
 // returned an error.
 func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.CallExpr) []writePath {
 	write.failing = allFailing(paths)
-	if a.aborting[call] && !write.failing {
+	write.contextual = a.writeUsesContextParam(call)
+	if a.aborting[call] && !write.failing && !allGuardedWrites(paths, write.contextual) {
 		// The items written before the failing one stay written.
 		next := write
 		next.loop = true
@@ -986,17 +996,18 @@ func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.
 	next := make([]writePath, 0, 2*len(paths))
 	for _, path := range paths {
 		current := write
-		current.guarded = path.guarded
+		current.guarded = path.guarded && current.contextual
 		a.summary.record(current)
 		switch {
 		case path.write == nil:
 			written := write
 			written.failing = path.failing
-			written.guarded = path.guarded
+			written.guarded = current.guarded
+			written.contextual = current.contextual
 			applied := path
 			applied.write = &written
 			next = append(next, applied)
-		case path.write.method != write.method && !path.failing && (!path.write.guarded || !path.guarded):
+		case path.write.method != write.method && !path.failing && (!path.write.guarded || !current.guarded):
 			a.summary.offend(*path.write, current)
 			next = append(next, path)
 		default:
@@ -1022,10 +1033,11 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 	for _, write := range callee.writes {
 		write = write.through(helper)
 		for _, path := range paths {
-			effectiveGuard := write.guarded || (sameContext && path.guarded)
+			effectiveGuard := write.guarded || (write.contextual && sameContext && path.guarded)
 			recorded := write
 			recorded.failing = write.failing || path.failing
 			recorded.guarded = effectiveGuard
+			recorded.contextual = write.contextual && sameContext
 			a.summary.record(recorded)
 			if write.failing {
 				continue
@@ -1046,7 +1058,8 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 			if path.write == nil && exit.write != nil {
 				written := exit.write.through(helper)
 				written.failing = written.failing || path.failing
-				written.guarded = written.guarded || (sameContext && path.guarded)
+				written.guarded = written.guarded || (written.contextual && sameContext && path.guarded)
+				written.contextual = written.contextual && sameContext
 				continued.write = &written
 			}
 			// Otherwise the path's own write stays; a different one from
@@ -1055,6 +1068,31 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		}
 	}
 	return joinWritePaths(next, nil)
+}
+
+func allGuardedWrites(paths []writePath, contextual bool) bool {
+	if !contextual || len(paths) == 0 {
+		return false
+	}
+	for _, path := range paths {
+		if !path.guarded {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *writeFlowAnalyzer) writeUsesContextParam(call *ast.CallExpr) bool {
+	if a.contextParam == nil {
+		return false
+	}
+	for _, arg := range call.Args {
+		ident, ok := ast.Unparen(arg).(*ast.Ident)
+		if ok && a.info.Uses[ident] == a.contextParam && patternkit.IsContextArg(a.info.TypeOf(ident)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *writeFlowAnalyzer) contextArgument(expr ast.Expr) bool {
@@ -1438,12 +1476,22 @@ func (r *MultiWriteNoTransactionRule) isTransactionRunner(call *ast.CallExpr, in
 // into the callback of another runner. Computed to a fixed point, so a wrapper over a
 // wrapper is a runner too.
 func (r *MultiWriteNoTransactionRule) derivedTransactionRunners(ctx *core.GoProjectContext) map[string]bool {
-	type candidate struct {
-		body      *ast.BlockStmt
-		info      *types.Info
-		callbacks map[types.Object]bool
-	}
-	candidates := map[string]candidate{}
+	candidates := collectTransactionRunnerCandidates(ctx)
+	runners := r.findDerivedTransactionRunners(candidates)
+	r.addInterfaceTransactionRunners(ctx, candidates, runners)
+	return runners
+}
+
+type transactionRunnerCandidate struct {
+	body      *ast.BlockStmt
+	info      *types.Info
+	callbacks map[types.Object]bool
+	receiver  types.Type
+	function  *types.Func
+}
+
+func collectTransactionRunnerCandidates(ctx *core.GoProjectContext) map[string]transactionRunnerCandidate {
+	candidates := map[string]transactionRunnerCandidate{}
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil {
 			continue
@@ -1464,11 +1512,20 @@ func (r *MultiWriteNoTransactionRule) derivedTransactionRunners(ctx *core.GoProj
 				}
 				callbacks := callbackParams(fn.Type, info)
 				if len(callbacks) > 0 {
-					candidates[obj.FullName()] = candidate{body: fn.Body, info: info, callbacks: callbacks}
+					signature, _ := obj.Type().(*types.Signature)
+					var receiver types.Type
+					if signature != nil && signature.Recv() != nil {
+						receiver = signature.Recv().Type()
+					}
+					candidates[obj.FullName()] = transactionRunnerCandidate{body: fn.Body, info: info, callbacks: callbacks, receiver: receiver, function: obj}
 				}
 			}
 		}
 	}
+	return candidates
+}
+
+func (r *MultiWriteNoTransactionRule) findDerivedTransactionRunners(candidates map[string]transactionRunnerCandidate) map[string]bool {
 	runners := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
@@ -1483,6 +1540,58 @@ func (r *MultiWriteNoTransactionRule) derivedTransactionRunners(ctx *core.GoProj
 		}
 	}
 	return runners
+}
+
+type transactionRunnerInterfaceMethod struct {
+	iface  *types.Interface
+	method *types.Func
+}
+
+func (r *MultiWriteNoTransactionRule) addInterfaceTransactionRunners(ctx *core.GoProjectContext, candidates map[string]transactionRunnerCandidate, runners map[string]bool) {
+	interfacesByMethod := transactionRunnerInterfacesByMethod(ctx)
+	for name, candidate := range candidates {
+		if !runners[name] || candidate.receiver == nil {
+			continue
+		}
+		fn := candidate.function
+		runnerSignature, _ := fn.Type().(*types.Signature)
+		if runnerSignature == nil {
+			continue
+		}
+		for _, method := range interfacesByMethod[fn.Name()] {
+			if types.Identical(method.method.Type(), runnerSignature) && types.Implements(candidate.receiver, method.iface) {
+				runners[method.method.FullName()] = true
+			}
+		}
+	}
+}
+
+func transactionRunnerInterfacesByMethod(ctx *core.GoProjectContext) map[string][]transactionRunnerInterfaceMethod {
+	interfacesByMethod := map[string][]transactionRunnerInterfaceMethod{}
+	for _, pkg := range ctx.Packages {
+		if pkg == nil || pkg.Package == nil {
+			continue
+		}
+		for _, objectName := range pkg.Package.Types.Scope().Names() {
+			typeName, ok := pkg.Package.Types.Scope().Lookup(objectName).(*types.TypeName)
+			if !ok {
+				continue
+			}
+			named, ok := typeName.Type().(*types.Named)
+			if !ok {
+				continue
+			}
+			iface, ok := named.Underlying().(*types.Interface)
+			if !ok {
+				continue
+			}
+			iface.Complete()
+			for method := range iface.Methods() {
+				interfacesByMethod[method.Name()] = append(interfacesByMethod[method.Name()], transactionRunnerInterfaceMethod{iface: iface, method: method})
+			}
+		}
+	}
+	return interfacesByMethod
 }
 
 // callbackParams returns the parameters of function type.
