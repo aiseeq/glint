@@ -202,21 +202,36 @@ func joinSequenceRuns(runs []sequenceRun) []sequenceRegion {
 }
 
 // joinCopies joins the reports whose copies overlap in one function, against
-// several originals, into the first of them: one copied run is one finding.
+// several originals, into a deterministic first original: one copied run is
+// one finding.
 func joinCopies(reports []renamedReport) []renamedReport {
 	sort.SliceStable(reports, func(i, j int) bool {
 		a, b := reports[i].copy, reports[j].copy
 		if a.file != b.file {
 			return a.file < b.file
 		}
-		return a.pos < b.pos
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		if a.end != b.end {
+			return a.end > b.end
+		}
+		a, b = reports[i].original, reports[j].original
+		if a.file != b.file {
+			return a.file < b.file
+		}
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.end > b.end
 	})
 	var joined []renamedReport
 	for _, rep := range reports {
 		if n := len(joined); n > 0 {
 			last := joined[n-1].copy
-			// Positions of one file set never overlap across functions or files.
-			if rep.copy.pos < last.end {
+			// Positions compare only within one file: go/packages parses the
+			// files in parallel, so a file later by name may hold lower ones.
+			if rep.copy.file == last.file && rep.copy.pos < last.end {
 				last.end = max(last.end, rep.copy.end)
 				continue
 			}

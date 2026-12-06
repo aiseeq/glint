@@ -1,6 +1,7 @@
 package duplication
 
 import (
+	"go/token"
 	"strings"
 	"testing"
 
@@ -119,6 +120,55 @@ func renamedSequenceFiles(hint string) map[string]string {
 		"plan/support.go": renamedSequenceSupport,
 		"plan/refresh.go": renamedSequenceRefused,
 		"plan/hint.go":    hint,
+	}
+}
+
+// One copied region can overlap reports against more than one original. The
+// selected original must not depend on which package supplied its report.
+func TestJoinCopiesChoosesOriginalRegardlessOfInputOrder(t *testing.T) {
+	copyBlock := &renamedBlock{file: "projectA/use.go", pos: 100, end: 200}
+	payprov := &renamedBlock{file: "payprov/service.go", pos: 10, end: 110}
+	other := &renamedBlock{file: "payprov/legacy.go", pos: 20, end: 120}
+
+	forward := joinCopies([]renamedReport{
+		{copy: copyBlock, original: payprov},
+		{copy: copyBlock, original: other},
+	})
+	reverse := joinCopies([]renamedReport{
+		{copy: copyBlock, original: other},
+		{copy: copyBlock, original: payprov},
+	})
+
+	require.Len(t, forward, 1)
+	require.Len(t, reverse, 1)
+	assert.Equal(t, "payprov/legacy.go", forward[0].original.file)
+	assert.Equal(t, forward[0].original.file, reverse[0].original.file)
+}
+
+// go/packages parses the files of a package in parallel, so the file set may
+// give a file later by name lower positions than an earlier one. Copies in two
+// files are two findings whatever positions the parse order gave the files.
+func TestJoinCopiesKeepsCopiesOfTwoFilesRegardlessOfParseOrder(t *testing.T) {
+	original := &renamedBlock{file: "payprov/service.go", pos: 1000, end: 1100}
+	for name, bases := range map[string][2]token.Pos{
+		"refund parsed first": {100, 500},
+		"ledger parsed first": {500, 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refund := &renamedBlock{file: "payprov/refund.go", pos: bases[0], end: bases[0] + 300}
+			ledger := &renamedBlock{file: "payprov/ledger.go", pos: bases[1], end: bases[1] + 300}
+
+			joined := joinCopies([]renamedReport{
+				{copy: refund, original: original},
+				{copy: ledger, original: original},
+			})
+
+			var files []string
+			for _, rep := range joined {
+				files = append(files, rep.copy.file)
+			}
+			assert.Equal(t, []string{"payprov/ledger.go", "payprov/refund.go"}, files)
+		})
 	}
 }
 
