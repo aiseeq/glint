@@ -190,6 +190,76 @@ func TestShellStatusOfPipeTailLongRemainder(t *testing.T) {
 	assert.Less(t, growth, limit, "remainder scan growth at capture scale %d", scale)
 }
 
+// A pipeline at the end of each function, followed by a comment, exercises
+// commandAfterPipelineComment for every function in the file.
+func TestShellStatusOfPipeTailManyCommentedFunctions(t *testing.T) {
+	const functions, scale, samples, limit = 2250, 8, 5, 21.0
+	filesAt := func(count int) map[string]string {
+		var src strings.Builder
+		src.Grow(count * 48)
+		src.WriteString("#!/bin/bash\n")
+		for i := range count {
+			fmt.Fprintf(&src, "f%d() {\n  curl -fsS u%d | jq . # c\n}\n", i, i)
+		}
+		return map[string]string{"many.sh": src.String()}
+	}
+	smallFiles, largeFiles := filesAt(functions), filesAt(scale*functions)
+	measure := func(files map[string]string, count int) time.Duration {
+		start := rulestest.ProcessCPUTime(t)
+		got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
+		elapsed := rulestest.ProcessCPUTime(t) - start
+		assert.Len(t, got, count)
+		return elapsed
+	}
+	smallFastest, largeFastest := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	var pairs []float64
+	for range samples {
+		s := measure(smallFiles, functions)
+		l := measure(largeFiles, scale*functions)
+		pairs = append(pairs, float64(l)/float64(s))
+		smallFastest, largeFastest = min(smallFastest, s), min(largeFastest, l)
+	}
+	growth := float64(largeFastest) / float64(smallFastest)
+	t.Logf("CPU growth at commented-function scale %d: min-small=%s min-large=%s ratio=%.2f paired=%v", scale, smallFastest, largeFastest, growth, pairs)
+	assert.Less(t, growth, limit, "commented-function growth at scale %d", scale)
+}
+
+// The 8 MiB tail exposes a per-pipeline scan of the remaining script.
+func TestShellStatusOfPipeTailManyCommentedFunctionsWithLongTail(t *testing.T) {
+	const functions, tailBytes, scale, samples, limit = 256, 8 << 20, 8, 5, 2.4
+	filesAt := func(count int) map[string]string {
+		var src strings.Builder
+		src.Grow(count*48 + tailBytes + 32)
+		src.WriteString("#!/bin/bash\n")
+		for i := range count {
+			fmt.Fprintf(&src, "f%d() {\n  curl -fsS u%d | jq . # c\n}\n", i, i)
+		}
+		src.WriteString(": ")
+		src.WriteString(strings.Repeat("P", tailBytes))
+		src.WriteByte('\n')
+		return map[string]string{"many.sh": src.String()}
+	}
+	smallFiles, largeFiles := filesAt(functions), filesAt(scale*functions)
+	measure := func(files map[string]string, count int) time.Duration {
+		start := rulestest.ProcessCPUTime(t)
+		got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
+		elapsed := rulestest.ProcessCPUTime(t) - start
+		assert.Len(t, got, count)
+		return elapsed
+	}
+	smallFastest, largeFastest := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	var pairs []float64
+	for range samples {
+		s := measure(smallFiles, functions)
+		l := measure(largeFiles, scale*functions)
+		pairs = append(pairs, float64(l)/float64(s))
+		smallFastest, largeFastest = min(smallFastest, s), min(largeFastest, l)
+	}
+	growth := float64(largeFastest) / float64(smallFastest)
+	t.Logf("CPU growth with %d-byte tail at commented-function scale %d: min-small=%s min-large=%s ratio=%.2f paired=%v", tailBytes, scale, smallFastest, largeFastest, growth, pairs)
+	assert.Less(t, growth, limit, "commented-function long-tail growth at scale %d", scale)
+}
+
 // The head of the text after a pipeline ends on a whole rune: a no-break
 // space after ; is a command, not half of one.
 func TestPipelineRestHeadWholeRune(t *testing.T) {

@@ -468,17 +468,21 @@ func laterShellCommand(text string) bool {
 func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 	later := false
 	inList := func(stmts []*syntax.Stmt) {
-		for i, stmt := range stmts {
-			if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
-				later = !handsOnStatus(stmts[i+1])
-			}
+		i := sort.Search(len(stmts), func(i int) bool {
+			return int(stmts[i].End().Offset()) > pipelineStart
+		})
+		if i+1 < len(stmts) && containsOffset(stmts[i], pipelineStart) {
+			later = !handsOnStatus(stmts[i+1])
 		}
 	}
 	inList(tree.Stmts)
-	syntax.Walk(tree, func(node syntax.Node) bool {
-		if _, ok := node.(*syntax.File); ok {
-			return true
-		}
+	i := sort.Search(len(tree.Stmts), func(i int) bool {
+		return int(tree.Stmts[i].End().Offset()) > pipelineStart
+	})
+	if i == len(tree.Stmts) || !containsOffset(tree.Stmts[i], pipelineStart) {
+		return later
+	}
+	syntax.Walk(tree.Stmts[i], func(node syntax.Node) bool {
 		if node == nil || !containsOffset(node, pipelineStart) {
 			return false
 		}
