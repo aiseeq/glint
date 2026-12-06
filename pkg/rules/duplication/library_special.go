@@ -157,15 +157,21 @@ func (b *specBuilder) results() []string {
 }
 
 func (b *specBuilder) typeString(t types.Type) string {
-	if t == nil {
-		return "?"
-	}
 	text, ok := b.typeText[t]
 	if !ok {
-		text = types.TypeString(withoutNames(t), nil)
+		text = typeText(t)
 		b.typeText[t] = text
 	}
 	return text
+}
+
+// typeText is the text of a type that tells two types apart: packages by
+// their paths, function types without the names of their parameters.
+func typeText(t types.Type) string {
+	if t == nil {
+		return "?"
+	}
+	return types.TypeString(withoutNames(t), nil)
 }
 
 // withoutNames returns a function type with no names of parameters, which
