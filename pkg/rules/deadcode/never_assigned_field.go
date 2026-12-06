@@ -156,8 +156,12 @@ func (r *NeverAssignedFieldRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			if field.obj.Exported() && field.named != nil && access.decoded[field.named] {
 				continue // a decoder fills exported fields by name
 			}
-			if field.obj.Embedded() && mentions.mentionedAsField(field.fileCtx, field.fieldName) ||
-				!field.obj.Embedded() && mentions.mentioned(field.fileCtx, field.fieldName) {
+			mentioned := field.obj.Embedded() && mentions.mentionedAsField(field.fileCtx, field.fieldName) ||
+				!field.obj.Embedded() && mentions.mentioned(field.fileCtx, field.fieldName)
+			if !mentioned && field.obj.Exported() && field.named != nil && field.named.Obj().Pkg() != nil {
+				mentioned = mentions.mentionedInImportedTest(field.named.Obj().Pkg().Path(), field.fieldName)
+			}
+			if mentioned {
 				continue
 			}
 			violations = append(violations, r.report(field))

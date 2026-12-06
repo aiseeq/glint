@@ -27,7 +27,10 @@ type testMentions struct {
 	// names written where a field goes: x.Name outside a package selector,
 	// and Name: in a composite literal
 	fieldNames map[mentionPackage]map[string]bool
-	seen       map[string]bool
+	// field names written by test files, indexed by imported package path.
+	importedFieldNames map[string]map[string]bool
+	modulePackages     map[string]bool
+	seen               map[string]bool
 }
 
 type mentionPackage struct {
@@ -71,16 +74,19 @@ func newUntypedMentions(ctx *core.GoProjectContext) *testMentions {
 		}
 	}
 	mentions := &testMentions{
-		names:      make(map[mentionPackage]map[string]int),
-		fallback:   make(map[mentionPackage]map[string]bool),
-		fieldNames: make(map[mentionPackage]map[string]bool),
-		seen:       make(map[string]bool),
+		names:              make(map[mentionPackage]map[string]int),
+		fallback:           make(map[mentionPackage]map[string]bool),
+		fieldNames:         make(map[mentionPackage]map[string]bool),
+		importedFieldNames: make(map[string]map[string]bool),
+		modulePackages:     make(map[string]bool),
+		seen:               make(map[string]bool),
 	}
 	packagesByDir := make(map[string]map[string]bool)
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || len(pkg.Package.GoFiles) == 0 {
 			continue
 		}
+		mentions.modulePackages[pkg.Package.PkgPath] = true
 		dir := filepath.Dir(pkg.Package.GoFiles[0])
 		if packagesByDir[dir] == nil {
 			packagesByDir[dir] = make(map[string]bool)
@@ -146,6 +152,21 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 		}
 		return true
 	})
+	if fileCtx.IsTestFile() {
+		for _, importPath := range fileCtx.GoImports {
+			if !m.modulePackages[importPath] {
+				continue
+			}
+			imported := m.importedFieldNames[importPath]
+			if imported == nil {
+				imported = make(map[string]bool, len(fields))
+				m.importedFieldNames[importPath] = imported
+			}
+			for name := range fields {
+				imported[name] = true
+			}
+		}
+	}
 }
 
 // importNames are the names a file refers to its imported packages by.
@@ -199,6 +220,13 @@ func (m *testMentions) mentioned(declCtx *core.FileContext, name string) bool {
 		}
 	}
 	return false
+}
+
+// mentionedInImportedTest reports whether a test file that imports packagePath
+// writes the exported field name. The file's AST and imports were collected in
+// the shared project scan, so this lookup does not parse source again.
+func (m *testMentions) mentionedInImportedTest(packagePath, name string) bool {
+	return m.importedFieldNames[packagePath][name]
 }
 
 // functionUsed reports whether another identifier in this package mentions

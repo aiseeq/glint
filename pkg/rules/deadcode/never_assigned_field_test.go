@@ -70,6 +70,107 @@ func (c *Composer) Apply() { c.logger.Info("applied") }
 	assert.Empty(t, violations)
 }
 
+func TestNeverAssignedFieldCountsExternalTestWritesOnlyForImportedExportedFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     map[string]string
+		wantFound bool
+		fieldName string
+	}{
+		{
+			name: "external composite literal imports declaration package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+				import projectA "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+		},
+		{
+			name: "external assignment imports declaration package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+				import projectA "payprov/projectA"
+
+func fixture() { o := projectA.Options{}; o.F = func(){} }
+`,
+			},
+		},
+		{
+			name: "unexported field key in another package",
+			files: map[string]string{
+				"projectA/options.go": `package projectA
+
+type Options struct { f func() }
+
+func (o Options) Run() { o.f() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+type Other struct { F func() }
+
+func fixture() { _ = Other{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "f",
+		},
+		{
+			name: "same exported field name without importing declaration package",
+			files: map[string]string{
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+type Other struct { F func() }
+
+func fixture() { _ = Other{F: func(){}} }
+`,
+			},
+			wantFound: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := analyzeNeverAssigned(t, tt.files)
+			if tt.wantFound {
+				require.Len(t, violations, 1)
+				assert.Contains(t, violations[0].Message, "."+tt.fieldName)
+			} else {
+				assert.Empty(t, violations)
+			}
+		})
+	}
+}
+
 func TestNeverAssignedFieldSkipsProgramFixturesInTestHelperPackages(t *testing.T) {
 	violations := analyzeNeverAssigned(t, map[string]string{
 		"pipe/job.go": `package pipe
