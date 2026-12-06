@@ -3,12 +3,35 @@ package patternkit
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"path"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
 )
+
+// VisitWrites calls visit with each expression the code under root assigns
+// (= or :=, a select receive included), binds by a range clause, or takes the
+// address of.
+func VisitWrites(root ast.Node, visit func(ast.Expr)) {
+	ast.Inspect(root, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				visit(lhs)
+			}
+		case *ast.RangeStmt:
+			visit(node.Key)
+			visit(node.Value)
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				visit(node.X)
+			}
+		}
+		return true
+	})
+}
 
 // AnalyzeGoFunctions runs check over every function body of a Go source file
 // and collects what it reports. Rules that work per function share this guard:

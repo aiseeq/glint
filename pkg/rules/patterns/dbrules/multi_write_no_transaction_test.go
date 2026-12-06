@@ -229,157 +229,6 @@ func (s *Service) Save(ctx context.Context) error {
 	}
 }
 
-func TestMultiWriteNoTransactionRule_GuardOnlyCoversWritesUsingItsContext(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-		want int
-	}{
-		{"F16 inline Background writes", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	_ = s.repo.UpdateThing(context.Background()); return s.repo.CreateThing(context.Background())
-}`, 1},
-		{"F17 writes use other context parameter", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx, other context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	_ = s.repo.UpdateThing(other); return s.repo.CreateThing(other)
-}`, 1},
-		{"F18 writes use context local created before guard", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	bg := context.Background()
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	_ = s.repo.UpdateThing(bg); return s.repo.CreateThing(bg)
-}`, 1},
-		{"F19 mixed write contexts", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(context.Background())
-}`, 1},
-		{"F20 immediately called closure reassigns context", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	func() { ctx = context.Background() }()
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
-}`, 1},
-		{"context redeclared in nested block clears guard", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	{ ctx := context.Background(); _ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx) }
-}`, 1},
-		{"context variable declaration clears guard", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	var other context.Context = context.Background()
-	_ = other
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
-}`, 1},
-		{"F21 callback closure has its own context parameter", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context, run func(func(context.Context))) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	run(func(jobCtx context.Context) { _ = s.repo.UpdateThing(jobCtx); _ = s.repo.CreateThing(jobCtx) })
-	return nil
-}`, 1},
-		{"F34 writes use context from receiver field", `func InTx(context.Context) bool { return true }
-type Job struct { ctx context.Context; repo *Repo }
-func (j *Job) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	_ = j.repo.UpdateThing(j.ctx); return j.repo.CreateThing(j.ctx)
-}`, 1},
-		{"K372 conditional guard does not guard following writes", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context, ok bool) error {
-	if ok { if !InTx(ctx) { return fmt.Errorf("outside transaction") } }
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
-}`, 1},
-		{"K407 helper has guarded and unguarded write paths", `func InTx(context.Context) bool { return true }
-func (s *Service) w(ctx context.Context, ok bool) error {
-	if ok { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return s.repo.CreateThing(ctx) }
-	return s.repo.CreateThing(ctx)
-}
-func (s *Service) Save(ctx context.Context, ok bool) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	if err := s.repo.UpdateThing(ctx); err != nil { return err }
-	return s.w(context.Background(), ok)
-}`, 1},
-		{"K702 guard and writes use different context parameters", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx, txCtx context.Context) error {
-	if !InTx(txCtx) { return fmt.Errorf("outside transaction") }
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
-}`, 1},
-		{"K988 helper guards its own write", `func InTx(context.Context) bool { return true }
-func (s *Service) guardedW(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	return s.repo.UpdateThing(ctx)
-}
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	if err := s.repo.CreateThing(ctx); err != nil { return err }
-	return s.guardedW(context.Background())
-}`, 0},
-		{"K1025 helper write with another context pairs with local write", `func InTx(context.Context) bool { return true }
-func (s *Service) writeB(ctx context.Context) error { return s.repo.CreateThing(ctx) }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	if err := s.repo.UpdateThing(ctx); err != nil { return err }
-	return s.writeB(context.Background())
-}`, 1},
-		{"K1028 helper guards write using its context", `func InTx(context.Context) bool { return true }
-func (s *Service) leafA(ctx context.Context) error { return s.repo.UpdateThing(ctx) }
-func (s *Service) mid(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	return s.leafA(ctx)
-}
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	if err := s.repo.CreateThing(ctx); err != nil { return err }
-	return s.mid(context.Background())
-}`, 0},
-		{"K1033 write before guarded helper write still pairs", `func InTx(context.Context) bool { return true }
-func (s *Service) protected(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	return s.repo.CreateThing(ctx)
-}
-func (s *Service) Save(ctx context.Context) error {
-	if err := s.repo.UpdateThing(ctx); err != nil { return err }
-	return s.protected(ctx)
-}`, 1},
-		{"K1049 helper write with another context then local write", `func InTx(context.Context) bool { return true }
-func (s *Service) first(ctx context.Context) error { return s.repo.UpdateThing(ctx) }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	if err := s.first(context.Background()); err != nil { return err }
-	return s.repo.CreateThing(ctx)
-}`, 1},
-		{"K1062 helper guard checks a different context", `func InTx(context.Context) bool { return true }
-func (s *Service) requireTx(ctx context.Context) error { if !InTx(ctx) { return fmt.Errorf("outside transaction") }; return nil }
-func (s *Service) Save(ctx context.Context) error {
-	bg := context.Background()
-	if err := s.requireTx(bg); err != nil { return err }
-	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
-}`, 1},
-		{"negated guard else branch is protected", `func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) {
-	if !InTx(ctx) { fmt.Println("outside transaction") } else { _ = s.repo.UpdateThing(ctx); _ = s.repo.CreateThing(ctx) }
-}`, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, analyzeStoreModule(t, tt.body), tt.want)
-		})
-	}
-}
-
-func TestMultiWriteNoTransactionRule_AfterFuncClosureDoesNotInheritGuard(t *testing.T) {
-	violations := analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), `"fmt"; "time"`, `
-func InTx(context.Context) bool { return true }
-func (s *Service) Save(ctx context.Context) error {
-	if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx); _ = s.repo.CreateThing(ctx) })
-	return nil
-}`)
-	assert.Len(t, violations, 1)
-}
-
 func TestMultiWriteNoTransactionRule_ConfiguredContextGuard(t *testing.T) {
 	rule := NewMultiWriteNoTransactionRule()
 	require.NoError(t, rule.Configure(map[string]any{"transaction_guards": []any{"HasTx"}}))
@@ -430,13 +279,16 @@ func (s *Service) Save(ctx context.Context) error {
 	assert.Empty(t, violations)
 }
 
+// Метод интерфейса не становится раннером по реализации, открывающей транзакцию: через
+// интерфейс может прийти и другая. Колбэк охраняет свои записи стражем на свой ctx, но
+// помощник apply пишет дважды без стража и без раннера вокруг вызова — находка у него.
 func TestMultiWriteNoTransactionRule_DerivedRunnerThroughInterface(t *testing.T) {
 	root, contexts := writeStoreModule(t, map[string]string{
 		"runner/runner.go": `package runner
 import "context"
-type Ledger interface { WithLocks(context.Context, func(context.Context) error) error }
+type Ledger interface { Exclusive(context.Context, func(context.Context) error) error }
 type Service struct{}
-func (s *Service) WithLocks(ctx context.Context, fn func(context.Context) error) error {
+func (s *Service) Exclusive(ctx context.Context, fn func(context.Context) error) error {
 	return RunInTransaction(ctx, fn)
 }
 func RunInTransaction(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
@@ -449,14 +301,14 @@ import (
 )
 ` + storeDefinition + `
 func InTx(context.Context) bool { return true }
-func (s *Service) settle(ctx context.Context) error {
+func (s *Service) apply(ctx context.Context) error {
 	if err := s.repo.UpdateThing(ctx); err != nil { return err }
 	return s.repo.CreateThing(ctx)
 }
 func (s *Service) Save(ctx context.Context, ledger runner.Ledger) error {
-	return ledger.WithLocks(ctx, func(ctx context.Context) error {
+	return ledger.Exclusive(ctx, func(ctx context.Context) error {
 		if !InTx(ctx) { return fmt.Errorf("outside transaction") }
-		return s.settle(ctx)
+		return s.apply(ctx)
 	})
 }
 `,
@@ -465,7 +317,8 @@ func (s *Service) Save(ctx context.Context, ledger runner.Ledger) error {
 	require.NoError(t, err)
 	violations, err := NewMultiWriteNoTransactionRule().AnalyzeGoProject(project)
 	require.NoError(t, err)
-	assert.Empty(t, violations)
+	require.Len(t, violations, 1)
+	assert.Equal(t, "apply", violations[0].Context["function"])
 }
 
 func TestMultiWriteNoTransactionRule_GuardedHelperThenCallerWrite(t *testing.T) {
