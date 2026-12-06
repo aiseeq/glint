@@ -67,16 +67,17 @@ func TestRenamedDuplicateSequenceChainOfOriginals(t *testing.T) {
 }
 
 // The copy in settle starts at one statement with two originals, one longer:
-// the finding names the longer one.
+// the finding names the longer one, though the shorter one lies in a file
+// earlier by name.
 func TestRenamedDuplicateSequenceSameStartLongerOriginal(t *testing.T) {
 	files := map[string]string{
 		"payprov/support.go": joinSupport(15),
 		"payprov/settle.go":  joinFile(joinFunc("settle", 0, 15)),
-		"payprov/open.go":    joinFile(joinFunc("open", 0, 6)),
-		"payprov/hold.go":    joinFile(joinFunc("hold", 0, 10)),
+		"payprov/open.go":    joinFile(joinFunc("open", 0, 10)),
+		"payprov/hold.go":    joinFile(joinFunc("hold", 0, 6)),
 	}
 	got := renamedBlockFindings(t, files)
-	assert.Contains(t, got, "payprov/settle.go:4 -> payprov/hold.go:4")
+	assert.Contains(t, got, "payprov/settle.go:4 -> payprov/open.go:4")
 }
 
 // The copy in settle starts at one statement with two originals of one size
