@@ -144,7 +144,8 @@ type libraryCacheEntry struct {
 	Inline []inlineFunction             `json:"inline,omitempty"`
 	Runs   []inlineRunFunction          `json:"runs,omitempty"`
 	// Special are the functions a project function may be a special case of.
-	Special []librarySpecialFunction `json:"special,omitempty"`
+	Special    []librarySpecialFunction `json:"special,omitempty"`
+	InlineExpr []inlineExprFunction     `json:"inline_expr,omitempty"`
 }
 type libraryMatch struct {
 	name, module, packageName, importPath string
@@ -166,8 +167,10 @@ type moduleLibrary struct {
 	// special holds the library functions by the hash of their statements:
 	// a parameter stands for an expression, so a special case has the
 	// statements of its library function.
-	special   map[uint64][]specCandidate
-	skeletons map[uint64]bool
+	special         map[uint64][]specCandidate
+	skeletons       map[uint64]bool
+	inlineExpr      []inlineExprCandidate
+	inlineExprByKey map[inlineExprKey][]int
 }
 type goModule struct{ path, dir, goMod string }
 
@@ -471,7 +474,7 @@ func (r *DuplicateFuncOfLibraryRule) loadProjectLibraryKeys(modules map[string]g
 }
 
 func (r *DuplicateFuncOfLibraryRule) loadModuleLibraryKeys(m goModule, allowed []string, cache *toolcache.Cache) *moduleLibrary {
-	lib := &moduleLibrary{keys: make(map[string]libraryMatch)}
+	lib := &moduleLibrary{keys: make(map[string]libraryMatch), inlineExprByKey: make(map[inlineExprKey][]int)}
 	deps, err := libraryDependencies(m.dir, m.path, allowed)
 	if err != nil {
 		r.warnLibraryInput(m.path, "read dependencies", err)
@@ -540,6 +543,14 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 			lib.inline = append(lib.inline, inlineCandidate{inlineFunction: fn, module: dep.path})
 		}
 	}
+	for i := range entry.InlineExpr {
+		fn := &entry.InlineExpr[i]
+		if packageImportableFrom(project.path, fn.ImportPath) {
+			key := inlineExprIndexKey(&fn.Body)
+			lib.inlineExprByKey[key] = append(lib.inlineExprByKey[key], len(lib.inlineExpr))
+			lib.inlineExpr = append(lib.inlineExpr, inlineExprCandidate{inlineExprFunction: *fn, module: dep.path})
+		}
+	}
 	for i := range entry.Runs {
 		fn := &entry.Runs[i]
 		if packageImportableFrom(project.path, fn.ImportPath) {
@@ -589,7 +600,7 @@ func mergeImportableFunctions(keys map[string]libraryMatch, project goModule, de
 }
 
 func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectContext, file *core.FileContext, info *types.Info, lib *moduleLibrary, projectPath string) []*core.Violation {
-	if lib == nil || len(lib.keys) == 0 && lib.goNear.empty() && len(lib.inline) == 0 && (lib.inlineRuns == nil || len(lib.inlineRuns.first) == 0) {
+	if lib == nil || len(lib.keys) == 0 && lib.goNear.empty() && len(lib.inline) == 0 && len(lib.inlineExpr) == 0 && (lib.inlineRuns == nil || len(lib.inlineRuns.first) == 0) {
 		return nil
 	}
 	var out []*core.Violation
@@ -599,8 +610,7 @@ func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectCo
 			continue
 		}
 		if !nearCopyCandidate(fd, info) {
-			out = append(out, r.inlineRunDuplicates(ctx, file, info, fd, lib)...)
-			out = append(out, r.inlineDuplicates(ctx, file, info, fd, lib)...)
+			out = append(out, r.partialLibraryDuplicates(ctx, file, info, fd, lib)...)
 			continue
 		}
 		line := ctx.FileSet.Position(fd.Pos()).Line
@@ -622,8 +632,7 @@ func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectCo
 				out = append(out, found...)
 				continue
 			}
-			out = append(out, r.inlineRunDuplicates(ctx, file, info, fd, lib)...)
-			out = append(out, r.inlineDuplicates(ctx, file, info, fd, lib)...)
+			out = append(out, r.partialLibraryDuplicates(ctx, file, info, fd, lib)...)
 			continue
 		}
 		if file.IsSuppressed(line, r.Name()) {
@@ -632,6 +641,16 @@ func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectCo
 		out = append(out, r.libraryViolation(file, fd, line, candidate.fn, score, false))
 	}
 	return out
+}
+
+// partialLibraryDuplicates reports the library bodies inlined into part of a
+// function: runs of its statements first, its expressions only where no run
+// is found, so one place is told once.
+func (r *DuplicateFuncOfLibraryRule) partialLibraryDuplicates(ctx *core.GoProjectContext, file *core.FileContext, info *types.Info, fd *ast.FuncDecl, lib *moduleLibrary) []*core.Violation {
+	if found := append(r.inlineRunDuplicates(ctx, file, info, fd, lib), r.inlineDuplicates(ctx, file, info, fd, lib)...); len(found) > 0 {
+		return found
+	}
+	return r.inlineExprDuplicates(ctx, file, info, fd, lib)
 }
 
 func functionNamedTypes(fd *ast.FuncDecl, info *types.Info, modulePath string) []string {
@@ -1313,6 +1332,9 @@ func addLibraryFunction(entry *libraryCacheEntry, pkg *packages.Package, fd *ast
 		}
 		if fn, found := inlineLibraryFunction(fd, pkg.TypesInfo, pkg.PkgPath, pkg.Name, modulePath); found {
 			entry.Inline = append(entry.Inline, fn)
+		}
+		if fn, found := inlineExprLibraryFunction(fd, pkg.TypesInfo, pkg.PkgPath, pkg.Name); found {
+			entry.InlineExpr = append(entry.InlineExpr, fn)
 		}
 	}
 	if fd.Name == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil || fd.Type.Params.NumFields() == 0 || !includeUnexported && !fd.Name.IsExported() || delegates(fd.Body, pkg.TypesInfo, pkg.Types) {
