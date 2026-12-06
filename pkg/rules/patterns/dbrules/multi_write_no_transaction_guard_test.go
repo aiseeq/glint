@@ -1040,3 +1040,49 @@ func (s *Service) Save(ctx context.Context) error {
 }`},
 	})
 }
+
+// Края закона стража: замыкание на месте с аргументом, свой ctx замыкания помощника,
+// defer не на верхнем уровне и пустой именованный результат у помощника-стража,
+// страж выхода помощника, цикл записей на другом контексте.
+func TestMultiWriteNoTransactionRule_GuardLawEdges(t *testing.T) {
+	runGuardProbes(t, []guardProbe{
+		{"in-place closure with an argument after the guard", 0, `func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	func(n int) { _ = n; _ = s.repo.UpdateThing(ctx) }(1)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"helper write on its in-place closure's own ctx guarded there", 1, `func (s *Service) h(ctx context.Context) {
+	_ = ctx
+	func(c context.Context) { if !InTx(c) { return }; _ = s.repo.UpdateThing(c) }(context.Background())
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.h(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"guard helper with defer inside an if block", 1, `func cleanup() {}
+func (s *Service) requireTx(ctx context.Context, x bool) error { if x { defer cleanup() }; if !InTx(ctx) { return ErrNotInTx }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.requireTx(ctx, true); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`},
+		{"guard helper with a blank named result", 1, `func (s *Service) requireTx(ctx context.Context) (_ error) { if !InTx(ctx) { return ErrNotInTx }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := s.requireTx(ctx); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`},
+		{"unguarded helper on the in-place closure's own ctx under the outer guard", 1, `func (s *Service) noop(ctx context.Context) { _ = ctx }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	return func(c context.Context) error {
+		s.noop(c)
+		_ = s.repo.UpdateThing(c); return s.repo.CreateThing(c)
+	}(context.Background())
+}`},
+		{"loop write on another ctx after the guard", 1, `func (s *Service) Save(ctx, other context.Context, xs []int) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	for range xs { if err := s.repo.UpdateThing(other); err != nil { return err } }
+	return nil
+}`},
+	})
+}
