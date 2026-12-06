@@ -854,3 +854,189 @@ func (s *Service) Save(ctx context.Context, ok bool) error {
 }`},
 	})
 }
+
+// Замыкание, которое вызванная функция отдаёт не на место вызова (AfterFunc, хуки,
+// канал, поле), выполнится позже: страж вызывающего его записи не охраняет.
+func TestMultiWriteNoTransactionRule_HelperValueClosureGetsNoCallerGuard(t *testing.T) {
+	runGuardProbes(t, []guardProbe{
+		{"T1 helper hands its own closure to AfterFunc", 1, `func (s *Service) later(ctx context.Context) {
+	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.later(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"T2 helper appends its own closure to hooks", 1, `func (j *Job) hook(ctx context.Context) {
+	j.hooks = append(j.hooks, func() { _ = j.repo.UpdateThing(ctx) })
+}
+func (j *Job) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	j.hook(ctx)
+	return j.repo.CreateThing(ctx)
+}`},
+		{"T3 helper sends its own closure to a channel", 1, `func (j *Job) enqueue(ctx context.Context) {
+	j.queue <- func() { _ = j.repo.UpdateThing(ctx) }
+}
+func (j *Job) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	j.enqueue(ctx)
+	return j.repo.CreateThing(ctx)
+}`},
+		{"T4 helper stores its closure in a field", 1, `func (j *Job) arm(ctx context.Context) {
+	j.onCommit = func() { _ = j.repo.UpdateThing(ctx) }
+}
+func (j *Job) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	j.arm(ctx)
+	return j.repo.CreateThing(ctx)
+}`},
+		{"T5 helper hands closure to context.AfterFunc", 1, `func (s *Service) onDone(ctx context.Context) {
+	context.AfterFunc(ctx, func() { _ = s.repo.UpdateThing(ctx) })
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.onDone(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"T6 same in caller body for comparison", 1, `func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+	return s.repo.CreateThing(ctx)
+}`},
+		{"T7 helper writes in place, caller guarded", 0, `func (s *Service) now(ctx context.Context) {
+	func() { _ = s.repo.UpdateThing(ctx) }()
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.now(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"two levels: the inner helper's value closure stays unguarded", 1, `func (s *Service) later(ctx context.Context) {
+	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+}
+func (s *Service) relay(ctx context.Context) { s.later(ctx) }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.relay(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"two levels through a helper with its own statements", 1, `func (s *Service) later(ctx context.Context) {
+	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+}
+func (s *Service) relay(ctx context.Context) {
+	logf("relay")
+	s.later(ctx)
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.relay(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"in-place closure inside the helper's value closure stays unguarded", 1, `func (s *Service) later(ctx context.Context) {
+	time.AfterFunc(time.Second, func() { func() { _ = s.repo.UpdateThing(ctx) }() })
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.later(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"helper write after its value closure keeps the caller's guard", 0, `func (s *Service) later(ctx context.Context) error {
+	time.AfterFunc(time.Second, func() { logf("tick") })
+	return s.repo.UpdateThing(ctx)
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	if err := s.later(ctx); err != nil { return err }
+	return s.repo.CreateThing(ctx)
+}`},
+		{"helper writes one method in place and in a value closure after the caller's write", 1, `func (s *Service) both(ctx context.Context) {
+	_ = s.repo.UpdateThing(ctx)
+	time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	if err := s.repo.CreateThing(ctx); err != nil { return err }
+	s.both(ctx)
+	return nil
+}`},
+		{"helper writes one method in place or in a value closure", 1, `func (s *Service) either(ctx context.Context) {
+	if other() != nil {
+		_ = s.repo.UpdateThing(ctx)
+	} else {
+		time.AfterFunc(time.Second, func() { _ = s.repo.UpdateThing(ctx) })
+	}
+	_ = other()
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.either(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"guard inside the caller's value closure covers a helper's write there", 0, `func (s *Service) touch(ctx context.Context) error { return s.repo.UpdateThing(ctx) }
+func (s *Service) Save(ctx context.Context) {
+	time.AfterFunc(time.Second, func() {
+		if !InTx(ctx) { return }
+		_ = s.touch(ctx)
+		_ = s.repo.CreateThing(ctx)
+	})
+}`},
+		{"helper called from a caller's value closure stays unguarded", 1, `func (s *Service) touch(ctx context.Context) error { return s.repo.UpdateThing(ctx) }
+func (s *Service) relay(ctx context.Context) {
+	time.AfterFunc(time.Second, func() { _ = s.touch(ctx) })
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.relay(ctx)
+	return s.repo.CreateThing(ctx)
+}`},
+		{"guard inside the helper's value closure covers its own writes", 0, `func (s *Service) later(ctx context.Context) {
+	time.AfterFunc(time.Second, func() {
+		if !InTx(ctx) { return }
+		_ = s.repo.UpdateThing(ctx)
+		_ = s.repo.CreateThing(ctx)
+	})
+}
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	s.later(ctx)
+	return nil
+}`},
+	})
+}
+
+// Выражение метода (*T).m(recv, args…) передаёт получатель первым аргументом:
+// ctx-параметр метода стоит в вызове на одно место правее.
+func TestMultiWriteNoTransactionRule_MethodExpressionPassesReceiverFirst(t *testing.T) {
+	runGuardProbes(t, []guardProbe{
+		{"L1k method expression shifts args, guard helper", 1, `func (s *Service) w(x any, c context.Context) error { _ = x; if !InTx(c) { return ErrNotInTx }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := (*Service).w(s, ctx, context.Background()); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`},
+		{"L1l method expression shifts args, helper write", 1, `func (s *Service) w(x any, c context.Context) error { _ = x; return s.repo.UpdateThing(c) }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	if err := (*Service).w(s, ctx, context.Background()); err != nil { return err }
+	return s.repo.CreateThing(ctx)
+}`},
+		{"multi-value argument leaves the context parameter without its own argument", 1, `func pair(ctx context.Context) (int, context.Context) { return 0, ctx }
+func (s *Service) h(n int, c context.Context) error { _ = n; return s.repo.UpdateThing(c) }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	if err := s.h(pair(ctx)); err != nil { return err }
+	return s.repo.CreateThing(ctx)
+}`},
+		{"method expression with ctx in its place, guard helper", 0, `func (s *Service) w(x any, c context.Context) error { _ = x; if !InTx(c) { return ErrNotInTx }; return nil }
+func (s *Service) Save(ctx context.Context) error {
+	if err := (*Service).w(s, nil, ctx); err != nil { return err }
+	_ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx)
+}`},
+		{"method expression with ctx in its place, helper write", 0, `func (s *Service) w(x any, c context.Context) error { _ = x; return s.repo.UpdateThing(c) }
+func (s *Service) Save(ctx context.Context) error {
+	if !InTx(ctx) { return ErrNotInTx }
+	if err := (*Service).w(s, nil, ctx); err != nil { return err }
+	return s.repo.CreateThing(ctx)
+}`},
+	})
+}

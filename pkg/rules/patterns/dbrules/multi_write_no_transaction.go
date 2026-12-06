@@ -284,6 +284,9 @@ type writeCall struct {
 	// context; guarded: a transaction guard on ctx runs before the write.
 	ctx     types.Object
 	guarded bool
+	// escaped: the write is made in a closure that runs later or elsewhere,
+	// not called where it is written; a guard of a caller does not reach it.
+	escaped bool
 	// via — цепочка хелперов от разбираемой функции до самой записи. Без неё находку
 	// через два уровня вызовов невозможно проверить: в теле функции записи не видно.
 	via []string
@@ -304,7 +307,7 @@ func (w writeCall) where() string {
 
 // through returns the write as seen from a caller of helper.
 func (w writeCall) through(helper string) writeCall {
-	return writeCall{method: w.method, ctx: w.ctx, guarded: w.guarded, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
+	return writeCall{method: w.method, ctx: w.ctx, guarded: w.guarded, escaped: w.escaped, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
 }
 
 // sameTransaction reports whether two writes are guarded on one context
@@ -376,7 +379,7 @@ func writePathKey(path writePath) string {
 		if path.write.failing {
 			method += "!"
 		}
-		method += ":" + strconv.FormatBool(path.write.guarded) + ":" + objectPosKey(path.write.ctx)
+		method += ":" + strconv.FormatBool(path.write.guarded) + ":" + strconv.FormatBool(path.write.escaped) + ":" + objectPosKey(path.write.ctx)
 	}
 	errVar, resultCall := "", ""
 	if path.errVar != nil {
@@ -435,7 +438,7 @@ type writeSummary struct {
 
 func (s *writeSummary) record(write writeCall) {
 	for i, known := range s.writes {
-		if known.method == write.method && known.guarded == write.guarded && known.ctx == write.ctx {
+		if known.method == write.method && known.guarded == write.guarded && known.ctx == write.ctx && known.escaped == write.escaped {
 			// A write made on the main path pairs in the callers; the same
 			// method met only while handling a failure does not.
 			if known.failing && !write.failing {
@@ -588,6 +591,8 @@ type writeFlowAnalyzer struct {
 	// rebound are the variables the function, closures included, assigns,
 	// ranges or receives into, or takes the address of.
 	rebound map[types.Object]bool
+	// escaped is set while walking a closure that is not called in place.
+	escaped bool
 	// aborting are the calls made once per item of a loop that returns at
 	// the first one failing.
 	aborting map[*ast.CallExpr]bool
@@ -1008,6 +1013,7 @@ func withResult(paths []writePath, call *ast.CallExpr, outcome errOutcome) []wri
 // returned an error.
 func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.CallExpr) []writePath {
 	write.failing = allFailing(paths)
+	write.escaped = a.escaped
 	if a.isContextParam(call.Args[0]) {
 		write.ctx = a.contextParam
 	}
@@ -1052,7 +1058,11 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		a.summary.offend(callee.pair[0].through(helper), callee.pair[1].through(helper))
 	}
 	// Контекст вызываемой — это контекст этой функции, только если передан он сам.
-	sameContext := callee.contextParam != nil && callee.contextParamIndex < len(call.Args) && a.isContextParam(call.Args[callee.contextParamIndex])
+	sameContext := false
+	if callee.contextParam != nil {
+		arg, ok := a.callArg(call, callee.contextParamIndex)
+		sameContext = ok && a.isContextParam(arg)
+	}
 	for _, write := range callee.writes {
 		write = write.through(helper)
 		for _, path := range paths {
@@ -1091,17 +1101,34 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 	return joinWritePaths(next, nil)
 }
 
+// callArg returns the argument a call passes for the parameter at index of
+// the callee: a method expression (*T).m(recv, …) passes the receiver first.
+func (a *writeFlowAnalyzer) callArg(call *ast.CallExpr, index int) (ast.Expr, bool) {
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := a.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			index++
+		}
+	}
+	if index >= len(call.Args) {
+		return nil, false
+	}
+	return call.Args[index], true
+}
+
 // callerWrite translates a write of a callee to this function: made on the
 // callee's context parameter that the call hands this function's own, it is
-// made on this function's and guarded by a guard on it either side of the call;
-// any other is made on a context foreign to this function and guards nothing.
+// made on this function's and guarded by a guard on it either side of the call,
+// unless the callee made it in a closure that runs later; any other is made on
+// a context foreign to this function and guards nothing.
 func (a *writeFlowAnalyzer) callerWrite(write writeCall, callee *writeSummary, sameContext bool, guard types.Object) writeCall {
+	escaped := write.escaped
+	write.escaped = escaped || a.escaped
 	if !sameContext || write.ctx != callee.contextParam {
 		write.ctx, write.guarded = nil, false
 		return write
 	}
 	write.ctx = a.contextParam
-	write.guarded = write.guarded || guard == a.contextParam
+	write.guarded = write.guarded || !escaped && guard == a.contextParam
 	return write
 }
 
@@ -1112,6 +1139,9 @@ func (a *writeFlowAnalyzer) callerWrite(write writeCall, callee *writeSummary, s
 // only its body, and what it returned is not an error of this function.
 func (a *writeFlowAnalyzer) closure(literal *ast.FuncLit, paths []writePath, inPlace bool) []writePath {
 	signature, _ := a.info.TypeOf(literal).(*types.Signature)
+	outerEscaped := a.escaped
+	a.escaped = outerEscaped || !inPlace
+	defer func() { a.escaped = outerEscaped }()
 	joined := paths
 	var guards []types.Object
 	for _, path := range paths {
@@ -1530,17 +1560,12 @@ func (r *MultiWriteNoTransactionRule) isTransactionRunner(call *ast.CallExpr, in
 // into the callback of another runner. Computed to a fixed point, so a wrapper over a
 // wrapper is a runner too.
 func (r *MultiWriteNoTransactionRule) derivedTransactionRunners(ctx *core.GoProjectContext) map[string]bool {
-	return r.findDerivedTransactionRunners(collectTransactionRunnerCandidates(ctx))
-}
-
-type transactionRunnerCandidate struct {
-	body      *ast.BlockStmt
-	info      *types.Info
-	callbacks map[types.Object]bool
-}
-
-func collectTransactionRunnerCandidates(ctx *core.GoProjectContext) map[string]transactionRunnerCandidate {
-	candidates := map[string]transactionRunnerCandidate{}
+	type candidate struct {
+		body      *ast.BlockStmt
+		info      *types.Info
+		callbacks map[types.Object]bool
+	}
+	candidates := map[string]candidate{}
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil {
 			continue
@@ -1561,15 +1586,11 @@ func collectTransactionRunnerCandidates(ctx *core.GoProjectContext) map[string]t
 				}
 				callbacks := callbackParams(fn.Type, info)
 				if len(callbacks) > 0 {
-					candidates[obj.FullName()] = transactionRunnerCandidate{body: fn.Body, info: info, callbacks: callbacks}
+					candidates[obj.FullName()] = candidate{body: fn.Body, info: info, callbacks: callbacks}
 				}
 			}
 		}
 	}
-	return candidates
-}
-
-func (r *MultiWriteNoTransactionRule) findDerivedTransactionRunners(candidates map[string]transactionRunnerCandidate) map[string]bool {
 	runners := map[string]bool{}
 	for changed := true; changed; {
 		changed = false
