@@ -65,7 +65,7 @@ func (r *DuplicateFuncOfLibraryRule) inlineExprDuplicates(ctx *core.GoProjectCon
 	for _, p := range scan.pending {
 		locals, ok := available[p.lit]
 		if !ok {
-			locals = scan.availableLocals(p.lit)
+			locals = scan.availableLocals(info, p.lit)
 			available[p.lit] = locals
 		}
 		m := inlineExprSiteMatcher{info: info, scan: scan, at: scope.Innermost(p.expr.Pos()), pos: p.expr.Pos(), locals: locals}
@@ -129,15 +129,63 @@ func (s *inlineExprFunctionScan) namedResults(info *types.Info, lit *ast.FuncLit
 // declaration and the expression (it runs later: after a return wrote a named
 // result, as a deferred call, in a later pass of a loop whose variable is one
 // for all passes before go 1.22) and nothing writes x. The variables of R are
-// arguments of the call, checked as arguments.
-func (s *inlineExprFunctionScan) availableLocals(lit *ast.FuncLit) map[types.Object]ast.Expr {
+// arguments of the call, checked as arguments; R reads only values
+// (inlineExprReadsValues): what a slice, a map, a channel or a pointer refers
+// to may change between x := R and the expression (slices.Reverse, delete)
+// with no write of a variable, and the call would read the changed content.
+func (s *inlineExprFunctionScan) availableLocals(info *types.Info, lit *ast.FuncLit) map[types.Object]ast.Expr {
 	locals := map[types.Object]ast.Expr{}
 	for obj, def := range s.localDefs {
-		if def.lit == lit && !s.writes[obj] {
+		if def.lit == lit && !s.writes[obj] && inlineExprReadsValues(info, def.rhs) {
 			locals[obj] = def.rhs
 		}
 	}
 	return locals
+}
+
+// inlineExprReadsValues reports an expression whose variables and chains of
+// fields hold values that share no part with another variable: no slice,
+// map, channel, pointer, interface or function, in no struct or array.
+// time.Time holds its zone by a pointer, but no function of the program
+// changes a zone; time.UTC is the one package variable of the grammar.
+func inlineExprReadsValues(info *types.Info, e ast.Expr) bool {
+	values := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			if selection := info.Selections[x]; selection != nil && selection.Kind() == types.FieldVal {
+				values = values && inlineExprPlainValue(selection.Type())
+				return false
+			}
+		case *ast.Ident:
+			if v, ok := info.Uses[x].(*types.Var); ok && !inlineExprStableVar(v) {
+				values = values && inlineExprPlainValue(v.Type())
+			}
+		}
+		return values
+	})
+	return values
+}
+
+// inlineExprPlainValue reports a type whose value a copy holds whole.
+func inlineExprPlainValue(t types.Type) bool {
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time" {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() != types.UnsafePointer
+	case *types.Array:
+		return inlineExprPlainValue(u.Elem())
+	case *types.Struct:
+		for field := range u.Fields() {
+			if !inlineExprPlainValue(field.Type()) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func innermostFuncLit(path []ast.Node) *ast.FuncLit {
@@ -370,7 +418,9 @@ func inlineExprSameArgument(info *types.Info, a, b ast.Expr) bool {
 
 // inlineExprPackageName is the name the call takes for the package of the
 // library function at pos: the name of its import where that name means the
-// import there, the name of the package where the file does not import it.
+// import there, the name of the package where the file does not import it
+// and that name means nothing at pos: no import of another package, no
+// variable of the package, no local declared before pos.
 func inlineExprPackageName(file *ast.File, at *types.Scope, pos token.Pos, match libraryMatch) (string, bool) {
 	imported := false
 	for _, spec := range file.Imports {
@@ -394,7 +444,11 @@ func inlineExprPackageName(file *ast.File, at *types.Scope, pos token.Pos, match
 			}
 		}
 	}
-	return match.packageName, !imported
+	if imported {
+		return "", false
+	}
+	_, obj := at.LookupParent(match.packageName, pos)
+	return match.packageName, obj == nil
 }
 
 func inlineExprReportSites(r *DuplicateFuncOfLibraryRule, ctx *core.GoProjectContext, file *core.FileContext, fd *ast.FuncDecl, sites []inlineExprSite) []*core.Violation {
