@@ -283,7 +283,8 @@ func payprovClockLocal(s string) bool { value := time.Now().String(); if value =
 }
 
 // A local of the library out of the grammar, here a shift, refuses the
-// function; a division is arithmetic of the grammar.
+// function; so does a division by a variable, which panics on zero before
+// the expression runs; a division by a constant is arithmetic of the grammar.
 func TestDuplicateFuncOfLibraryInlineExprRejectsImpureLibraryLocal(t *testing.T) {
 	fd, info := inlineExprTypecheckFunction(t, `package lib
 func Impure(s, n int) bool { value := s << n; return value > 0 && value < 5 && value != 3 && value != 4 }
@@ -291,7 +292,12 @@ func Impure(s, n int) bool { value := s << n; return value > 0 && value < 5 && v
 	_, ok := inlineExprLibraryFunction(fd, info, "example.com/lib", "lib")
 	assert.False(t, ok)
 	fd, info = inlineExprTypecheckFunction(t, `package lib
-func Ratio(s, n int) bool { value := s / n; return value > 0 && value < 5 && value != 3 && value != 4 }
+func Ratio(s, n int) bool { value := s / n; return value > 0 && value < 5 && value != 3 && value != n }
+`)
+	_, ok = inlineExprLibraryFunction(fd, info, "example.com/lib", "lib")
+	assert.False(t, ok)
+	fd, info = inlineExprTypecheckFunction(t, `package lib
+func Half(s, n int) bool { value := s / 2; return value > 0 && value < 5 && value != 3 && value != n }
 `)
 	_, ok = inlineExprLibraryFunction(fd, info, "example.com/lib", "lib")
 	assert.True(t, ok)

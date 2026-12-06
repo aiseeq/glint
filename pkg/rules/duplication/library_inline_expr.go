@@ -10,11 +10,6 @@ import (
 // a call: below it an expression is one call or one comparison of a value.
 const minimumInlineExprNodes = 7
 
-// minimumInlineExprOwnNodes is how many nodes of a library expression must be
-// neither a parameter nor a literal: f(1, 2, 3, 4, 5) over a parameter f is no
-// body of its own.
-const minimumInlineExprOwnNodes = 2
-
 // inlineExprNode is a node of a library expression in the grammar of
 // inlineExprBuilder: a parameter, a literal, a constant or time.UTC (object),
 // len (builtin), an operator (binary, unary), a call whose first operand is
@@ -135,20 +130,21 @@ func inlineExprLibraryFunction(fd *ast.FuncDecl, info *types.Info, path, pkg str
 	}
 	// A local is declared by x := R, one variable a statement: an assignment
 	// declares nothing. Every local is read by E or by a local E reads, so E
-	// reads every R in its place.
+	// reads every R in its place. The call evaluates every R before E, the
+	// copy only where E reaches it: R must not panic on any input.
 	for _, stmt := range fd.Body.List[:len(fd.Body.List)-1] {
 		a, ok := stmt.(*ast.AssignStmt)
 		if !ok || len(a.Lhs) != 1 {
 			return inlineExprFunction{}, false
 		}
 		id, ok := a.Lhs[0].(*ast.Ident)
-		if !ok || info.Defs[id] == nil {
+		if !ok || info.Defs[id] == nil || !inlineExprPanicFree(info, a.Rhs[0]) {
 			return inlineExprFunction{}, false
 		}
 		b.locals[info.Defs[id]] = a.Rhs[0]
 	}
 	root, ok := b.form(ret.Results[0])
-	if !ok || inlineExprCount(root) < minimumInlineExprNodes || inlineExprOwn(root) < minimumInlineExprOwnNodes {
+	if !ok || inlineExprCount(root) < minimumInlineExprNodes {
 		return inlineExprFunction{}, false
 	}
 	for _, read := range b.read {
@@ -328,16 +324,45 @@ func inlineExprCount(n *inlineExprNode) int {
 	return size
 }
 
-// inlineExprOwn counts the nodes that are neither a parameter nor a literal.
-func inlineExprOwn(n *inlineExprNode) int {
-	if n.Kind == "param" || n.Kind == "literal" {
-		return 0
+// inlineExprPanicFree tells whether an expression of the grammar cannot
+// panic on any input: it divides only by a constant (the compiler refuses a
+// zero one), and no == or != compares two values that both are or hold an
+// interface value: two such values of one dynamic type that is not
+// comparable panic. Against a value without one it never panics.
+func inlineExprPanicFree(info *types.Info, e ast.Expr) bool {
+	free := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		x, ok := n.(*ast.BinaryExpr)
+		if !ok || !free {
+			return free
+		}
+		switch x.Op {
+		case token.QUO, token.REM:
+			free = info.Types[x.Y].Value != nil
+		case token.EQL, token.NEQ:
+			free = !inlineExprHoldsInterface(info.TypeOf(x.X)) || !inlineExprHoldsInterface(info.TypeOf(x.Y))
+		}
+		return free
+	})
+	return free
+}
+
+// inlineExprHoldsInterface tells whether a value of the type is or holds an
+// interface value (a type parameter is one) that == compares.
+func inlineExprHoldsInterface(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		return true
+	case *types.Array:
+		return inlineExprHoldsInterface(u.Elem())
+	case *types.Struct:
+		for field := range u.Fields() {
+			if inlineExprHoldsInterface(field.Type()) {
+				return true
+			}
+		}
 	}
-	count := 1
-	for _, a := range n.Args {
-		count += inlineExprOwn(a)
-	}
-	return count
+	return false
 }
 
 func inlineExprLocalVar(v types.Object) bool {

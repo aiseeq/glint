@@ -260,25 +260,28 @@ func payprovZone(t time.Time, loc *time.Location) time.Time {
 	assert.Empty(t, calls)
 }
 
-// Six nodes are one call over another: time.Unix(n, 0).UTC() is no body of
-// its own worth a function.
+// Seven nodes are the smallest library expression worth a call: n > 0 && !ok
+// has six, n > 0 && m > 0 seven; both are in the grammar.
 func TestDuplicateFuncOfLibraryInlineExprSixNodes(t *testing.T) {
-	violations := nearLibraryFindings(t, `package lib
-import "time"
-func UnixUTC(n int64) time.Time { return time.Unix(n, 0).UTC() }
+	calls := inlineExprCalls(nearLibraryFindings(t, `package lib
+
+func Six(n int, ok bool) bool { return n > 0 && !ok }
+
+func Seven(n, m int) bool { return n > 0 && m > 0 }
 `, `package app
-import "time"
-func payprovUnix(n int64, label string) string {
-	x := time.Unix(n, 0).UTC()
-	return label + x.String()
-}
-`)
-	assert.Empty(t, violations)
+
+import "fmt"
+
+func payprovSix(n int, ok bool) { fmt.Println(n > 0 && !ok) }
+
+func payprovSeven(n, m int) { fmt.Println(n > 0 && m > 0) }
+`))
+	assert.Equal(t, []string{"payprovSeven: lib.Seven(n, m)"}, calls)
 }
 
-// A call of a parameter over five literals has seven nodes but one of its
-// own: the library function only calls what it is given.
-func TestDuplicateFuncOfLibraryInlineExprOwnNodes(t *testing.T) {
+// A call of a parameter is out of the grammar: the library function only
+// calls what it is given.
+func TestDuplicateFuncOfLibraryInlineExprParameterCall(t *testing.T) {
 	violations := nearLibraryFindings(t, `package lib
 func Apply(f func(int, int, int, int, int) int) int { return f(1, 2, 3, 4, 5) }
 `, `package app
