@@ -2,7 +2,6 @@ package shellrules
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,31 +114,80 @@ curl -fsS "$U" | jq . # want
 `)
 }
 
-// A capture reads only its own part of the script: a function of many
-// captures, each checked for its status or for emptiness, takes time linear
-// in its length: 2.5 s of CPU, 6.8 s when each capture read the rest of the
-// unit. Over a smaller script the two grow alike, so the time of one is limited.
+// An eightfold increase in captures should stay below eighteenfold CPU time.
+// Taking the minimum of several measurements at each size reduces scheduler
+// noise; the ratio cancels machine speed and load shared by both inputs.
 func TestShellStatusOfPipeTailManyCaptures(t *testing.T) {
-	const captures, limit = 20000, 6 * time.Second
-	var src strings.Builder
-	src.WriteString("#!/bin/bash\nf() {\n")
-	for i := range captures {
-		fmt.Fprintf(&src, "  v%d=$(git ls-files a%d | sort); test -z \"$v%d\" && echo clean\n", i, i, i)
-		fmt.Fprintf(&src, "  x%d=\"$(date +%%s)-$(git describe --tags | sed 's/^v//')\" || exit 1\n", i)
+	const captures, scale, samples, limit = 2250, 8, 3, 18.0
+	filesAt := func(count int) map[string]string {
+		var src strings.Builder
+		src.WriteString("#!/bin/bash\nf() {\n")
+		for range count {
+			src.WriteString("  v=$(curl -fsS u | jq .); test -z \"$v\" && echo clean\n")
+		}
+		src.WriteString("}\n")
+		return map[string]string{"many.sh": src.String()}
 	}
-	src.WriteString("}\necho \"${PIPESTATUS[@]}\"\n")
-	files := map[string]string{"many.sh": src.String()}
-	fastest := time.Duration(math.MaxInt64)
-	for range 3 {
+	smallFiles, largeFiles := filesAt(captures), filesAt(scale*captures)
+	measure := func(files map[string]string, count int) time.Duration {
+		start := rulestest.ProcessCPUTime(t)
+		for range 2 {
+			got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
+			assert.Len(t, got, count)
+		}
+		elapsed := rulestest.ProcessCPUTime(t) - start
+		return elapsed
+	}
+	smallFastest, largeFastest := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	var pairs []float64
+	for range samples {
+		s := measure(smallFiles, captures)
+		l := measure(largeFiles, scale*captures)
+		pairs = append(pairs, float64(l)/float64(s))
+		smallFastest = min(smallFastest, s)
+		largeFastest = min(largeFastest, l)
+	}
+	growth := float64(largeFastest) / float64(smallFastest)
+	t.Logf("CPU growth at capture scale %d: min-small=%s min-large=%s ratio=%.2f paired=%v", scale, smallFastest, largeFastest, growth, pairs)
+	assert.Less(t, growth, limit, "capture scan growth at scale %d", scale)
+}
+
+// A long tail without PIPESTATUS after the captures makes scanning the rest
+// of the unit once per capture visible: eight times as many captures should
+// stay below twice the CPU time, while the repeated scan grows eightfold.
+func TestShellStatusOfPipeTailLongRemainder(t *testing.T) {
+	const captures, tailBytes, scale, samples, limit = 256, 8 << 20, 8, 3, 2.0
+	filesAt := func(count int) map[string]string {
+		var src strings.Builder
+		src.Grow(count*100 + tailBytes + 64)
+		src.WriteString("#!/bin/bash\nf() {\n")
+		for i := range count {
+			fmt.Fprintf(&src, "  x%d=$(curl -fsS \"$URL%d\" | jq -r .v) || exit 1\n", i, i)
+		}
+		src.WriteString("}\n: ")
+		src.WriteString(strings.Repeat("P", tailBytes))
+		src.WriteByte('\n')
+		return map[string]string{"many.sh": src.String()}
+	}
+	measure := func(count int) time.Duration {
+		files := filesAt(count)
 		start := rulestest.ProcessCPUTime(t)
 		got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
-		fastest = min(fastest, rulestest.ProcessCPUTime(t)-start)
-		assert.Len(t, got, captures)
-		if fastest < limit {
-			break
-		}
+		elapsed := rulestest.ProcessCPUTime(t) - start
+		assert.Len(t, got, count)
+		return elapsed
 	}
-	assert.Less(t, fastest, limit)
+	small, large := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	var pairs []float64
+	for range samples {
+		s := measure(captures)
+		l := measure(scale * captures)
+		pairs = append(pairs, float64(l)/float64(s))
+		small, large = min(small, s), min(large, l)
+	}
+	growth := float64(large) / float64(small)
+	t.Logf("CPU growth with a %d-byte remainder at capture scale %d: min-small=%s min-large=%s ratio=%.2f paired=%v", tailBytes, scale, small, large, growth, pairs)
+	assert.Less(t, growth, limit, "remainder scan growth at capture scale %d", scale)
 }
 
 // The head of the text after a pipeline ends on a whole rune: a no-break
