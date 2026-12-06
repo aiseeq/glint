@@ -329,12 +329,12 @@ func fieldNilResultMayBeSet(method fieldNilMethod, result *types.Var, ret *ast.R
 			set = set || method.isVar(target, result) && target.Pos() < limit
 		}
 	}
-	fieldNilVisitWrites(method.decl.Body, mark(ret.Pos()))
+	patternkit.VisitWrites(method.decl.Body, mark(ret.Pos()))
 	ast.Inspect(method.decl.Body, func(node ast.Node) bool {
 		switch node.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
 			if node.Pos() <= ret.Pos() && ret.End() <= node.End() {
-				fieldNilVisitWrites(node, mark(node.End()))
+				patternkit.VisitWrites(node, mark(node.End()))
 			}
 		}
 		return !set
@@ -605,34 +605,13 @@ func (m fieldNilMethod) varEscapes(variable types.Object) bool {
 		case *ast.UnaryExpr:
 			escapes = escapes || node.Op == token.AND && m.isVar(node.X, variable)
 		case *ast.FuncLit:
-			fieldNilVisitWrites(node, func(target ast.Expr) {
+			patternkit.VisitWrites(node, func(target ast.Expr) {
 				escapes = escapes || m.isVar(target, variable)
 			})
 		}
 		return !escapes
 	})
 	return escapes
-}
-
-// fieldNilVisitWrites calls visit with each expression the code under root
-// assigns or takes the address of.
-func fieldNilVisitWrites(root ast.Node, visit func(ast.Expr)) {
-	ast.Inspect(root, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			for _, lhs := range node.Lhs {
-				visit(lhs)
-			}
-		case *ast.RangeStmt:
-			visit(node.Key)
-			visit(node.Value)
-		case *ast.UnaryExpr:
-			if node.Op == token.AND {
-				visit(node.X)
-			}
-		}
-		return true
-	})
 }
 
 func fieldNilReceiverField(recv *types.Named, field *types.Var) *types.Var {
@@ -1270,7 +1249,7 @@ func (a *fieldNilFlow) answerThroughLoop(loop ast.Node, answer types.Object) typ
 		return nil
 	}
 	writes := false
-	fieldNilVisitWrites(loop, func(target ast.Expr) {
+	patternkit.VisitWrites(loop, func(target ast.Expr) {
 		writes = writes || a.isVar(target, answer) || fieldNilSelectedField(a.fieldNilMethod, target) == a.field
 	})
 	if writes {

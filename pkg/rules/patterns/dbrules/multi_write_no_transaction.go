@@ -74,6 +74,18 @@ func init() {
 //     opens a transaction (BeginTx) and calls its callback parameter, or hands that
 //     callback on into another runner's callback (withLedgerTx over
 //     runInDBTx).
+//   - Writes guarded by a transaction_guards check (InTx) that leaves the function when
+//     its context parameter carries no transaction: `if !InTx(ctx) { return err }`, the
+//     branch where the check holds, or a project helper doing it whose error the caller
+//     returns. A guard covers a write only when both use the same context parameter: the
+//     function's parameter of type context.Context, inside a callee the caller's one if
+//     the argument there is that identifier itself. A pair is left alone only when both
+//     writes are guarded on one context parameter. A closure inherits the guard only when
+//     called in place (`func(){…}()`, `defer func(){…}()`); stored, passed or sent, it
+//     runs later and starts unguarded. A context parameter assigned, ranged into,
+//     received into or address-taken anywhere in the function guards nothing there, and
+//     a helper with a defer or named results is not a guard: either can change what the
+//     caller sees after the check.
 //
 // Deliberately separate steps do exist: crediting a deposit and auto-investing it are two
 // operations, and rolling back the credit because the investment failed would be worse than
@@ -87,6 +99,7 @@ type MultiWriteNoTransactionRule struct {
 	mutation  *regexp.Regexp
 	storeType *regexp.Regexp
 	txRunners map[string]bool
+	txGuards  map[string]bool
 	txOpeners map[string]bool
 	// independent — вызовы, чьи записи принадлежат другой единице работы: запускалки
 	// фоновых задач (аргумент выполняется в чужой горутине) и телеметрия, которая обязана
@@ -111,6 +124,7 @@ func NewMultiWriteNoTransactionRule() *MultiWriteNoTransactionRule {
 		).DeclareSettings(
 			rules.NewSettingSpec("store_types", "string", `(?i)(repo|repository|store|dao)(interface|impl)?$`, "Regular expression matching store and repository type names.", "(?i)(repo|store)$"),
 			rules.NewSettingSpec("transaction_functions", "string list", "", "Function names that run their callback inside a transaction.", []string{"WithTx", "RunInTransaction"}),
+			rules.NewSettingSpec("transaction_guards", "string list", "", "Bool function names that verify the function context carries a transaction.", []string{"InTx"}),
 			rules.NewSettingSpec("independent_calls", "string list", "", "Write calls allowed to run independently of a transaction.", []string{"WriteAuditEvent"}),
 		),
 	}
@@ -133,6 +147,7 @@ func (r *MultiWriteNoTransactionRule) setDefaults() {
 	}
 	// Функция, сама открывающая транзакцию и пишущая через её объект, а не через колбэк.
 	r.txOpeners = map[string]bool{"BeginTx": true, "BeginTxx": true, "Begin": true}
+	r.txGuards = map[string]bool{"InTx": true}
 	// Проектные запускалки горутин и телеметрия задаются в конфиге: в языке ни те, ни
 	// другие ничем не выделены. Голый `go` разбирается без настройки.
 	r.independent = map[string]bool{}
@@ -161,6 +176,13 @@ func (r *MultiWriteNoTransactionRule) Configure(settings map[string]any) error {
 	}
 	if present {
 		r.txRunners = txRunners
+	}
+	txGuards, present, err := rules.NameSetSetting(settings, r.Name(), "transaction_guards")
+	if err != nil {
+		return err
+	}
+	if present {
+		r.txGuards = txGuards
 	}
 	independent, present, err := rules.NameSetSetting(settings, r.Name(), "independent_calls")
 	if err != nil {
@@ -258,6 +280,13 @@ func (r *MultiWriteNoTransactionRule) projectHasWriteCandidates(ctx *core.GoProj
 // writeCall is one mutating call.
 type writeCall struct {
 	method string
+	// ctx is the context parameter the write is made on, nil for any other
+	// context; guarded: a transaction guard on ctx runs before the write.
+	ctx     types.Object
+	guarded bool
+	// escaped: the write is made in a closure that runs later or elsewhere,
+	// not called where it is written; a guard of a caller does not reach it.
+	escaped bool
 	// via — цепочка хелперов от разбираемой функции до самой записи. Без неё находку
 	// через два уровня вызовов невозможно проверить: в теле функции записи не видно.
 	via []string
@@ -278,7 +307,13 @@ func (w writeCall) where() string {
 
 // through returns the write as seen from a caller of helper.
 func (w writeCall) through(helper string) writeCall {
-	return writeCall{method: w.method, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
+	return writeCall{method: w.method, ctx: w.ctx, guarded: w.guarded, escaped: w.escaped, via: append([]string{helper}, w.via...), failing: w.failing, loop: w.loop}
+}
+
+// sameTransaction reports whether two writes are guarded on one context
+// parameter, and so run in one transaction of the caller.
+func sameTransaction(first, second writeCall) bool {
+	return first.guarded && second.guarded && first.ctx == second.ctx
 }
 
 // errOutcome is what a path knows about an error value: nothing, that it is
@@ -312,6 +347,9 @@ const (
 // with its failing exits only.
 type writePath struct {
 	write *writeCall
+	// guard is the context parameter a transaction guard on the path has
+	// checked, nil before any.
+	guard types.Object
 	// failing: the path is inside the handling of an error, in a branch that
 	// ends the function.
 	failing bool
@@ -341,6 +379,7 @@ func writePathKey(path writePath) string {
 		if path.write.failing {
 			method += "!"
 		}
+		method += ":" + strconv.FormatBool(path.write.guarded) + ":" + strconv.FormatBool(path.write.escaped) + ":" + objectPosKey(path.write.ctx)
 	}
 	errVar, resultCall := "", ""
 	if path.errVar != nil {
@@ -354,7 +393,15 @@ func writePathKey(path writePath) string {
 		flagVar = patternkit.FlowPosKey(path.flagVar.Pos())
 	}
 	return patternkit.FlowPathKey(method, strconv.FormatBool(path.failing), errVar, strconv.Itoa(int(path.errState)), resultCall, strconv.Itoa(int(path.result)),
-		flagVar, strconv.Itoa(int(path.flagState)), strconv.Itoa(int(path.resultFlag)))
+		flagVar, strconv.Itoa(int(path.flagState)), strconv.Itoa(int(path.resultFlag)), objectPosKey(path.guard))
+}
+
+// objectPosKey keys an object of the function by its declaration; no object keys as "".
+func objectPosKey(obj types.Object) string {
+	if obj == nil {
+		return ""
+	}
+	return patternkit.FlowPosKey(obj.Pos())
 }
 
 func joinWritePaths(left, right []writePath) []writePath {
@@ -374,6 +421,10 @@ type funcNode struct {
 type writeSummary struct {
 	// exits are the states of the paths that return to the caller.
 	exits []writePath
+	// contextParam is the function's context parameter, nil when it has none;
+	// contextParamIndex is its position, -1 without it.
+	contextParam      types.Object
+	contextParamIndex int
 	// writes lists every write the function may perform, one per method,
 	// including those on paths that never return.
 	writes []writeCall
@@ -387,7 +438,7 @@ type writeSummary struct {
 
 func (s *writeSummary) record(write writeCall) {
 	for i, known := range s.writes {
-		if known.method == write.method {
+		if known.method == write.method && known.guarded == write.guarded && known.ctx == write.ctx && known.escaped == write.escaped {
 			// A write made on the main path pairs in the callers; the same
 			// method met only while handling a failure does not.
 			if known.failing && !write.failing {
@@ -434,16 +485,27 @@ func (g *callGraph) summary(name string) *writeSummary {
 	if g.visiting[name] {
 		// A recursive call re-enters a function still being summarised: its
 		// writes are already on the paths of the outer activation.
-		return &writeSummary{exits: []writePath{{}}}
+		return &writeSummary{exits: []writePath{{}}, contextParamIndex: -1}
 	}
 	g.visiting[name] = true
-	summary := &writeSummary{}
-	analyzer := &writeFlowAnalyzer{graph: g, info: node.info, summary: summary, aborting: loopAbortingCalls(node.decl.Body)}
+	summary := &writeSummary{contextParamIndex: -1}
+	analyzer := &writeFlowAnalyzer{graph: g, info: node.info, summary: summary, aborting: loopAbortingCalls(node.decl.Body),
+		rebound: reboundVariables(node.decl.Body, node.info)}
 	var signature *types.Signature
 	if fn, ok := node.info.Defs[node.decl.Name].(*types.Func); ok {
 		signature, _ = fn.Type().(*types.Signature)
 	}
+	// Переприсвоенный параметр снимает walkBody: в такой функции ни запись, ни
+	// выход не несут контекста, и вызывающему нечего переносить.
+	summary.contextParam, summary.contextParamIndex = contextParameter(signature)
 	summary.exits = analyzer.walkBody(node.decl.Body, signature, []writePath{{}})
+	if !guardHelper(node.decl) {
+		// Отложенный вызов или именованный результат может подменить ошибку стража
+		// после проверки: вызывающий не узнаёт из неё, что проверка прошла.
+		for i := range summary.exits {
+			summary.exits[i].guard = nil
+		}
+	}
 	delete(g.visiting, name)
 	g.summaries[name] = summary
 	return summary
@@ -522,6 +584,15 @@ type writeFlowAnalyzer struct {
 	exits []writePath
 	// signature is the signature of the body being walked, nil when unknown.
 	signature *types.Signature
+	// contextParam is the context parameter of the body being walked: its own,
+	// or for a closure without one the enclosing function's; nil when the
+	// function rebinds it.
+	contextParam types.Object
+	// rebound are the variables the function, closures included, assigns,
+	// ranges or receives into, or takes the address of.
+	rebound map[types.Object]bool
+	// escaped is set while walking a closure that is not called in place.
+	escaped bool
 	// aborting are the calls made once per item of a loop that returns at
 	// the first one failing.
 	aborting map[*ast.CallExpr]bool
@@ -530,13 +601,32 @@ type writeFlowAnalyzer struct {
 // walkBody walks a function or closure body and returns the states of the
 // paths leaving it.
 func (a *writeFlowAnalyzer) walkBody(body *ast.BlockStmt, signature *types.Signature, paths []writePath) []writePath {
-	outer, outerSignature := a.exits, a.signature
+	outer, outerSignature, outerContextParam := a.exits, a.signature, a.contextParam
 	a.exits, a.signature = nil, signature
+	if param, _ := contextParameter(signature); param != nil {
+		a.contextParam = param
+		if a.rebound[param] {
+			a.contextParam = nil
+		}
+	}
 	walker := &patternkit.FlowWalker[[]writePath, struct{}]{Rule: a}
 	edges := walker.Walk(body, paths, struct{}{})
 	exits := joinWritePaths(a.exits, settleWritePaths(edges.Next))
-	a.exits, a.signature = outer, outerSignature
+	a.exits, a.signature, a.contextParam = outer, outerSignature, outerContextParam
 	return exits
+}
+
+func contextParameter(signature *types.Signature) (types.Object, int) {
+	if signature == nil || signature.Params() == nil {
+		return nil, -1
+	}
+	for i := 0; i < signature.Params().Len(); i++ {
+		param := signature.Params().At(i)
+		if patternkit.IsContextArg(param.Type()) {
+			return param, i
+		}
+	}
+	return nil, -1
 }
 
 func (a *writeFlowAnalyzer) CloneState(paths []writePath) []writePath { return slices.Clone(paths) }
@@ -609,9 +699,16 @@ func settleWritePaths(paths []writePath) []writePath {
 
 func (a *writeFlowAnalyzer) IfCondition(stmt *ast.IfStmt, paths []writePath, _ struct{}) ([]writePath, []writePath) {
 	paths = settleWritePaths(a.scan(stmt.Cond, paths))
+	guard, positive := a.transactionGuard(stmt.Cond)
 	thenFacts, elseFacts := a.errorFacts(stmt.Cond)
 	thenPaths := assumeErrors(slices.Clone(paths), thenFacts)
 	elsePaths := assumeErrors(paths, elseFacts)
+	if guard && positive {
+		setGuard(thenPaths, a.contextParam)
+	}
+	if guard && !positive {
+		setGuard(elsePaths, a.contextParam)
+	}
 	if failureFact(thenFacts) && branchEndsFunction(stmt.Body, a.info) {
 		thenPaths = markFailing(thenPaths)
 	}
@@ -619,6 +716,76 @@ func (a *writeFlowAnalyzer) IfCondition(stmt *ast.IfStmt, paths []writePath, _ s
 		elsePaths = markFailing(elsePaths)
 	}
 	return thenPaths, elsePaths
+}
+
+// transactionGuard recognizes only G(ctx), !G(ctx), and !G(ctx) || extra.
+// The latter guards the continuation only when the true branch terminates.
+func (a *writeFlowAnalyzer) transactionGuard(cond ast.Expr) (guarded, positive bool) {
+	cond = ast.Unparen(cond)
+	if binary, ok := cond.(*ast.BinaryExpr); ok && binary.Op == token.LOR {
+		unary, ok := ast.Unparen(binary.X).(*ast.UnaryExpr)
+		if !ok || unary.Op != token.NOT || !a.isTransactionGuardCall(unary.X) {
+			return false, false
+		}
+		return true, false
+	}
+	if unary, ok := cond.(*ast.UnaryExpr); ok && unary.Op == token.NOT {
+		return a.isTransactionGuardCall(unary.X), false
+	}
+	return a.isTransactionGuardCall(cond), true
+}
+
+func (a *writeFlowAnalyzer) isTransactionGuardCall(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || !a.graph.rule.txGuards[patternkit.MutationCalleeName(call.Fun)] {
+		return false
+	}
+	signature, ok := a.info.TypeOf(call.Fun).(*types.Signature)
+	if !ok || signature.Results().Len() == 0 || !patternkit.IsBoolType(signature.Results().At(0).Type()) {
+		return false
+	}
+	return a.isContextParam(call.Args[0])
+}
+
+// isContextParam reports whether the expression is the context parameter of
+// the body being walked itself — not a context derived from it or a copy.
+func (a *writeFlowAnalyzer) isContextParam(expr ast.Expr) bool {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	return ok && a.contextParam != nil && a.info.Uses[ident] == a.contextParam
+}
+
+func setGuard(paths []writePath, guard types.Object) {
+	for i := range paths {
+		paths[i].guard = guard
+	}
+}
+
+// reboundVariables lists the variables the body, closures included, gives
+// another value or lets another value in: assigned with = or :=, bound by a
+// range clause or a select receive, or address-taken.
+func reboundVariables(body *ast.BlockStmt, info *types.Info) map[types.Object]bool {
+	rebound := map[types.Object]bool{}
+	mark := func(expr ast.Expr) {
+		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok && info.Uses[ident] != nil {
+			rebound[info.Uses[ident]] = true
+		}
+	}
+	patternkit.VisitWrites(body, mark)
+	return rebound
+}
+
+// guardHelper reports whether a guard checked inside the function tells its
+// callers anything: without a defer and named results, the error it returns
+// after the check is the one the check produced.
+func guardHelper(decl *ast.FuncDecl) bool {
+	if results := decl.Type.Results; results != nil {
+		for _, field := range results.List {
+			if len(field.Names) > 0 {
+				return false
+			}
+		}
+	}
+	return !helpers.ContainsNode[*ast.DeferStmt](decl.Body, func(*ast.DeferStmt) bool { return true })
 }
 
 func (a *writeFlowAnalyzer) FlowExpr(expr ast.Expr, paths []writePath, _ struct{}) []writePath {
@@ -656,16 +823,9 @@ func (a *writeFlowAnalyzer) scan(node ast.Node, paths []writePath) []writePath {
 	}
 	switch current := node.(type) {
 	case *ast.FuncLit:
-		// A closure may run here or not at all: the paths through its body
-		// join the paths that skip it. Pairs inside it are found on the way.
-		// What the closure returned is not an error of this function.
-		signature, _ := a.info.TypeOf(current).(*types.Signature)
-		closed := a.walkBody(current.Body, signature, slices.Clone(paths))
-		for i := range closed {
-			closed[i].errVar, closed[i].errState = nil, outcomeUnknown
-			closed[i].flagVar, closed[i].flagState = nil, flagUnknown
-		}
-		return joinWritePaths(paths, closed)
+		// Замыкание как значение — в переменной, аргументе, поле, канале — выполнится
+		// позже или в другом месте: страж места, где оно написано, его не охраняет.
+		return a.closure(current, paths, false)
 	case *ast.CallExpr:
 		return a.call(current, paths)
 	case *ast.CompositeLit:
@@ -702,12 +862,19 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writeP
 		// единице работы и в транзакцию вызывающего попасть не должны.
 		return withResult(paths, call, outcomeUnknown)
 	}
-	paths = a.scan(call.Fun, paths)
+	literal, inPlace := ast.Unparen(call.Fun).(*ast.FuncLit)
+	if !inPlace {
+		paths = a.scan(call.Fun, paths)
+	}
 	for i, arg := range call.Args {
 		if _, ok := ast.Unparen(arg).(*ast.FuncLit); ok && a.graph.closureDeferred(call, i, a.info) {
 			continue
 		}
 		paths = a.scan(arg, paths)
+	}
+	if inPlace {
+		// `func(){…}()` и `defer func(){…}()` выполняются здесь, под стражем места.
+		return withResult(a.closure(literal, paths, true), call, outcomeUnknown)
 	}
 	// Вызов, сам являющийся записью, дальше не разворачиваем: делегирующая
 	// обёртка иначе считалась бы второй записью поверх той же самой.
@@ -846,8 +1013,11 @@ func withResult(paths []writePath, call *ast.CallExpr, outcome errOutcome) []wri
 // returned an error.
 func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.CallExpr) []writePath {
 	write.failing = allFailing(paths)
-	a.summary.record(write)
-	if a.aborting[call] && !write.failing {
+	write.escaped = a.escaped
+	if a.isContextParam(call.Args[0]) {
+		write.ctx = a.contextParam
+	}
+	if a.aborting[call] && !write.failing && !allGuarded(paths, write.ctx) {
 		// The items written before the failing one stay written.
 		next := write
 		next.loop = true
@@ -855,15 +1025,18 @@ func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.
 	}
 	next := make([]writePath, 0, 2*len(paths))
 	for _, path := range paths {
+		current := write
+		current.guarded = write.ctx != nil && path.guard == write.ctx
+		a.summary.record(current)
 		switch {
 		case path.write == nil:
-			written := write
+			written := current
 			written.failing = path.failing
 			applied := path
 			applied.write = &written
 			next = append(next, applied)
-		case path.write.method != write.method && !path.failing:
-			a.summary.offend(*path.write, write)
+		case path.write.method != write.method && !path.failing && !sameTransaction(*path.write, current):
+			a.summary.offend(*path.write, current)
 			next = append(next, path)
 		default:
 			// A retry of the same write is one write attempted twice; a
@@ -884,18 +1057,24 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		a.summary.calleeOffends = true
 		a.summary.offend(callee.pair[0].through(helper), callee.pair[1].through(helper))
 	}
-	failing := allFailing(paths)
+	// Контекст вызываемой — это контекст этой функции, только если передан он сам.
+	sameContext := false
+	if callee.contextParam != nil {
+		arg, ok := a.callArg(call, callee.contextParamIndex)
+		sameContext = ok && a.isContextParam(arg)
+	}
 	for _, write := range callee.writes {
 		write = write.through(helper)
-		recorded := write
-		recorded.failing = write.failing || failing
-		a.summary.record(recorded)
-		if write.failing {
-			continue
-		}
 		for _, path := range paths {
-			if path.write != nil && path.write.method != write.method && !path.failing {
-				a.summary.offend(*path.write, write)
+			mapped := a.callerWrite(write, callee, sameContext, path.guard)
+			recorded := mapped
+			recorded.failing = write.failing || path.failing
+			a.summary.record(recorded)
+			if write.failing {
+				continue
+			}
+			if path.write != nil && path.write.method != write.method && !path.failing && !sameTransaction(*path.write, mapped) {
+				a.summary.offend(*path.write, mapped)
 			}
 		}
 	}
@@ -903,9 +1082,14 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 	for _, path := range paths {
 		for _, exit := range callee.exits {
 			continued := path
+			// An exit carries no guard but one on the callee's own context
+			// parameter: a closure gives back the guard it was entered with.
+			if sameContext && exit.guard != nil {
+				continued.guard = a.contextParam
+			}
 			continued.resultCall, continued.result, continued.resultFlag = call, exit.errState, exit.flagState
 			if path.write == nil && exit.write != nil {
-				written := exit.write.through(helper)
+				written := a.callerWrite(exit.write.through(helper), callee, sameContext, path.guard)
 				written.failing = written.failing || path.failing
 				continued.write = &written
 			}
@@ -915,6 +1099,89 @@ func (a *writeFlowAnalyzer) through(paths []writePath, callee *writeSummary, hel
 		}
 	}
 	return joinWritePaths(next, nil)
+}
+
+// callArg returns the argument a call passes for the parameter at index of
+// the callee: a method expression (*T).m(recv, …) passes the receiver first.
+func (a *writeFlowAnalyzer) callArg(call *ast.CallExpr, index int) (ast.Expr, bool) {
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := a.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			index++
+		}
+	}
+	if index >= len(call.Args) {
+		return nil, false
+	}
+	return call.Args[index], true
+}
+
+// callerWrite translates a write of a callee to this function: made on the
+// callee's context parameter that the call hands this function's own, it is
+// made on this function's and guarded by a guard on it either side of the call,
+// unless the callee made it in a closure that runs later; any other is made on
+// a context foreign to this function and guards nothing.
+func (a *writeFlowAnalyzer) callerWrite(write writeCall, callee *writeSummary, sameContext bool, guard types.Object) writeCall {
+	escaped := write.escaped
+	write.escaped = escaped || a.escaped
+	if !sameContext || write.ctx != callee.contextParam {
+		write.ctx, write.guarded = nil, false
+		return write
+	}
+	write.ctx = a.contextParam
+	write.guarded = write.guarded || !escaped && guard == a.contextParam
+	return write
+}
+
+// closure walks the body of a function literal. Called in place it runs under
+// the guard of the place; any other closure starts unguarded. A closure may run
+// here or not at all: the paths through its body join the paths that skip it,
+// and pairs inside it are found on the way. A guard checked inside it covers
+// only its body, and what it returned is not an error of this function.
+func (a *writeFlowAnalyzer) closure(literal *ast.FuncLit, paths []writePath, inPlace bool) []writePath {
+	signature, _ := a.info.TypeOf(literal).(*types.Signature)
+	outerEscaped := a.escaped
+	a.escaped = outerEscaped || !inPlace
+	defer func() { a.escaped = outerEscaped }()
+	joined := paths
+	var guards []types.Object
+	for _, path := range paths {
+		if !slices.Contains(guards, path.guard) {
+			guards = append(guards, path.guard)
+		}
+	}
+	for _, guard := range guards {
+		var entry []writePath
+		for _, path := range paths {
+			if path.guard != guard {
+				continue
+			}
+			if !inPlace {
+				path.guard = nil
+			}
+			entry = append(entry, path)
+		}
+		closed := a.walkBody(literal.Body, signature, entry)
+		for i := range closed {
+			closed[i].guard = guard
+			closed[i].errVar, closed[i].errState = nil, outcomeUnknown
+			closed[i].flagVar, closed[i].flagState = nil, flagUnknown
+		}
+		joined = joinWritePaths(joined, closed)
+	}
+	return joined
+}
+
+// allGuarded reports whether every path has checked a guard on ctx.
+func allGuarded(paths []writePath, ctx types.Object) bool {
+	if ctx == nil || len(paths) == 0 {
+		return false
+	}
+	for _, path := range paths {
+		if path.guard != ctx {
+			return false
+		}
+	}
+	return true
 }
 
 // allFailing reports whether every path is handling a failure.
