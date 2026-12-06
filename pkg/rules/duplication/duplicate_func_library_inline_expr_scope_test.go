@@ -256,3 +256,31 @@ func payprovCollide(s string) {
 `))
 	assert.Empty(t, calls)
 }
+
+// An alias of time.Time is time.Time: a local of the project that reads a
+// value of the alias the library declares stands for its declaration.
+func TestDuplicateFuncOfLibraryInlineExprProjectLocalReadsTimeAlias(t *testing.T) {
+	calls := inlineExprCalls(nearLibraryFindings(t, `package lib
+
+import "time"
+
+type Moment = time.Time
+
+func MomentDay(m Moment) time.Time { return time.Date(m.Year(), m.Month(), m.Day(), 0, 0, 0, 0, time.UTC) }
+`, `package app
+
+import (
+	"fmt"
+	"time"
+
+	"example.com/owner/lib"
+)
+
+func payprovMomentLocal(m lib.Moment) time.Time {
+	y := m.Year()
+	fmt.Println(y)
+	return time.Date(y, m.Month(), m.Day(), 0, 0, 0, 0, time.UTC)
+}
+`))
+	assert.Equal(t, []string{"payprovMomentLocal: lib.MomentDay(m)"}, calls)
+}
