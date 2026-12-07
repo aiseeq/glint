@@ -616,6 +616,121 @@ var Shared projectA.Options
 			written: true,
 		},
 		{
+			name: "switch init variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	switch projectA := (projectA.Options{}); {
+	default:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "case clause variable ends with the clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(n int) {
+	switch n {
+	case 1:
+		projectA := projectA.Options{}
+		projectA.Run()
+	case 2:
+		_ = projectA.F
+	}
+}
+`,
+		},
+		{
+			name: "type switch variable is not in scope in the case list",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	_ = projectA.Options{}
+	switch projectA := v.(type) {
+	case projectA.F:
+		_ = projectA
+	}
+}
+`,
+			extra: map[string]string{"projectA/options.go": `package projectA
+
+type F int
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`},
+		},
+		{
+			name: "type switch variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	switch projectA := v.(type) {
+	case projectA.Options:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "type switch init variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	switch projectA := (projectA.Options{}); any(projectA).(type) {
+	default:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "type switch variable in a case body",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	switch projectA := v.(type) {
+	case *projectA.Options:
+		projectA.F = func() {}
+	}
+}
+`,
+			written: true,
+		},
+		{
+			name: "closure writes through a captured variable",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	projectA := projectA.Options{}
+	set := func() { projectA.F = func() {} }
+	set()
+	projectA.Run()
+}
+`,
+			written: true,
+		},
+		{
 			name: "variable of a dot-imported package",
 			test: `package projectB_test
 
