@@ -260,6 +260,50 @@ func TestShellStatusOfPipeTailManyCommentedFunctionsWithLongTail(t *testing.T) {
 	assert.Less(t, growth, limit, "commented-function long-tail growth at scale %d", scale)
 }
 
+// Commented pipelines one after another in one list of statements: each
+// looks for the statement after it in the same list.
+func TestShellStatusOfPipeTailManyCommentedPipelinesInOneList(t *testing.T) {
+	const pipelines, scale, samples, limit = 2000, 8, 5, 24.0
+	for _, list := range []struct{ name, open, close string }{
+		{"function", "f() {", "}"},
+		{"subshell", "(", ")"},
+		{"command substitution", "x=$(", ")"},
+		{"process substitution", "cat <(", ")"},
+	} {
+		t.Run(list.name, func(t *testing.T) {
+			filesAt := func(count int) map[string]string {
+				var src strings.Builder
+				src.Grow(count*32 + 32)
+				src.WriteString("#!/bin/bash\n" + list.open + "\n")
+				for i := range count {
+					fmt.Fprintf(&src, "  curl -fsS u%d | jq . # c\n", i)
+				}
+				src.WriteString(list.close + "\n")
+				return map[string]string{"one.sh": src.String()}
+			}
+			smallFiles, largeFiles := filesAt(pipelines), filesAt(scale*pipelines)
+			measure := func(files map[string]string) time.Duration {
+				start := rulestest.ProcessCPUTime(t)
+				got := patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files)
+				elapsed := rulestest.ProcessCPUTime(t) - start
+				assert.Len(t, got, 1)
+				return elapsed
+			}
+			smallFastest, largeFastest := time.Duration(1<<63-1), time.Duration(1<<63-1)
+			var pairs []float64
+			for range samples {
+				s := measure(smallFiles)
+				l := measure(largeFiles)
+				pairs = append(pairs, float64(l)/float64(s))
+				smallFastest, largeFastest = min(smallFastest, s), min(largeFastest, l)
+			}
+			growth := float64(largeFastest) / float64(smallFastest)
+			t.Logf("CPU growth at %s pipeline scale %d: min-small=%s min-large=%s ratio=%.2f paired=%v", list.name, scale, smallFastest, largeFastest, growth, pairs)
+			assert.Less(t, growth, limit, "%s pipeline growth at scale %d", list.name, scale)
+		})
+	}
+}
+
 // The head of the text after a pipeline ends on a whole rune: a no-break
 // space after ; is a command, not half of one.
 func TestPipelineRestHeadWholeRune(t *testing.T) {

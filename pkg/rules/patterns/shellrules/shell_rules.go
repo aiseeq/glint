@@ -165,6 +165,7 @@ type shellFacts struct {
 	captures                           []*syntax.Assign
 	tree                               *syntax.File
 	options                            *shellOptions
+	lists                              stmtLists
 }
 
 func (f *shellFacts) hasSpan(spans []textSpan, offset int) bool {
@@ -223,7 +224,7 @@ func indexShellFacts(file *syntax.File, options *shellOptions) *shellFacts {
 	if file == nil {
 		return nil
 	}
-	f := &shellFacts{tree: file, options: options}
+	f := &shellFacts{tree: file, options: options, lists: stmtLists{}}
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.IfClause:
@@ -333,7 +334,7 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
 		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
 		if len(withoutComment) != len(rawHead) {
-			later = commandAfterPipelineComment(facts.tree, p.start)
+			later = commandAfterPipelineComment(facts.tree, p.start, facts.lists)
 		}
 		if later || pipestatus >= p.end {
 			continue
@@ -465,97 +466,53 @@ func laterShellCommand(text string) bool {
 // after the compound command the list is in, or after the || that follows it.
 // The body of a function and a command substitution have a status of their
 // own, whatever runs after them.
-func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
+//
+// A list of statements is read as syntax.Walk reads it, but only at the
+// statement that holds the pipeline: lists finds it without reading the whole
+// list, and the other statements change nothing. Where heredoc bodies make
+// statements overlap, the whole list is read.
+func commandAfterPipelineComment(tree *syntax.File, pipelineStart int, lists stmtLists) bool {
 	later := false
-	statusAfterHeredoc := func(stmts []*syntax.Stmt) bool {
-		i := sort.Search(len(stmts), func(i int) bool {
-			return int(stmts[i].Pos().Offset()) >= pipelineStart
-		})
-		if i == len(stmts) || int(stmts[i].Pos().Offset()) != pipelineStart {
-			i--
-		}
-		if i < 0 || i+1 == len(stmts) || !containsOffset(stmts[i], pipelineStart) || !handsOnStatus(stmts[i+1]) {
-			return false
-		}
-		hasHeredoc := func(stmt *syntax.Stmt) bool {
-			for _, redirect := range stmt.Redirs {
-				if redirect.Hdoc != nil {
-					return true
+	inList := func(stmts []*syntax.Stmt) (int, bool) {
+		at, ok := lists.holding(stmts, pipelineStart)
+		if !ok {
+			for i, stmt := range stmts {
+				if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
+					later = !handsOnStatus(stmts[i+1])
 				}
 			}
-			return false
+			return at, false
 		}
-		return hasHeredoc(stmts[i]) || (i > 0 && hasHeredoc(stmts[i-1]))
+		if at >= 0 && at+1 < len(stmts) {
+			later = !handsOnStatus(stmts[at+1])
+		}
+		return at, true
 	}
-	statementAt := func(stmts []*syntax.Stmt) (current, next int) {
-		current = sort.Search(len(stmts), func(i int) bool {
-			return int(stmts[i].Pos().Offset()) >= pipelineStart
-		})
-		if current == len(stmts) || int(stmts[current].Pos().Offset()) != pipelineStart {
-			current--
-		}
-		next = current + 1
-		return current, next
-	}
-	inList := func(stmts []*syntax.Stmt) {
-		i := sort.Search(len(stmts), func(i int) bool {
-			return int(stmts[i].End().Offset()) > pipelineStart
-		})
-		if i+1 < len(stmts) && containsOffset(stmts[i], pipelineStart) {
-			later = !handsOnStatus(stmts[i+1])
-		}
-		if statusAfterHeredoc(stmts) {
-			later = false
-		}
-	}
-	inList(tree.Stmts)
-	legacy := sort.Search(len(tree.Stmts), func(i int) bool {
-		return int(tree.Stmts[i].End().Offset()) > pipelineStart
-	})
-	current, _ := statementAt(tree.Stmts)
-	if current >= 0 && containsOffset(tree.Stmts[current], pipelineStart) {
-		heredocStatusTail := false
-		syntax.Walk(tree.Stmts[current], func(node syntax.Node) bool {
-			if node == nil || !containsOffset(node, pipelineStart) {
-				return false
-			}
-			var stmts []*syntax.Stmt
-			switch x := node.(type) {
-			case *syntax.Block:
-				stmts = x.Stmts
-			case *syntax.Subshell:
-				stmts = x.Stmts
-			case *syntax.IfClause:
-				stmts = x.Then
-			case *syntax.WhileClause:
-				stmts = x.Do
-			case *syntax.ForClause:
-				stmts = x.Do
-			case *syntax.CaseItem:
-				stmts = x.Stmts
-			}
-			if len(stmts) > 0 && statusAfterHeredoc(stmts) {
-				heredocStatusTail = true
-				return false
-			}
+	var visit func(node syntax.Node) bool
+	// walkList stands for syntax.Walk over the children of a node that has
+	// only a list of statements and comments.
+	walkList := func(stmts []*syntax.Stmt) bool {
+		at, ok := inList(stmts)
+		if !ok {
 			return true
-		})
-		if heredocStatusTail {
-			return false
 		}
+		if at >= 0 {
+			syntax.Walk(stmts[at], visit)
+		}
+		return false
 	}
-	if legacy == len(tree.Stmts) || !containsOffset(tree.Stmts[legacy], pipelineStart) || current < 0 || !containsOffset(tree.Stmts[current], pipelineStart) {
-		return later
-	}
-	syntax.Walk(tree.Stmts[legacy], func(node syntax.Node) bool {
+	visit = func(node syntax.Node) bool {
+		if file, ok := node.(*syntax.File); ok {
+			return walkList(file.Stmts)
+		}
 		if node == nil || !containsOffset(node, pipelineStart) {
 			return false
 		}
 		switch x := node.(type) {
 		case *syntax.Block:
-			inList(x.Stmts)
+			return walkList(x.Stmts)
 		case *syntax.Subshell:
-			inList(x.Stmts)
+			return walkList(x.Stmts)
 		case *syntax.IfClause:
 			inList(x.Then)
 		case *syntax.WhileClause:
@@ -568,16 +525,17 @@ func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 			later = false
 		case *syntax.CmdSubst:
 			later = false
-			inList(x.Stmts)
+			return walkList(x.Stmts)
 		case *syntax.ProcSubst:
-			inList(x.Stmts)
+			return walkList(x.Stmts)
 		case *syntax.BinaryCmd:
 			if x.Op == syntax.OrStmt && containsOffset(x.X, pipelineStart) {
 				later = !handsOnStatus(x.Y)
 			}
 		}
 		return true
-	})
+	}
+	syntax.Walk(tree, visit)
 	return later
 }
 
