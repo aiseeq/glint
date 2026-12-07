@@ -694,6 +694,14 @@ func TestShellStatusOfPipeTailCommentInProcessSubstitution(t *testing.T) {
 	}))
 }
 
+func TestShellStatusOfPipeTailHeredocBeforeExit(t *testing.T) {
+	files := map[string]string{
+		"top.sh":      "#!/bin/bash\ncat <<EOF; curl -fsS u | jq . # c\nbody\nEOF\nexit\n",
+		"function.sh": "#!/bin/bash\nf() {\n  cat <<EOF; curl -fsS u | jq . # c\nbody\nEOF\n  exit\n}\n",
+	}
+	assert.Equal(t, []string{"function.sh:3", "top.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files))
+}
+
 // stderr merged into a captured value that is then compared exactly: a
 // warning the remote prints ("could not change directory") makes the value
 // match no case.

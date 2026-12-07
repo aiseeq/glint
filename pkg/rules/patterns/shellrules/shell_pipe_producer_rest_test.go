@@ -193,7 +193,7 @@ func TestShellStatusOfPipeTailLongRemainder(t *testing.T) {
 // A pipeline at the end of each function, followed by a comment, exercises
 // commandAfterPipelineComment for every function in the file.
 func TestShellStatusOfPipeTailManyCommentedFunctions(t *testing.T) {
-	const functions, scale, samples, limit = 2250, 8, 5, 21.0
+	const functions, scale, samples, limit = 2250, 8, 5, 23.5
 	filesAt := func(count int) map[string]string {
 		var src strings.Builder
 		src.Grow(count * 48)

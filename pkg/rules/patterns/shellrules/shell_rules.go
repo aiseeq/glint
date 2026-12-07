@@ -467,6 +467,36 @@ func laterShellCommand(text string) bool {
 // own, whatever runs after them.
 func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 	later := false
+	statusAfterHeredoc := func(stmts []*syntax.Stmt) bool {
+		i := sort.Search(len(stmts), func(i int) bool {
+			return int(stmts[i].Pos().Offset()) >= pipelineStart
+		})
+		if i == len(stmts) || int(stmts[i].Pos().Offset()) != pipelineStart {
+			i--
+		}
+		if i < 0 || i+1 == len(stmts) || !containsOffset(stmts[i], pipelineStart) || !handsOnStatus(stmts[i+1]) {
+			return false
+		}
+		hasHeredoc := func(stmt *syntax.Stmt) bool {
+			for _, redirect := range stmt.Redirs {
+				if redirect.Hdoc != nil {
+					return true
+				}
+			}
+			return false
+		}
+		return hasHeredoc(stmts[i]) || (i > 0 && hasHeredoc(stmts[i-1]))
+	}
+	statementAt := func(stmts []*syntax.Stmt) (current, next int) {
+		current = sort.Search(len(stmts), func(i int) bool {
+			return int(stmts[i].Pos().Offset()) >= pipelineStart
+		})
+		if current == len(stmts) || int(stmts[current].Pos().Offset()) != pipelineStart {
+			current--
+		}
+		next = current + 1
+		return current, next
+	}
 	inList := func(stmts []*syntax.Stmt) {
 		i := sort.Search(len(stmts), func(i int) bool {
 			return int(stmts[i].End().Offset()) > pipelineStart
@@ -474,15 +504,50 @@ func commandAfterPipelineComment(tree *syntax.File, pipelineStart int) bool {
 		if i+1 < len(stmts) && containsOffset(stmts[i], pipelineStart) {
 			later = !handsOnStatus(stmts[i+1])
 		}
+		if statusAfterHeredoc(stmts) {
+			later = false
+		}
 	}
 	inList(tree.Stmts)
-	i := sort.Search(len(tree.Stmts), func(i int) bool {
+	legacy := sort.Search(len(tree.Stmts), func(i int) bool {
 		return int(tree.Stmts[i].End().Offset()) > pipelineStart
 	})
-	if i == len(tree.Stmts) || !containsOffset(tree.Stmts[i], pipelineStart) {
+	current, _ := statementAt(tree.Stmts)
+	if current >= 0 && containsOffset(tree.Stmts[current], pipelineStart) {
+		heredocStatusTail := false
+		syntax.Walk(tree.Stmts[current], func(node syntax.Node) bool {
+			if node == nil || !containsOffset(node, pipelineStart) {
+				return false
+			}
+			var stmts []*syntax.Stmt
+			switch x := node.(type) {
+			case *syntax.Block:
+				stmts = x.Stmts
+			case *syntax.Subshell:
+				stmts = x.Stmts
+			case *syntax.IfClause:
+				stmts = x.Then
+			case *syntax.WhileClause:
+				stmts = x.Do
+			case *syntax.ForClause:
+				stmts = x.Do
+			case *syntax.CaseItem:
+				stmts = x.Stmts
+			}
+			if len(stmts) > 0 && statusAfterHeredoc(stmts) {
+				heredocStatusTail = true
+				return false
+			}
+			return true
+		})
+		if heredocStatusTail {
+			return false
+		}
+	}
+	if legacy == len(tree.Stmts) || !containsOffset(tree.Stmts[legacy], pipelineStart) || current < 0 || !containsOffset(tree.Stmts[current], pipelineStart) {
 		return later
 	}
-	syntax.Walk(tree.Stmts[i], func(node syntax.Node) bool {
+	syntax.Walk(tree.Stmts[legacy], func(node syntax.Node) bool {
 		if node == nil || !containsOffset(node, pipelineStart) {
 			return false
 		}
