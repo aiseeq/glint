@@ -731,6 +731,54 @@ func fixture() {
 			written: true,
 		},
 		{
+			name: "select receive variable ends with its clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options) {
+	select {
+	case projectA := <-ch:
+		projectA.Run()
+	default:
+		_ = projectA.F
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "select receive variable is not in a sibling case",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options, done chan struct{}) {
+	select {
+	case projectA := <-ch:
+		projectA.Run()
+	case <-done:
+		_ = projectA.F
+	}
+}
+`,
+		},
+		{
+			name: "select receive variable in its clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options) {
+	select {
+	case projectA := <-ch:
+		projectA.F = func() {}
+	}
+}
+`,
+			written: true,
+		},
+		{
 			name: "variable of a dot-imported package",
 			test: `package projectB_test
 
