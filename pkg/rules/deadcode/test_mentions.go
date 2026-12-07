@@ -136,6 +136,7 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 		fields = make(map[string]bool)
 		m.fieldNames[key] = fields
 	}
+	fileFields := make(map[string]bool)
 	imports := importNames(fileCtx.GoAST)
 	ast.Inspect(fileCtx.GoAST, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -144,10 +145,12 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 		case *ast.SelectorExpr:
 			if x, ok := node.X.(*ast.Ident); !ok || !imports[x.Name] {
 				fields[node.Sel.Name] = true
+				fileFields[node.Sel.Name] = true
 			}
 		case *ast.KeyValueExpr:
 			if key, ok := node.Key.(*ast.Ident); ok {
 				fields[key.Name] = true
+				fileFields[key.Name] = true
 			}
 		}
 		return true
@@ -159,10 +162,10 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 			}
 			imported := m.importedFieldNames[importPath]
 			if imported == nil {
-				imported = make(map[string]bool, len(fields))
+				imported = make(map[string]bool, len(fileFields))
 				m.importedFieldNames[importPath] = imported
 			}
-			for name := range fields {
+			for name := range fileFields {
 				imported[name] = true
 			}
 		}

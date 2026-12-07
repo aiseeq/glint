@@ -76,6 +76,7 @@ func TestNeverAssignedFieldCountsExternalTestWritesOnlyForImportedExportedFields
 		files     map[string]string
 		wantFound bool
 		fieldName string
+		wantFile  string
 	}{
 		{
 			name: "external composite literal imports declaration package",
@@ -97,6 +98,7 @@ func (o Options) Run() { o.F() }
 func fixture() { _ = projectA.Options{F: func(){}} }
 `,
 			},
+			fieldName: "F",
 		},
 		{
 			name: "external assignment imports declaration package",
@@ -118,10 +120,75 @@ func (o Options) Run() { o.F() }
 func fixture() { o := projectA.Options{}; o.F = func(){} }
 `,
 			},
+			fieldName: "F",
 		},
 		{
-			name: "unexported field key in another package",
+			name: "sibling writer before importing test does not leak its field name",
 			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/a_test.go": `package projectB_test
+
+type Other struct{ F func() }
+
+func writer() { _ = Other{F: func(){}} }
+`,
+				"projectB/b_test.go": `package projectB_test
+
+import projectA "payprov/projectA"
+
+func importer() { _ = projectA.Options{} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "importing test before sibling writer does not change the result",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/a_test.go": `package projectB_test
+
+import projectA "payprov/projectA"
+
+func importer() { _ = projectA.Options{} }
+`,
+				"projectB/b_test.go": `package projectB_test
+
+type Other struct{ F func() }
+
+func writer() { _ = Other{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "unexported field key in another package stays unassigned",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
 				"projectA/options.go": `package projectA
 
 type Options struct { f func() }
@@ -130,13 +197,18 @@ func (o Options) Run() { o.f() }
 `,
 				"projectB/options_test.go": `package projectB_test
 
+import "payprov/projectA"
+
 type Other struct { F func() }
 
-func fixture() { _ = Other{F: func(){}} }
+type Local struct { f func() }
+
+func fixture() { _ = Other{F: func(){}}; _ = Local{f: func(){}}; _ = projectA.Options{} }
 `,
 			},
 			wantFound: true,
 			fieldName: "f",
+			wantFile:  "projectA/options.go",
 		},
 		{
 			name: "same exported field name without importing declaration package",
@@ -155,6 +227,68 @@ func fixture() { _ = Other{F: func(){}} }
 `,
 			},
 			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "same exported field name in another package is not assigned by imported package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectD/options.go": `package projectD
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectD/options.go",
+		},
+		{
+			name: "build-excluded non-test writer does not count",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/b.go": `package projectB
+
+func Hello() {}
+`,
+				"projectB/b_windows.go": `//go:build windows
+
+package projectB
+
+import "payprov/projectA"
+
+func winOptions() projectA.Options { return projectA.Options{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
 		},
 	}
 
@@ -164,6 +298,7 @@ func fixture() { _ = Other{F: func(){}} }
 			if tt.wantFound {
 				require.Len(t, violations, 1)
 				assert.Contains(t, violations[0].Message, "."+tt.fieldName)
+				assert.Equal(t, tt.wantFile, violations[0].File)
 			} else {
 				assert.Empty(t, violations)
 			}
