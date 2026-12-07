@@ -1,6 +1,7 @@
 package core
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -245,6 +246,21 @@ func TestSetGoASTUnquotesRawStringImports(t *testing.T) {
 
 	ctx := &FileContext{}
 	ctx.SetGoAST(fset, file)
+
+	assert.Equal(t, []string{"payprov/projectA"}, ctx.GoImports)
+}
+
+func TestSetGoASTSkipsInvalidImportLiteral(t *testing.T) {
+	file := &ast.File{
+		Name: ast.NewIdent("sample"),
+		Imports: []*ast.ImportSpec{
+			{Path: &ast.BasicLit{Kind: token.STRING, Value: `"payprov\q"`}},
+			{Path: &ast.BasicLit{Kind: token.STRING, Value: `"payprov/projectA"`}},
+		},
+	}
+
+	ctx := &FileContext{}
+	ctx.SetGoAST(token.NewFileSet(), file)
 
 	assert.Equal(t, []string{"payprov/projectA"}, ctx.GoImports)
 }

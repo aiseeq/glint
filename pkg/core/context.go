@@ -595,10 +595,8 @@ func (ctx *FileContext) SetGoAST(fset *token.FileSet, file *ast.File) {
 		ctx.GoImports = make([]string, 0, len(file.Imports))
 		for _, imp := range file.Imports {
 			path, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				// A parsed import spec always contains a valid string literal.
-				// Keep the source value if a caller constructed an invalid AST.
-				path = imp.Path.Value
+			if err != nil { //nolint:silent-error-handling // A literal the scanner rejected names no package: such a file does not compile.
+				continue
 			}
 			ctx.GoImports = append(ctx.GoImports, path)
 		}
