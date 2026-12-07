@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -28,8 +29,9 @@ type testMentions struct {
 	// and Name: in a composite literal
 	fieldNames map[mentionPackage]map[string]bool
 	// field names written by test files, indexed by imported package path.
-	importedFieldNames map[string]map[string]bool
+	importedFieldNames map[string][]map[string]bool
 	modulePackages     map[string]bool
+	modulePackageNames map[string]string
 	seen               map[string]bool
 }
 
@@ -77,8 +79,9 @@ func newUntypedMentions(ctx *core.GoProjectContext) *testMentions {
 		names:              make(map[mentionPackage]map[string]int),
 		fallback:           make(map[mentionPackage]map[string]bool),
 		fieldNames:         make(map[mentionPackage]map[string]bool),
-		importedFieldNames: make(map[string]map[string]bool),
+		importedFieldNames: make(map[string][]map[string]bool),
 		modulePackages:     make(map[string]bool),
+		modulePackageNames: make(map[string]string),
 		seen:               make(map[string]bool),
 	}
 	packagesByDir := make(map[string]map[string]bool)
@@ -87,6 +90,7 @@ func newUntypedMentions(ctx *core.GoProjectContext) *testMentions {
 			continue
 		}
 		mentions.modulePackages[pkg.Package.PkgPath] = true
+		mentions.modulePackageNames[pkg.Package.PkgPath] = pkg.Package.Name
 		dir := filepath.Dir(pkg.Package.GoFiles[0])
 		if packagesByDir[dir] == nil {
 			packagesByDir[dir] = make(map[string]bool)
@@ -137,7 +141,7 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 		m.fieldNames[key] = fields
 	}
 	fileFields := make(map[string]bool)
-	imports := importNames(fileCtx.GoAST)
+	imports := importNames(fileCtx.GoAST, m.modulePackageNames)
 	ast.Inspect(fileCtx.GoAST, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.Ident:
@@ -160,27 +164,28 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 			if !m.modulePackages[importPath] {
 				continue
 			}
-			imported := m.importedFieldNames[importPath]
-			if imported == nil {
-				imported = make(map[string]bool, len(fileFields))
-				m.importedFieldNames[importPath] = imported
-			}
-			for name := range fileFields {
-				imported[name] = true
-			}
+			m.importedFieldNames[importPath] = append(m.importedFieldNames[importPath], fileFields)
 		}
 	}
 }
 
 // importNames are the names a file refers to its imported packages by.
-func importNames(file *ast.File) map[string]bool {
+func importNames(file *ast.File, packageNames map[string]string) map[string]bool {
 	names := make(map[string]bool, len(file.Imports))
 	for _, spec := range file.Imports {
 		if spec.Name != nil {
 			names[spec.Name.Name] = true
 			continue
 		}
-		names[path.Base(strings.Trim(spec.Path.Value, "`\""))] = true
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			importPath = strings.Trim(spec.Path.Value, "`\"")
+		}
+		name := packageNames[importPath]
+		if name == "" {
+			name = path.Base(importPath)
+		}
+		names[name] = true
 	}
 	return names
 }
@@ -229,7 +234,12 @@ func (m *testMentions) mentioned(declCtx *core.FileContext, name string) bool {
 // writes the exported field name. The file's AST and imports were collected in
 // the shared project scan, so this lookup does not parse source again.
 func (m *testMentions) mentionedInImportedTest(packagePath, name string) bool {
-	return m.importedFieldNames[packagePath][name]
+	for _, fields := range m.importedFieldNames[packagePath] {
+		if fields[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // functionUsed reports whether another identifier in this package mentions

@@ -238,6 +238,17 @@ func TestFileContextHasGoAST(t *testing.T) {
 	assert.False(t, ctx.HasGoAST())
 }
 
+func TestSetGoASTUnquotesRawStringImports(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "raw_import.go", "package sample\nimport `payprov/projectA`\n", parser.AllErrors)
+	require.NoError(t, err)
+
+	ctx := &FileContext{}
+	ctx.SetGoAST(fset, file)
+
+	assert.Equal(t, []string{"payprov/projectA"}, ctx.GoImports)
+}
+
 func TestFileContextExtension(t *testing.T) {
 	tests := []struct {
 		path     string

@@ -594,7 +594,12 @@ func (ctx *FileContext) SetGoAST(fset *token.FileSet, file *ast.File) {
 		// Extract imports
 		ctx.GoImports = make([]string, 0, len(file.Imports))
 		for _, imp := range file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				// A parsed import spec always contains a valid string literal.
+				// Keep the source value if a caller constructed an invalid AST.
+				path = imp.Path.Value
+			}
 			ctx.GoImports = append(ctx.GoImports, path)
 		}
 	}

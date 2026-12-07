@@ -101,6 +101,97 @@ func fixture() { _ = projectA.Options{F: func(){}} }
 			fieldName: "F",
 		},
 		{
+			name: "external composite literal imports package with raw string path",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": "package projectB_test\n\nimport `payprov/projectA`\n\nfunc fixture() { _ = projectA.Options{F: func(){}} }\n",
+			},
+			fieldName: "F",
+		},
+		{
+			name: "implicit import name comes from declared package name",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"proj-a/options.go": `package projectA
+
+var F = func() {}
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/proj-a"
+
+func fixture() { projectA.F() }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "proj-a/options.go",
+		},
+		{
+			name: "package variable selector is not a field write",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+var F = func() {}
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { projectA.F() }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "external composite literal assigns field of aliased struct type",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options = struct{ F func() }
+
+func Run(o Options) { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+			fieldName: "F",
+		},
+		{
 			name: "external assignment imports declaration package",
 			files: map[string]string{
 				"go.mod": `module payprov
