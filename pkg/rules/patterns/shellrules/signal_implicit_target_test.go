@@ -1154,6 +1154,93 @@ func tables() {
 	assert.Equal(t, want, rulestest.ViolationLines(newSignalImplicitTargetRule().goTypedFile(file, pkg)))
 }
 
+// A table string handed to a helper, which puts it into a field of a
+// composite literal of another package's type for a method of the test's
+// package, is data only when the analysis sees all the code it reaches: a
+// method that reads the field with strings is followed to the end, while a
+// call into another package hides whether the string is run, so the table
+// keeps its default verdict and a kill in a process substitution of a
+// parameter operand stays a finding. A table whose string reaches a shell,
+// directly or through a helper, is a finding.
+func TestSignalImplicitTargetRangeStringsThroughForeignTypeField(t *testing.T) {
+	foreign := `package core
+import "strings"
+type Input struct{ Tool, Command string }
+func IsShell(tool string) bool { return tool == "Bash" }
+func Words(text string) []string { return strings.Fields(text) }
+`
+	source := `package projecta
+import (
+	"os/exec"
+	"strings"
+	"testing"
+
+	"example.com/payprov/core"
+)
+type Guard struct{}
+func (g *Guard) Validate(in *core.Input) bool {
+	if !core.IsShell(in.Tool) {
+		return true
+	}
+	return len(core.Words(in.Command)) > 0
+}
+func (g *Guard) Inspect(in *core.Input) bool { return strings.Contains(in.Command, "<(") }
+func validate(command string) bool { return (&Guard{}).Validate(&core.Input{Tool: "Bash", Command: command}) }
+func inspect(command string) bool { return (&Guard{}).Inspect(&core.Input{Tool: "Bash", Command: command}) }
+func runShell(command string) { _ = exec.Command("bash", "-c", command).Run() }
+func TestGuard(t *testing.T) {
+	for _, command := range []string{
+		` + "`echo ${X:-<(kill -9 -1)}`" + `, // WANT
+		` + "`: ${X:+<(kill -9 -1)}`" + `, // WANT
+	} {
+		validate(command)
+	}
+	for _, command := range []string{` + "`echo ${X:-<(kill -9 -1)}`" + `} { inspect(command) } // WANT-NONE
+	for _, command := range []string{` + "`echo ${X:-<(kill -9 -1)}`" + `} { runShell(command) } // WANT
+	for _, command := range []string{` + "`echo ${X:-<(kill -9 -1)}`" + `} { _ = exec.Command("bash", "-c", command).Run() } // WANT
+	for _, command := range []string{` + "`echo ${X:-<(kill -9 -1)}`" + `} { _ = strings.Fields(command) } // WANT-NONE
+}
+`
+	fset := token.NewFileSet()
+	foreignFile, err := parser.ParseFile(fset, "core.go", foreign, parser.AllErrors)
+	require.NoError(t, err)
+	foreignPkg, err := (&types.Config{Importer: importer.Default()}).Check("example.com/payprov/core", fset, []*ast.File{foreignFile}, nil)
+	require.NoError(t, err)
+	parsed, err := parser.ParseFile(fset, "guard_test.go", source, parser.AllErrors)
+	require.NoError(t, err)
+	info := &types.Info{
+		Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object),
+		Uses: make(map[*ast.Ident]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	imports := signalTestPackages{base: importer.Default(), packages: map[string]*types.Package{foreignPkg.Path(): foreignPkg}}
+	_, err = (&types.Config{Importer: imports}).Check("example.com/payprov/projecta", fset, []*ast.File{parsed}, info)
+	require.NoError(t, err)
+	file := core.NewFileContext("guard_test.go", ".", []byte(source), nil)
+	file.GoAST, file.GoFileSet, file.GoTypesInfo = parsed, fset, info
+	var want []int
+	for i, line := range strings.Split(source, "\n") {
+		if strings.Contains(line, "// WANT") && !strings.Contains(line, "WANT-NONE") {
+			want = append(want, i+1)
+		}
+	}
+	got := newSignalImplicitTargetRule().goTypedFile(file, newSignalPackage("example.com/payprov/projecta", info, parsed))
+	assert.Equal(t, want, rulestest.ViolationLines(got))
+}
+
+// signalTestPackages imports the packages a test typed from source and the
+// rest from base.
+type signalTestPackages struct {
+	base     types.Importer
+	packages map[string]*types.Package
+}
+
+func (i signalTestPackages) Import(path string) (*types.Package, error) {
+	if pkg := i.packages[path]; pkg != nil {
+		return pkg, nil
+	}
+	return i.base.Import(path)
+}
+
 // A subtest body t.Run receives as a value — a method value bound to a table
 // string, a named closure, a closure a package factory returns — may run the
 // string in a shell; only a function literal on the spot shows what the body
