@@ -594,7 +594,10 @@ func (ctx *FileContext) SetGoAST(fset *token.FileSet, file *ast.File) {
 		// Extract imports
 		ctx.GoImports = make([]string, 0, len(file.Imports))
 		for _, imp := range file.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil { //nolint:silent-error-handling // A literal the scanner rejected names no package: such a file does not compile.
+				continue
+			}
 			ctx.GoImports = append(ctx.GoImports, path)
 		}
 	}

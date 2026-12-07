@@ -2,9 +2,9 @@ package deadcode
 
 import (
 	"go/ast"
-	"path"
+	"go/types"
 	"path/filepath"
-	"strings"
+	"strconv"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -27,7 +27,15 @@ type testMentions struct {
 	// names written where a field goes: x.Name outside a package selector,
 	// and Name: in a composite literal
 	fieldNames map[mentionPackage]map[string]bool
-	seen       map[string]bool
+	// field names written by test files, indexed by imported package path.
+	importedFieldNames map[string][]map[string]bool
+	// package-level variables of the scanned files, and the typed scopes of
+	// module packages by directory and by import path: a selector on such a
+	// name reads a value, not a package.
+	packageVars   map[mentionPackage]map[string]bool
+	typedScopes   map[mentionPackage]*types.Scope
+	packageScopes map[string]*types.Scope
+	seen          map[string]bool
 }
 
 type mentionPackage struct {
@@ -71,26 +79,40 @@ func newUntypedMentions(ctx *core.GoProjectContext) *testMentions {
 		}
 	}
 	mentions := &testMentions{
-		names:      make(map[mentionPackage]map[string]int),
-		fallback:   make(map[mentionPackage]map[string]bool),
-		fieldNames: make(map[mentionPackage]map[string]bool),
-		seen:       make(map[string]bool),
+		names:              make(map[mentionPackage]map[string]int),
+		fallback:           make(map[mentionPackage]map[string]bool),
+		fieldNames:         make(map[mentionPackage]map[string]bool),
+		importedFieldNames: make(map[string][]map[string]bool),
+		packageVars:        make(map[mentionPackage]map[string]bool),
+		typedScopes:        make(map[mentionPackage]*types.Scope),
+		packageScopes:      make(map[string]*types.Scope),
+		seen:               make(map[string]bool),
 	}
 	packagesByDir := make(map[string]map[string]bool)
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || len(pkg.Package.GoFiles) == 0 {
 			continue
 		}
+		scope := pkg.Package.Types.Scope()
+		mentions.packageScopes[pkg.Package.PkgPath] = scope
 		dir := filepath.Dir(pkg.Package.GoFiles[0])
+		mentions.typedScopes[mentionPackage{dir: dir, packageName: pkg.Package.Name}] = scope
 		if packagesByDir[dir] == nil {
 			packagesByDir[dir] = make(map[string]bool)
 		}
 		packagesByDir[dir][pkg.Package.Name] = true
 	}
+	var scanned []*core.FileContext
 	for _, fileCtx := range ctx.Files {
 		if fileCtx == nil || !fileCtx.IsGoFile() || (typed[fileCtx] && !fileCtx.IsTestFile()) {
 			continue
 		}
+		scanned = append(scanned, fileCtx)
+		if fileCtx.GoAST != nil {
+			mentions.declarePackageVars(fileCtx)
+		}
+	}
+	for _, fileCtx := range scanned {
 		if fileCtx.GoAST == nil && fileCtx.GoPackage == "" {
 			if packageNames := packagesByDir[filepath.Dir(fileCtx.Path)]; len(packageNames) > 0 {
 				for packageName := range packageNames {
@@ -102,6 +124,28 @@ func newUntypedMentions(ctx *core.GoProjectContext) *testMentions {
 		mentions.add(fileCtx, fileCtx.GoPackage)
 	}
 	return mentions
+}
+
+// declarePackageVars records the package-level variables a scanned file
+// declares: another file of its package may select a field through them.
+func (m *testMentions) declarePackageVars(fileCtx *core.FileContext) {
+	key := packageKey(fileCtx)
+	vars := m.packageVars[key]
+	if vars == nil {
+		vars = make(map[string]bool)
+		m.packageVars[key] = vars
+	}
+	for _, decl := range fileCtx.GoAST.Decls {
+		if decl, ok := decl.(*ast.GenDecl); ok {
+			for _, spec := range decl.Specs {
+				if spec, ok := spec.(*ast.ValueSpec); ok {
+					for _, name := range spec.Names {
+						vars[name.Name] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 // add records identifiers from the AST, or words when parsing failed.
@@ -130,35 +174,40 @@ func (m *testMentions) add(fileCtx *core.FileContext, packageName string) {
 		fields = make(map[string]bool)
 		m.fieldNames[key] = fields
 	}
-	imports := importNames(fileCtx.GoAST)
-	ast.Inspect(fileCtx.GoAST, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.Ident:
-			set[node.Name]++
-		case *ast.SelectorExpr:
-			if x, ok := node.X.(*ast.Ident); !ok || !imports[x.Name] {
-				fields[node.Sel.Name] = true
+	fileFields := make(map[string]bool)
+	walker := &mentionWalker{names: set, fields: fields, fileFields: fileFields, values: m.fileValues(fileCtx, key)}
+	ast.Walk(&scopedWalker{walker: walker}, fileCtx.GoAST)
+	if fileCtx.IsTestFile() {
+		for _, importPath := range fileCtx.GoImports {
+			if _, ok := m.packageScopes[importPath]; !ok {
+				continue
 			}
-		case *ast.KeyValueExpr:
-			if key, ok := node.Key.(*ast.Ident); ok {
-				fields[key.Name] = true
-			}
+			m.importedFieldNames[importPath] = append(m.importedFieldNames[importPath], fileFields)
 		}
-		return true
-	})
+	}
 }
 
-// importNames are the names a file refers to its imported packages by.
-func importNames(file *ast.File) map[string]bool {
-	names := make(map[string]bool, len(file.Imports))
-	for _, spec := range file.Imports {
-		if spec.Name != nil {
-			names[spec.Name.Name] = true
+// fileValues lists where a file's package-level values come from: the
+// variables of its own package (scanned files and the typed package of the
+// same directory and name) and the members of module packages it dot-imports.
+func (m *testMentions) fileValues(fileCtx *core.FileContext, key mentionPackage) fileValues {
+	level := fileValues{vars: m.packageVars[key]}
+	if scope := m.typedScopes[key]; scope != nil {
+		level.scopes = append(level.scopes, scope)
+	}
+	for _, spec := range fileCtx.GoAST.Imports {
+		if spec.Name == nil || spec.Name.Name != "." {
 			continue
 		}
-		names[path.Base(strings.Trim(spec.Path.Value, "`\""))] = true
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil { //nolint:silent-error-handling // A literal the scanner rejected names no package: such a file does not compile.
+			continue
+		}
+		if scope := m.packageScopes[importPath]; scope != nil {
+			level.scopes = append(level.scopes, scope)
+		}
 	}
-	return names
+	return level
 }
 
 // mentionedAsField reports whether a scanned file in the declaration's
@@ -195,6 +244,18 @@ func (m *testMentions) mentioned(declCtx *core.FileContext, name string) bool {
 	}
 	for key, set := range m.fallback {
 		if key.dir == dir && set[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionedInImportedTest reports whether a test file that imports packagePath
+// writes the exported field name. The file's AST and imports were collected in
+// the shared project scan, so this lookup does not parse source again.
+func (m *testMentions) mentionedInImportedTest(packagePath, name string) bool {
+	for _, fields := range m.importedFieldNames[packagePath] {
+		if fields[name] {
 			return true
 		}
 	}

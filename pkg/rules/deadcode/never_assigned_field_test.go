@@ -1,6 +1,7 @@
 package deadcode
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,6 +69,743 @@ func (c *Composer) Apply() { c.logger.Info("applied") }
 	})
 
 	assert.Empty(t, violations)
+}
+
+func TestNeverAssignedFieldCountsExternalTestWritesOnlyForImportedExportedFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     map[string]string
+		wantFound bool
+		fieldName string
+		wantFile  string
+	}{
+		{
+			name: "external composite literal imports declaration package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+				import projectA "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+			fieldName: "F",
+		},
+		{
+			name: "external composite literal imports package with raw string path",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": "package projectB_test\n\nimport `payprov/projectA`\n\nfunc fixture() { _ = projectA.Options{F: func(){}} }\n",
+			},
+			fieldName: "F",
+		},
+		{
+			name: "implicit import name comes from declared package name",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"proj-a/options.go": `package projectA
+
+var F = func() {}
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/proj-a"
+
+func fixture() { projectA.F() }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "proj-a/options.go",
+		},
+		{
+			name: "package variable selector is not a field write",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+var F = func() {}
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { projectA.F() }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "external composite literal assigns field of aliased struct type",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options = struct{ F func() }
+
+func Run(o Options) { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+			fieldName: "F",
+		},
+		{
+			name: "external assignment imports declaration package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+				import projectA "payprov/projectA"
+
+func fixture() { o := projectA.Options{}; o.F = func(){} }
+`,
+			},
+			fieldName: "F",
+		},
+		{
+			name: "sibling writer before importing test does not leak its field name",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/a_test.go": `package projectB_test
+
+type Other struct{ F func() }
+
+func writer() { _ = Other{F: func(){}} }
+`,
+				"projectB/b_test.go": `package projectB_test
+
+import projectA "payprov/projectA"
+
+func importer() { _ = projectA.Options{} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "importing test before sibling writer does not change the result",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/a_test.go": `package projectB_test
+
+import projectA "payprov/projectA"
+
+func importer() { _ = projectA.Options{} }
+`,
+				"projectB/b_test.go": `package projectB_test
+
+type Other struct{ F func() }
+
+func writer() { _ = Other{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "unexported field key in another package stays unassigned",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct { f func() }
+
+func (o Options) Run() { o.f() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+type Other struct { F func() }
+
+type Local struct { f func() }
+
+func fixture() { _ = Other{F: func(){}}; _ = Local{f: func(){}}; _ = projectA.Options{} }
+`,
+			},
+			wantFound: true,
+			fieldName: "f",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "same exported field name without importing declaration package",
+			files: map[string]string{
+				"projectA/options.go": `package projectA
+
+type Options struct { F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+type Other struct { F func() }
+
+func fixture() { _ = Other{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+		{
+			name: "same exported field name in another package is not assigned by imported package",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectD/options.go": `package projectD
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/options_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() { _ = projectA.Options{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectD/options.go",
+		},
+		{
+			name: "build-excluded non-test writer does not count",
+			files: map[string]string{
+				"go.mod": `module payprov
+
+go 1.26.0
+`,
+				"projectA/options.go": `package projectA
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+				"projectB/b.go": `package projectB
+
+func Hello() {}
+`,
+				"projectB/b_windows.go": `//go:build windows
+
+package projectB
+
+import "payprov/projectA"
+
+func winOptions() projectA.Options { return projectA.Options{F: func(){}} }
+`,
+			},
+			wantFound: true,
+			fieldName: "F",
+			wantFile:  "projectA/options.go",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := analyzeNeverAssigned(t, tt.files)
+			if tt.wantFound {
+				require.Len(t, violations, 1)
+				assert.Contains(t, violations[0].Message, "."+tt.fieldName)
+				assert.Equal(t, tt.wantFile, violations[0].File)
+			} else {
+				assert.Empty(t, violations)
+			}
+		})
+	}
+}
+
+// projectAWithTest is a module whose projectA.Options.F is read but never
+// assigned, and a projectB test file importing projectA; projectA also has a
+// package variable F, so projectA.F may name either, and an unexported
+// variable named like the third-party package of the tests.
+func projectAWithTest(test string, extra map[string]string) map[string]string {
+	files := map[string]string{
+		"go.mod": "module payprov\n\ngo 1.26.0\n",
+		"projectA/options.go": `package projectA
+
+var F []func()
+
+var Default Options
+
+var matcher = 0
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`,
+		"projectB/options_test.go": test,
+	}
+	maps.Copy(files, extra)
+	return files
+}
+
+// A test file writes a field through x.F when x is a value; x naming a package,
+// the module's or a third-party one whose name differs from its path, does not.
+func TestNeverAssignedFieldTellsPackageSelectorsFromValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		test    string
+		extra   map[string]string
+		written bool
+	}{
+		{
+			name: "third-party package named unlike its path",
+			test: `package projectB_test
+
+import (
+	"example.com/matcher/v4"
+
+	"payprov/projectA"
+)
+
+func fixture() { _ = projectA.Options{}; _ = matcher.F(); _ = matcher.F }
+`,
+		},
+		{
+			name: "raw string import of the package",
+			test: "package projectB_test\n\nimport `payprov/projectA`\n\nfunc fixture() { _ = projectA.Options{}; _ = projectA.F }\n",
+		},
+		{
+			name: "members of an aliased import stay out of the file scope",
+			test: `package projectB_test
+
+import (
+	"example.com/matcher/v4"
+
+	pa "payprov/projectA"
+)
+
+func fixture() { _ = pa.Options{}; _ = matcher.F }
+`,
+		},
+		{
+			name: "local declared by := after the package selector",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	{
+		projectA := projectA.F
+		_ = projectA
+	}
+	{
+		var projectA = projectA.F
+		_ = projectA
+	}
+	if projectA := projectA.F; projectA != nil {
+		_ = projectA
+	}
+	for _, projectA := range projectA.F {
+		projectA()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "local named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+//go:linkname linked
+func linked()
+
+func fixture() {
+	for range 3 {
+	}
+	projectA := projectA.Options{}
+	projectA.F = func() {}
+}
+`,
+			written: true,
+		},
+		{
+			name: "local var named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	var projectA = projectA.Options{}
+	projectA.F = func() {}
+}
+`,
+			written: true,
+		},
+		{
+			name: "parameter named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(projectA *projectA.Options) { projectA.F = func() {} }
+`,
+			written: true,
+		},
+		{
+			name: "named result named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() (projectA projectA.Options) {
+	projectA.F = func() {}
+	return
+}
+`,
+			written: true,
+		},
+		{
+			name: "receiver named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+var _ projectA.Options
+
+type holder struct{ F func() }
+
+func (projectA *holder) set() { projectA.F = func() {} }
+`,
+			written: true,
+		},
+		{
+			name: "closure parameter named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+var set = func(projectA *projectA.Options) { projectA.F = func() {} }
+`,
+			written: true,
+		},
+		{
+			name: "range variable named after the package",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(all []*projectA.Options) {
+	for _, projectA := range all {
+		projectA.F = func() {}
+	}
+}
+`,
+			written: true,
+		},
+		{
+			name: "package variable of another test file",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+var _ projectA.Options
+
+func fixture() { shared.F = func() {} }
+`,
+			extra: map[string]string{"projectB/vars_test.go": `package projectB_test
+
+import "payprov/projectA"
+
+var shared projectA.Options
+`},
+			written: true,
+		},
+		{
+			name: "package variable of the tested package",
+			test: `package projectB
+
+import "payprov/projectA"
+
+var _ projectA.Options
+
+func fixture() { Shared.F = func() {} }
+`,
+			extra: map[string]string{"projectB/b.go": `package projectB
+
+import "payprov/projectA"
+
+var Shared projectA.Options
+`},
+			written: true,
+		},
+		{
+			name: "switch init variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	switch projectA := (projectA.Options{}); {
+	default:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "case clause variable ends with the clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(n int) {
+	switch n {
+	case 1:
+		projectA := projectA.Options{}
+		projectA.Run()
+	case 2:
+		_ = projectA.F
+	}
+}
+`,
+		},
+		{
+			name: "type switch variable is not in scope in the case list",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	_ = projectA.Options{}
+	switch projectA := v.(type) {
+	case projectA.F:
+		_ = projectA
+	}
+}
+`,
+			extra: map[string]string{"projectA/options.go": `package projectA
+
+type F int
+
+type Options struct{ F func() }
+
+func (o Options) Run() { o.F() }
+`},
+		},
+		{
+			name: "type switch variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	switch projectA := v.(type) {
+	case projectA.Options:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "type switch init variable ends with the switch",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	switch projectA := (projectA.Options{}); any(projectA).(type) {
+	default:
+		projectA.Run()
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "type switch variable in a case body",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(v any) {
+	switch projectA := v.(type) {
+	case *projectA.Options:
+		projectA.F = func() {}
+	}
+}
+`,
+			written: true,
+		},
+		{
+			name: "closure writes through a captured variable",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture() {
+	projectA := projectA.Options{}
+	set := func() { projectA.F = func() {} }
+	set()
+	projectA.Run()
+}
+`,
+			written: true,
+		},
+		{
+			name: "select receive variable ends with its clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options) {
+	select {
+	case projectA := <-ch:
+		projectA.Run()
+	default:
+		_ = projectA.F
+	}
+	_ = projectA.F
+}
+`,
+		},
+		{
+			name: "select receive variable is not in a sibling case",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options, done chan struct{}) {
+	select {
+	case projectA := <-ch:
+		projectA.Run()
+	case <-done:
+		_ = projectA.F
+	}
+}
+`,
+		},
+		{
+			name: "select receive variable in its clause",
+			test: `package projectB_test
+
+import "payprov/projectA"
+
+func fixture(ch chan projectA.Options) {
+	select {
+	case projectA := <-ch:
+		projectA.F = func() {}
+	}
+}
+`,
+			written: true,
+		},
+		{
+			name: "variable of a dot-imported package",
+			test: `package projectB_test
+
+import (
+	. "example.com/assert/v2"
+
+	. "payprov/projectA"
+)
+
+func fixture() { Default.F = func() {}; Equal() }
+`,
+			written: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			violations := analyzeNeverAssigned(t, projectAWithTest(tt.test, tt.extra))
+			if tt.written {
+				assert.Empty(t, violations)
+				return
+			}
+			require.Len(t, violations, 1)
+			assert.Contains(t, violations[0].Message, "Options.F")
+			assert.Equal(t, "projectA/options.go", violations[0].File)
+		})
+	}
 }
 
 func TestNeverAssignedFieldSkipsProgramFixturesInTestHelperPackages(t *testing.T) {

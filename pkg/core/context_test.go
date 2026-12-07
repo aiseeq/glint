@@ -1,6 +1,7 @@
 package core
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -236,6 +237,32 @@ func TestFileContextHasGoAST(t *testing.T) {
 
 	ctx.GoAST = nil
 	assert.False(t, ctx.HasGoAST())
+}
+
+func TestSetGoASTUnquotesRawStringImports(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "raw_import.go", "package sample\nimport `payprov/projectA`\n", parser.AllErrors)
+	require.NoError(t, err)
+
+	ctx := &FileContext{}
+	ctx.SetGoAST(fset, file)
+
+	assert.Equal(t, []string{"payprov/projectA"}, ctx.GoImports)
+}
+
+func TestSetGoASTSkipsInvalidImportLiteral(t *testing.T) {
+	file := &ast.File{
+		Name: ast.NewIdent("sample"),
+		Imports: []*ast.ImportSpec{
+			{Path: &ast.BasicLit{Kind: token.STRING, Value: `"payprov\q"`}},
+			{Path: &ast.BasicLit{Kind: token.STRING, Value: `"payprov/projectA"`}},
+		},
+	}
+
+	ctx := &FileContext{}
+	ctx.SetGoAST(token.NewFileSet(), file)
+
+	assert.Equal(t, []string{"payprov/projectA"}, ctx.GoImports)
 }
 
 func TestFileContextExtension(t *testing.T) {
