@@ -21,3 +21,18 @@ func TestProjectQARulesReportOnFrontendTests(t *testing.T) {
 		}
 	}
 }
+
+func TestGoTestProjectRulesReportOnGoTestsOnly(t *testing.T) {
+	cases := map[string]bool{
+		"pkg/state_test.go":   true,
+		"pkg/state.go":        false,
+		"src/example.test.ts": false,
+	}
+	for _, rule := range []interface{ ReportsOn(*core.FileContext) bool }{NewParallelTestMutatesPackageGlobalRule(), NewTestWithoutParallelRule()} {
+		for path, want := range cases {
+			if got := rule.ReportsOn(core.NewFileContext(path, ".", nil, nil)); got != want {
+				t.Errorf("%T.ReportsOn(%q)=%v, want %v", rule, path, got, want)
+			}
+		}
+	}
+}
