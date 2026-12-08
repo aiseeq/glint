@@ -16,6 +16,7 @@ const commentedPipe = "curl -fsS u | jq . # c"
 // extends past the next ones: two heredocs on one line, a heredoc on a
 // compound command, heredocs in nested lists.
 var stmtListScripts = []string{
+	"#!/bin/bash\ncat <<A; ( echo x\nbody\nA\n" + commentedPipe + "\n)\necho after\n",
 	"#!/bin/bash\n" + commentedPipe + "\nexit\n",
 	"#!/bin/bash\ntrue;" + commentedPipe + "\necho x\n",
 	"#!/bin/bash\nf() {\n  " + commentedPipe + "\n}\ng() {\n  " + commentedPipe + "\n  echo x\n}\nexit\n",
@@ -45,11 +46,11 @@ var stmtListScripts = []string{
 
 // commandAfterPipelineCommentWalk is commandAfterPipelineComment that reads
 // every statement of every list, as the rule did before stmtLists.
-func commandAfterPipelineCommentWalk(tree *syntax.File, pipelineStart int) bool {
+func commandAfterPipelineCommentWalk(tree *syntax.File, pipelineStart int, lists stmtLists) bool {
 	later := false
 	inList := func(stmts []*syntax.Stmt) {
 		for i, stmt := range stmts {
-			if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
+			if i+1 < len(stmts) && lists.contains(stmt, pipelineStart) {
 				later = !handsOnStatus(stmts[i+1])
 			}
 		}
@@ -83,7 +84,7 @@ func commandAfterPipelineCommentWalk(tree *syntax.File, pipelineStart int) bool 
 		case *syntax.ProcSubst:
 			inList(x.Stmts)
 		case *syntax.BinaryCmd:
-			if x.Op == syntax.OrStmt && containsOffset(x.X, pipelineStart) {
+			if x.Op == syntax.OrStmt && lists.contains(x.X, pipelineStart) {
 				later = !handsOnStatus(x.Y)
 			}
 		}
@@ -104,9 +105,9 @@ func parsedStmtListScript(t *testing.T, script string) *syntax.File {
 func TestCommandAfterPipelineCommentMatchesWalk(t *testing.T) {
 	for _, script := range stmtListScripts {
 		tree := parsedStmtListScript(t, script)
-		lists := stmtLists{}
+		lists := newStmtLists(tree)
 		for offset := range len(script) + 1 {
-			assert.Equal(t, commandAfterPipelineCommentWalk(tree, offset), commandAfterPipelineComment(tree, offset, lists), "offset %d of %q", offset, script)
+			assert.Equal(t, commandAfterPipelineCommentWalk(tree, offset, lists), commandAfterPipelineComment(tree, offset, lists), "offset %d of %q", offset, script)
 		}
 	}
 }
@@ -137,10 +138,10 @@ func stmtListsOf(tree *syntax.File) [][]*syntax.Stmt {
 	return lists
 }
 
-func holdingStmts(stmts []*syntax.Stmt, offset int) []int {
+func holdingStmts(lists stmtLists, stmts []*syntax.Stmt, offset int) []int {
 	var at []int
 	for i, stmt := range stmts {
-		if containsOffset(stmt, offset) {
+		if lists.contains(stmt, offset) {
 			at = append(at, i)
 		}
 	}
@@ -154,7 +155,7 @@ func TestStmtListsHolding(t *testing.T) {
 	overlaps, answered := 0, 0
 	for _, script := range stmtListScripts {
 		tree := parsedStmtListScript(t, script)
-		lists := stmtLists{}
+		lists := newStmtLists(tree)
 		for _, stmts := range stmtListsOf(tree) {
 			for offset := range len(script) + 1 {
 				last := -1
@@ -163,8 +164,8 @@ func TestStmtListsHolding(t *testing.T) {
 						last = i
 					}
 				}
-				reached := last > 0 && slices.ContainsFunc(stmts[:last], func(stmt *syntax.Stmt) bool { return int(stmt.End().Offset()) > offset })
-				held := holdingStmts(stmts, offset)
+				reached := last > 0 && slices.ContainsFunc(stmts[:last], func(stmt *syntax.Stmt) bool { return lists.end(stmt) > offset })
+				held := holdingStmts(lists, stmts, offset)
 				at, ok := lists.holding(stmts, offset)
 				if len(held) > 1 {
 					overlaps++
@@ -192,26 +193,65 @@ func TestStmtListsHoldingUnordered(t *testing.T) {
 	script := "#!/bin/bash\na\nb\nc\n"
 	tree := parsedStmtListScript(t, script)
 	a, b, c := tree.Stmts[0], tree.Stmts[1], tree.Stmts[2]
+	lists := newStmtLists(tree)
 	for _, reversed := range [][]*syntax.Stmt{{c, b, a}, {b, a}} {
 		for offset := range len(script) + 1 {
-			_, ok := stmtLists{}.holding(reversed, offset)
+			_, ok := lists.holding(reversed, offset)
 			assert.False(t, ok, "offset %d of %d statements", offset, len(reversed))
 		}
 	}
-	at, ok := stmtLists{}.holding([]*syntax.Stmt{a, a, c}, int(c.Pos().Offset()))
+	at, ok := lists.holding([]*syntax.Stmt{a, a, c}, int(c.Pos().Offset()))
 	assert.Equal(t, []any{2, true}, []any{at, ok})
-	at, ok = stmtLists{}.holding(nil, 0)
+	_, ok = lists.holding([]*syntax.Stmt{a, a, c}, int(a.Pos().Offset()))
+	assert.False(t, ok)
+	at, ok = lists.holding(nil, 0)
 	assert.Equal(t, []any{-1, true}, []any{at, ok})
 }
 
-// The statement a heredoc body extends holds a pipeline after it on its line:
-// the pipeline is then followed by a statement in the list even as the last
-// one, and the rule reads every statement of that list.
 func TestShellStatusOfPipeTailHeredocExtendsStatementOverPipeline(t *testing.T) {
-	assert.Equal(t, []string{"plain.sh:5"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
-		"plain.sh":    "#!/bin/bash\ncat <<A\nbody\nA\n" + commentedPipe + "\n",
-		"top.sh":      "#!/bin/bash\ncat <<A; " + commentedPipe + "\nbody\nA\n",
-		"function.sh": "#!/bin/bash\nf() {\n  cat <<A; " + commentedPipe + "\nbody\nA\n}\n",
-		"block.sh":    "#!/bin/bash\ncat <<A; { " + commentedPipe + "\nbody a\nA\n  echo x\n} <<B\nb\nB\nexit\n",
-	}))
+	files := map[string]string{
+		"plain.sh":     "#!/bin/bash\ncat <<A\nbody\nA\n" + commentedPipe + "\n",
+		"block.sh":     "#!/bin/bash\ncat <<A; { " + commentedPipe + "\nbody a\nA\n  echo x\n} <<B\nb\nB\nexit\n",
+		"simple.sh":    "#!/bin/bash\ncat <<A; echo a; " + commentedPipe + "\nbody\nA\n",
+		"compound.sh":  "#!/bin/bash\n{ cat; } <<A; echo a; " + commentedPipe + "\nbody\nA\nexit\n",
+		"two-pipes.sh": "#!/bin/bash\ncat <<A; curl -fsS u | jq .; " + commentedPipe + "\nbody\nA\n",
+		"dash.sh":      "#!/bin/bash\ncat <<-A; echo a; " + commentedPipe + "\n\tbody\n\tA\nexit\n",
+		"two-docs.sh":  "#!/bin/bash\ncat <<A <<B; echo a; " + commentedPipe + "\na\nA\nb\nB\n",
+		"function.sh":  "#!/bin/bash\nf() {\ncat <<A; echo a; " + commentedPipe + "\nbody\nA\n}\n",
+		"separate.sh":  "#!/bin/bash\ncat <<A\nbody\nA\n" + commentedPipe + "\necho done\n",
+		"pipefail.sh":  "#!/bin/bash\nset -o pipefail\ncat <<A; echo a; " + commentedPipe + "\nbody\nA\n",
+		"not-last.sh":  "#!/bin/bash\ncat <<A; echo a; " + commentedPipe + "\nbody\nA\necho done\n",
+	}
+	assert.Equal(t, []string{"compound.sh:2", "dash.sh:2", "function.sh:3", "plain.sh:5", "simple.sh:2", "two-docs.sh:2", "two-pipes.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files))
+}
+
+func TestShellPipeTailDeferredHeredocAndConditions(t *testing.T) {
+	files := map[string]string{
+		"deferred.sh":         "#!/bin/bash\ncat <<A; ( echo x\nbody\nA\n" + commentedPipe + "\n)\necho after\n",
+		"case.sh":             "#!/bin/bash\ncat <<A; case x in x) echo x\nbody\nA\n" + commentedPipe + "\n;; esac\necho after\n",
+		"if-after.sh":         "#!/bin/bash\nif cat <<A; then echo a; fi; " + commentedPipe + "\nbody\nA\n",
+		"if-inside.sh":        "#!/bin/bash\nif cat <<A; then " + commentedPipe + "\nbody\nA\nfi\n",
+		"while.sh":            "#!/bin/bash\nwhile cat <<A; do break; done; " + commentedPipe + "\nbody\nA\n",
+		"or.sh":               "#!/bin/bash\nfalse <<A || " + commentedPipe + "\nbody\nA\n",
+		"subst.sh":            "#!/bin/bash\nx=$(cat <<A; " + commentedPipe + "\nbody\nA\n)\n",
+		"nested-group.sh":     "#!/bin/bash\ncat <<A; ( echo x\nbody\nA\ncat <<B; " + commentedPipe + "\nother\nB\n)\necho after\n",
+		"several-in-group.sh": "#!/bin/bash\ncat <<A; cat <<B && ( true; cat <<-C; x=$(true)&" + commentedPipe + "\na\nA\nb\nB\n\tc\n\tC\n) >/dev/null\necho after\n",
+		"crlf.sh":             "#!/bin/bash\r\nx=$(cat <<Y\r\ny\r\nY\r\n) & cat <<A; " + commentedPipe + "\r\nbody\r\nA\r\necho after\r\n",
+		"exit-before-or.sh":   "#!/bin/bash\nf() { exit $?; cat <<A || " + commentedPipe + "\nbody\nA\n}\n",
+		"nested-function.sh":  "#!/bin/bash\ncat <<A; ( echo x\nbody\nA\nf() { cat <<B; echo x; " + commentedPipe + "\nother\nB\n}\n)\necho after\n",
+		"nested-case.sh":      "#!/bin/bash\ncat <<A; case x in x) echo x\nbody\nA\ncat <<B; " + commentedPipe + "\nother\nB\n;; esac\necho after\n",
+		"echo-subst.sh":       "#!/bin/bash\necho \"$(cat <<A; " + commentedPipe + "\nbody\nA\n)\"\nexit\n",
+		"separate-docs.sh":    "#!/bin/bash\ncat <<A; cat <<B; " + commentedPipe + "\na\nA\nb\nB\n",
+	}
+	assert.Equal(t, []string{"if-after.sh:2", "if-inside.sh:2", "or.sh:2", "separate-docs.sh:2", "subst.sh:2", "while.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files))
+}
+
+func TestShellPipeTailHeredocFollowingWords(t *testing.T) {
+	files := map[string]string{
+		"redir-last.sh":  "#!/bin/bash\ncat <<A >\"$(" + commentedPipe + "\n)\"\nbody\nA\n",
+		"redir-later.sh": "#!/bin/bash\ncat <<A >\"$(" + commentedPipe + "\necho x\n)\"\nbody\nA\n",
+		"arg-last.sh":    "#!/bin/bash\ncat <<A \"$(" + commentedPipe + "\n)\"\nbody\nA\n",
+		"arg-later.sh":   "#!/bin/bash\ncat <<A \"$(" + commentedPipe + "\necho x\n)\"\nbody\nA\n",
+	}
+	assert.Equal(t, []string{"arg-last.sh:2", "redir-last.sh:2"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", files))
 }

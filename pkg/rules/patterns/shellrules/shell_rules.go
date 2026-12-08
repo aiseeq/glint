@@ -162,6 +162,7 @@ func shellsOf(src *patternkit.ShellSource) []*patternkit.ShellSource {
 type textSpan struct{ start, end int }
 type shellFacts struct {
 	conditions, heredocs, declarations []textSpan
+	legacyConditions                   []textSpan
 	captures                           []*syntax.Assign
 	tree                               *syntax.File
 	options                            *shellOptions
@@ -224,16 +225,18 @@ func indexShellFacts(file *syntax.File, options *shellOptions) *shellFacts {
 	if file == nil {
 		return nil
 	}
-	f := &shellFacts{tree: file, options: options, lists: stmtLists{}}
+	f := &shellFacts{tree: file, options: options, lists: newStmtLists(file)}
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.IfClause:
 			for _, s := range x.Cond {
-				f.conditions = append(f.conditions, textSpan{int(s.Pos().Offset()), int(s.End().Offset())})
+				f.conditions = append(f.conditions, textSpan{int(s.Pos().Offset()), f.lists.end(s)})
+				f.legacyConditions = append(f.legacyConditions, textSpan{int(s.Pos().Offset()), int(s.End().Offset())})
 			}
 		case *syntax.WhileClause:
 			for _, s := range x.Cond {
-				f.conditions = append(f.conditions, textSpan{int(s.Pos().Offset()), int(s.End().Offset())})
+				f.conditions = append(f.conditions, textSpan{int(s.Pos().Offset()), f.lists.end(s)})
+				f.legacyConditions = append(f.legacyConditions, textSpan{int(s.Pos().Offset()), int(s.End().Offset())})
 			}
 		case *syntax.Redirect:
 			if x.Hdoc != nil {
@@ -247,6 +250,7 @@ func indexShellFacts(file *syntax.File, options *shellOptions) *shellFacts {
 		return true
 	})
 	f.conditions = mergeSpans(f.conditions)
+	f.legacyConditions = mergeSpans(f.legacyConditions)
 	f.heredocs = mergeSpans(f.heredocs)
 	f.declarations = mergeSpans(f.declarations)
 	return f
@@ -317,10 +321,24 @@ func shellPipelines(tree *syntax.File, text string) []shellPipeline {
 func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine, facts *shellFacts) []*core.Violation {
 	var out []*core.Violation
 	pipestatus := strings.LastIndex(unit.Text, "PIPESTATUS")
+	legacyLists := facts.lists
+	legacyLists.legacy = true
+	legacyLists.indexes = make(map[*syntax.Stmt]*stmtListIndex)
+	// mvdan and bash can disagree about heredoc boundaries in CRLF input.
+	// Keep the original ranges there instead of introducing new findings.
+	crlfHeredoc := strings.Contains(unit.Text, "\r\n") && strings.Contains(unit.Text, "<<")
 	for _, p := range shellPipelines(facts.tree, unit.Text) {
 		producer := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.first), ""))
 		tail := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.last), ""))
-		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || facts.inCondition(p.start) || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) {
+		lineStart := strings.LastIndexByte(unit.Text[:p.start], '\n') + 1
+		prefix := unit.Text[lineStart:p.start]
+		mayExit := strings.Contains(prefix, "<<") && (strings.Contains(prefix, "exit") || strings.Contains(prefix, "return"))
+		ambiguous := crlfHeredoc || facts.hasSpan(facts.lists.delayed, p.start)
+		inCondition := facts.inCondition(p.start)
+		if ambiguous {
+			inCondition = facts.hasSpan(facts.legacyConditions, p.start)
+		}
+		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || inCondition || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) {
 			continue
 		}
 		// A later list command replaces this pipeline's status.
@@ -334,7 +352,20 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
 		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
 		if len(withoutComment) != len(rawHead) {
-			later = commandAfterPipelineComment(facts.tree, p.start, facts.lists)
+			lists := facts.lists
+			if ambiguous {
+				lists = legacyLists
+			}
+			later = commandAfterPipelineComment(facts.tree, p.start, lists)
+		}
+		if mayExit && !later && exitBeforePipeline(facts.tree, p.start, facts.lists) {
+			legacyLater := later
+			if len(withoutComment) != len(rawHead) {
+				legacyLater = commandAfterPipelineComment(facts.tree, p.start, legacyLists)
+			}
+			if legacyLater || facts.hasSpan(facts.legacyConditions, p.start) {
+				continue
+			}
 		}
 		if later || pipestatus >= p.end {
 			continue
@@ -343,6 +374,59 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		out = appendReport(out, src.Report(r, line, "A failed "+producer+" in this pipeline is hidden by "+tail+" — the pipeline returns the tail's status", "Set -o pipefail in this shell step or script, or capture "+producer+" first and check its status"))
 	}
 	return out
+}
+
+// exitBeforePipeline finds an unconditional exit or return immediately before
+// the statement holding the pipeline in the same list.
+func exitBeforePipeline(tree *syntax.File, offset int, lists stmtLists) bool {
+	stopped := false
+	inList := func(stmts []*syntax.Stmt) {
+		at, ok := lists.holding(stmts, offset)
+		if !ok || at < 1 {
+			return
+		}
+		prev := stmts[at-1]
+		if prev.Background || prev.Negated {
+			return
+		}
+		if call, ok := prev.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			name := call.Args[0].Lit()
+			stopped = name == "exit" || name == "return"
+		}
+	}
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if file, ok := node.(*syntax.File); ok {
+			inList(file.Stmts)
+			return true
+		}
+		if node == nil || !containsOffset(node, offset) {
+			return false
+		}
+		switch x := node.(type) {
+		case *syntax.Block:
+			inList(x.Stmts)
+		case *syntax.Subshell:
+			inList(x.Stmts)
+		case *syntax.IfClause:
+			inList(x.Then)
+		case *syntax.WhileClause:
+			inList(x.Do)
+		case *syntax.ForClause:
+			inList(x.Do)
+		case *syntax.CaseItem:
+			inList(x.Stmts)
+		case *syntax.FuncDecl:
+			stopped = false
+		case *syntax.CmdSubst:
+			stopped = false
+			inList(x.Stmts)
+		case *syntax.ProcSubst:
+			stopped = false
+			inList(x.Stmts)
+		}
+		return true
+	})
+	return stopped
 }
 
 // tailWordsAfterCR drops what the parser leaves after a pipeline but Bash
@@ -469,15 +553,15 @@ func laterShellCommand(text string) bool {
 //
 // A list of statements is read as syntax.Walk reads it, but only at the
 // statement that holds the pipeline: lists finds it without reading the whole
-// list, and the other statements change nothing. Where heredoc bodies make
-// statements overlap, the whole list is read.
+// list, and the other statements change nothing. Where statement ranges
+// overlap, the whole list is read.
 func commandAfterPipelineComment(tree *syntax.File, pipelineStart int, lists stmtLists) bool {
 	later := false
 	inList := func(stmts []*syntax.Stmt) (int, bool) {
 		at, ok := lists.holding(stmts, pipelineStart)
 		if !ok {
 			for i, stmt := range stmts {
-				if i+1 < len(stmts) && containsOffset(stmt, pipelineStart) {
+				if i+1 < len(stmts) && lists.contains(stmt, pipelineStart) {
 					later = !handsOnStatus(stmts[i+1])
 				}
 			}
@@ -529,7 +613,7 @@ func commandAfterPipelineComment(tree *syntax.File, pipelineStart int, lists stm
 		case *syntax.ProcSubst:
 			return walkList(x.Stmts)
 		case *syntax.BinaryCmd:
-			if x.Op == syntax.OrStmt && containsOffset(x.X, pipelineStart) {
+			if x.Op == syntax.OrStmt && lists.contains(x.X, pipelineStart) {
 				later = !handsOnStatus(x.Y)
 			}
 		}
@@ -541,6 +625,50 @@ func commandAfterPipelineComment(tree *syntax.File, pipelineStart int, lists stm
 
 func containsOffset(node syntax.Node, offset int) bool {
 	return offset >= int(node.Pos().Offset()) && offset < int(node.End().Offset())
+}
+
+// A statement's heredoc bodies occur after the other commands on its line.
+// They must not make those commands appear inside the statement's range.
+func stmtEndWithoutHeredocs(stmt *syntax.Stmt, firstHeredoc map[uint]uint) int {
+	hasHeredoc := false
+	for _, redir := range stmt.Redirs {
+		if redir.Hdoc != nil {
+			hasHeredoc = true
+			break
+		}
+	}
+	if !hasHeredoc {
+		return int(stmt.End().Offset())
+	}
+	end := int(stmt.Pos().Offset())
+	endLine := stmt.Pos().Line()
+	if stmt.Semicolon.IsValid() {
+		end = int(stmt.Semicolon.Offset()) + 1
+		endLine = stmt.Semicolon.Line()
+		if stmt.Coprocess || stmt.Disown {
+			end++
+		}
+	} else if stmt.Cmd != nil {
+		end = int(stmt.Cmd.End().Offset())
+		endLine = stmt.Cmd.End().Line()
+	}
+	for _, redir := range stmt.Redirs {
+		end = max(end, int(redir.Word.End().Offset()))
+		endLine = max(endLine, redir.Word.End().Line())
+	}
+	for _, redir := range stmt.Redirs {
+		if redir.Hdoc != nil {
+			first := firstHeredoc[redir.OpPos.Line()]
+			if first == 0 {
+				first = redir.Hdoc.Pos().Line()
+			}
+			if first > endLine+1 {
+				return int(stmt.End().Offset())
+			}
+			break
+		}
+	}
+	return end
 }
 
 // handsOnStatus reports a statement that ends the script or the function with
