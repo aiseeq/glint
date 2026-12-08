@@ -96,8 +96,11 @@ func (r *EffortBelowHighRule) AnalyzeFile(ctx *core.FileContext) []*core.Violati
 var (
 	// All supported values are matched as complete tokens by the setting
 	// helpers, so lowEffort and low_budget remain variables/other values.
-	effortValuePattern     = regexp.MustCompile(`(?i)^(low|medium|minimal|none)$`)
-	providerContextPattern = regexp.MustCompile(`(?i)\b(?:claude|codex|opencode|anthropic|openai|reasoning)\b`)
+	effortValuePattern = regexp.MustCompile(`(?i)^(low|medium|minimal|none)$`)
+	// providerContextPattern is a provider or the reasoning setting as a word.
+	providerContextPattern = `(?i)\b(?:claude|codex|opencode|anthropic|openai|reasoning)\b`
+	// modelContextPattern is either context word, in one scan of the line.
+	modelContextPattern = regexp.MustCompile(providerContextPattern + "|" + modelFamilyContextPattern.String())
 	// A model family, with a version right after it (qwen3-coder, llama3.1).
 	modelFamilyContextPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(?:[\w.-]+/)*(?:claude|anthropic|sonnet|haiku|opus|fable|gpt|chatgpt|codex|gemini|gemma|llama|mistral|mixtral|codestral|qwen|deepseek|grok|kimi|glm)\d*(?:$|[^A-Za-z0-9_])`)
 	// Model names that are also common words, names and variables (sol,
@@ -176,6 +179,9 @@ func hasModelContext(ctx *core.FileContext, lines []string) bool {
 	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsModelSDKImport(ctx.Lines) {
 		return true
 	}
+	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsHasModelLaunch(ctx) {
+		return true
+	}
 	if ctx.IsGoFile() && goModelSDKImport(ctx.GoAST) {
 		return true
 	}
@@ -190,12 +196,9 @@ func hasModelContext(ctx *core.FileContext, lines []string) bool {
 	for _, line := range code {
 		// A shell or Makefile line keeps reading sol, luna and oN as model
 		// words: no consumer has an effort setting in such a file.
-		if providerContextPattern.MatchString(line) || modelFamilyContextPattern.MatchString(line) || !js && modelNamePattern.MatchString(line) {
+		if modelContextPattern.MatchString(line) || !js && modelNamePattern.MatchString(line) {
 			return true
 		}
-	}
-	if (ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && jsHasModelLaunch(ctx) {
-		return true
 	}
 	return false
 }
@@ -273,9 +276,15 @@ func jsModelSDKImport(lines []string) bool {
 func jsHasModelLaunch(ctx *core.FileContext) bool {
 	masked := strings.Join(helpers.FileJSCode(ctx), "\n")
 	raw := strings.Join(ctx.Lines, "\n")
-	for _, loc := range processLaunch.FindAllStringIndex(masked, -1) {
-		command, ok := jsLaunchCommand(raw, masked, loc[1]-1)
+	for start := 0; start < len(masked); {
+		relative := processLaunch.FindStringIndex(masked[start:])
+		if relative == nil {
+			return false
+		}
+		locEnd := start + relative[1]
+		command, ok := jsLaunchCommand(raw, masked, locEnd-1)
 		if !ok || !isModelCLI(command) {
+			start = locEnd
 			continue
 		}
 		return true
