@@ -6,11 +6,11 @@ graft: '>=2.90.0'
 version:
   mode: git-tag
 
-# A release (install, with every check in all) should take at most 3 minutes
-# without waits; graft applies limits.task to every task but the gate, and the
-# other tasks stay well under it (graft stats).
+# graft applies limits.task to every task but the gate. consumers runs glint
+# three times on each consumer project (old, new, new on the old cache), so its
+# median without waits is about 6.5 minutes; it holds the 8-minute limit.
 limits:
-  task: 3m
+  task: 8m
 
 checks:
   secrets:
