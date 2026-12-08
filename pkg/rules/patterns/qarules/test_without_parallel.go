@@ -1,7 +1,10 @@
 package qarules
 
 import (
+	"errors"
 	"go/ast"
+	"go/types"
+	"path/filepath"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -13,6 +16,7 @@ func init() { rules.Register(NewTestWithoutParallelRule()) }
 
 // TestWithoutParallelRule requires opted-in Go tests to start with t.Parallel.
 type TestWithoutParallelRule struct {
+	goTestFileFindingRule
 	*rules.BaseRule
 	require bool
 }
@@ -41,16 +45,53 @@ func (r *TestWithoutParallelRule) Configure(settings map[string]any) error {
 
 // AnalyzeFile reports tests whose first statement is not t.Parallel().
 func (r *TestWithoutParallelRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
-	if !r.require || ctx == nil || !ctx.IsGoFile() || !ctx.IsTestFile() || ctx.GoAST == nil {
+	if ctx == nil {
 		return nil
 	}
-	testingPkgs := testingImportNames(ctx.GoAST)
+	return r.analyzeFile(ctx, ctx.GoAST, nil, globalWriters{})
+}
+
+// RequiresSSA reports that type information suffices.
+func (r *TestWithoutParallelRule) RequiresSSA() bool { return false }
+
+// AnalyzeGoProject shares the package-global writer index with the parallel test rule.
+func (r *TestWithoutParallelRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*core.Violation, error) {
+	if !r.require {
+		return nil, nil
+	}
+	writers, err := packageGlobalWriters(project)
+	if err != nil {
+		return nil, err
+	}
+	var parseErr error
+	found, err := rules.AnalyzeGoRunFiles(project, r.Name(), func(file *core.FileContext, info *types.Info) []*core.Violation {
+		tree := file.GoAST
+		// Untyped test files resolve calls through local bindings only where
+		// a package function writes package state.
+		if info == nil && file.IsTestFile() && writers.packages[filepath.Dir(file.Path)] != nil {
+			resolved, err := resolvedTestAST(file)
+			if err != nil {
+				parseErr = errors.Join(parseErr, err)
+				return nil
+			}
+			tree = resolved
+		}
+		return r.analyzeFile(file, tree, info, writers)
+	})
+	return found, errors.Join(err, parseErr)
+}
+
+func (r *TestWithoutParallelRule) analyzeFile(ctx *core.FileContext, tree *ast.File, info *types.Info, writers globalWriters) []*core.Violation {
+	if !r.require || !ctx.IsGoFile() || !ctx.IsTestFile() || tree == nil {
+		return nil
+	}
+	testingPkgs := testingImportNames(tree)
 	if len(testingPkgs) == 0 {
 		return nil
 	}
 	osPkgs := helpers.PackageAliases(ctx.GoAST, `"os"`, "os")
 	var violations []*core.Violation
-	for _, decl := range ctx.GoAST.Decls {
+	for _, decl := range tree.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil || goTestFuncKind(fn, testingPkgs) != goTestCase ||
 			len(fn.Type.Params.List[0].Names) != 1 {
@@ -58,7 +99,7 @@ func (r *TestWithoutParallelRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		}
 		param := fn.Type.Params.List[0].Names[0].Name
 		if len(fn.Body.List) == 0 || firstStatementIsParallel(fn.Body.List[0], param) ||
-			testChangesProcessState(fn.Body, param, osPkgs) {
+			testChangesProcessState(fn.Body, param, osPkgs) || callsGlobalWriter(fn.Body, info, writers, ctx, tree) {
 			continue
 		}
 		pos := ctx.PositionFor(fn)
