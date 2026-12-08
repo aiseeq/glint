@@ -146,6 +146,30 @@ func (c *Cache) Store(key string, v any) error {
 	return c.prune()
 }
 
+// PruneAll removes the entries of every tool not used for maxAge. A tool no
+// run on this machine uses any more neither stores nor reads its entries, so
+// its own pruning never comes; a run of glint calls this once.
+func PruneAll() error {
+	base, err := baseDir()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list the tool caches to prune: %w", err)
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			errs = append(errs, prune(entry.Name()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // prune removes the entries of tool not used for maxAge.
 func prune(tool string) error {
 	dir, err := toolDir(tool)

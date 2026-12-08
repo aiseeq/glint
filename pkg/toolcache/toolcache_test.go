@@ -92,3 +92,38 @@ func TestDirPrunesOldFiles(t *testing.T) {
 	assert.Equal(t, toolDir, got)
 	assert.NoFileExists(t, old)
 }
+
+// A tool no run on this machine uses any more never stores or reads its own
+// entries, so its own pruning never runs: PruneAll ages out every tool.
+func TestPruneAllRemovesOldEntriesOfUnusedTools(t *testing.T) {
+	dir := useDir(t)
+	month := time.Now().Add(-31 * 24 * time.Hour)
+	var old, fresh []string
+	for _, tool := range []string{"tsc", "shellcheck"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, tool), 0o755))
+		stale := filepath.Join(dir, tool, "stale.json")
+		require.NoError(t, os.WriteFile(stale, []byte("[]"), 0o644))
+		require.NoError(t, os.Chtimes(stale, month, month))
+		old = append(old, stale)
+		recent := filepath.Join(dir, tool, "recent.json")
+		require.NoError(t, os.WriteFile(recent, []byte("[]"), 0o644))
+		fresh = append(fresh, recent)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "stray-file"), []byte("x"), 0o644))
+
+	require.NoError(t, PruneAll())
+	for _, path := range old {
+		assert.NoFileExists(t, path)
+	}
+	for _, path := range fresh {
+		assert.FileExists(t, path)
+	}
+	assert.FileExists(t, filepath.Join(dir, "stray-file"))
+}
+
+func TestPruneAllWithoutCacheDirectory(t *testing.T) {
+	dir := useDir(t)
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, PruneAll())
+	assert.NoDirExists(t, dir)
+}

@@ -1075,7 +1075,10 @@ func (c *resultCache) prune() error {
 	if !pruned.CompareAndSwap(false, true) {
 		return nil
 	}
-	return pruneResultCaches(filepath.Dir(c.path), time.Now(), c.build, defaultCacheLimits)
+	return errors.Join(
+		pruneResultCaches(filepath.Dir(c.path), time.Now(), c.build, defaultCacheLimits),
+		toolcache.PruneAll(),
+	)
 }
 
 // pruned is set once a run has pruned the cache directory: once per run is
