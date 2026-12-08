@@ -49,10 +49,10 @@ go_fix:
 # HEAD; it builds with go_vet's env.
 staticcheck: {enabled: true}
 
-# bin/ holds glint (graft build) and tools/consumers (go build): rebuilt on
-# demand, so a merged worktree goes with them.
+# bin/ holds glint (graft build) and tools/consumers (go build), *.test the
+# binaries of go test -c: rebuilt on demand, so a merged worktree goes with them.
 worktree:
-  disposable: [bin]
+  disposable: [bin, "*.test"]
 
 # Go tasks build the SQL parser natively (cgo): the WebAssembly one a plain
 # go install gets costs a second and hundreds of MB on every run that parses SQL.
