@@ -139,7 +139,7 @@ func nearLibraryFilesFindings(t *testing.T, libFiles map[string]string, source s
 	}
 	rulestest.IsolateUserCache(t, t.TempDir())
 	ctx := duplicateLibraryTestProject(t, "example.com/owner/lib", "example.com/owner/app", source, libFiles, true, "")
-	violations, err := NewDuplicateFuncOfLibraryRule().AnalyzeGoProject(ctx)
+	violations, err := newInProcessLibraryRule().AnalyzeGoProject(ctx)
 	require.NoError(t, err)
 	return violations
 }
@@ -583,7 +583,7 @@ func tsLibraryFilesFindings(t *testing.T, libFiles map[string]string, tsPath, go
 	require.NoError(t, err)
 	tsCtx, err := core.NewFileContextChecked(tsFile, project, []byte(source), core.DefaultConfig())
 	require.NoError(t, err)
-	rule := NewDuplicateFuncOfLibraryRule()
+	rule := newInProcessLibraryRule()
 	rule.ResetState()
 	rule.UseProjectFiles([]*core.FileContext{goCtx, tsCtx})
 	require.True(t, rule.ReportsOn(tsCtx))

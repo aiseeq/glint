@@ -32,9 +32,9 @@ func specialProjectCalls(t *testing.T, lib string, files map[string]string) []st
 		require.NoError(t, err)
 		contexts = append(contexts, file)
 	}
-	ctx, err := core.LoadGoProject(app, contexts, core.GoProjectOptions{})
+	ctx, err := core.LoadGoProject(app, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
 	require.NoError(t, err)
-	violations, err := NewDuplicateFuncOfLibraryRule().AnalyzeGoProject(ctx)
+	violations, err := newInProcessLibraryRule().AnalyzeGoProject(ctx)
 	require.NoError(t, err)
 	var calls []string
 	for _, v := range violations {

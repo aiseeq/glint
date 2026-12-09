@@ -1291,8 +1291,14 @@ func libraryLoadConfig(dir string, fset *token.FileSet) *packages.Config {
 }
 
 func loadFunctionKeys(dir string, includeUnexported bool) (libraryCacheEntry, error) {
+	return listFunctionKeys(packages.Load, dir, includeUnexported)
+}
+
+// listFunctionKeys is loadFunctionKeys with the packages of the library
+// listed by list, which has the contract of packages.Load.
+func listFunctionKeys(list func(*packages.Config, ...string) ([]*packages.Package, error), dir string, includeUnexported bool) (libraryCacheEntry, error) {
 	fset := token.NewFileSet()
-	pkgs, err := packages.Load(libraryLoadConfig(dir, fset), "./...")
+	pkgs, err := list(libraryLoadConfig(dir, fset), "./...")
 	if err != nil {
 		return libraryCacheEntry{}, fmt.Errorf("load packages from %s: %w", dir, err)
 	}
