@@ -67,6 +67,9 @@ func viaExternal(err error) bool { return external(nil) }
 func looksAtCode(err error) bool { return err != nil && err.Error() == "23503" }
 func callsPlain(err error) error { return plain(err) }
 `,
+		// The body of external is in assembly: without an assembly file the
+		// compiler, and so packages.Load, refuses a function without a body.
+		"storage/external.s": "// external is declared in a.go.\n",
 	})
 	checks := newConstraintChecks()
 	results := map[string]bool{}

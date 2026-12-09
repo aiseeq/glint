@@ -1522,9 +1522,21 @@ func duplicateLibraryTestProject(t *testing.T, dep, project, source string, libF
 	require.NoError(t, os.WriteFile(goFile, []byte(source), 0o644))
 	fileCtx, err := core.NewFileContextChecked(goFile, consumer, []byte(source), core.DefaultConfig())
 	require.NoError(t, err)
-	ctx, err := core.LoadGoProject(consumer, []*core.FileContext{fileCtx}, core.GoProjectOptions{})
+	ctx, err := core.LoadGoProject(consumer, []*core.FileContext{fileCtx}, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
 	require.NoError(t, err)
 	return ctx
+}
+
+// newInProcessLibraryRule is the rule with the packages of a library listed
+// in process, as the project of a test is (rulestest.ListPackages): a
+// library a test writes is a plain module, which go list would only list
+// slower.
+func newInProcessLibraryRule() *DuplicateFuncOfLibraryRule {
+	rule := NewDuplicateFuncOfLibraryRule()
+	rule.loadLibraryKeys = func(dir string) (libraryCacheEntry, error) {
+		return listFunctionKeys(rulestest.ListPackages, dir, false)
+	}
+	return rule
 }
 
 func writeLibraryTestModule(t *testing.T, dir, modulePath string, files map[string]string) {

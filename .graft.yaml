@@ -103,14 +103,19 @@ tasks:
       - go clean
 
   # --- tests ---
+  # The rule tests load their fixtures with packages.Load here
+  # (RULESTEST_LOADER=packages), as glint loads a project, and in process in
+  # the gate (rulestest.ListPackages): a fixture the in-process load reads
+  # otherwise fails all before install. A list of forms it declines did not
+  # end: two acceptances found 2 and 17 more.
   test:
-    desc: all tests
+    desc: all tests, the rule tests on the loader glint uses (packages.Load)
     heavy: true
     cache: &tools_cache
       commands: [[go, version], [tsc, --version], [shellcheck, --version]]
     tests: go
     usage: <go test flags, e.g. -run TestX>
-    env: {GOFLAGS: -tags=pgquery_cgo}
+    env: {GOFLAGS: -tags=pgquery_cgo, RULESTEST_LOADER: packages}
     # -timeout 0: a slow run is looked into, not killed with the work done;
     # graft reports a run still going every 30 minutes.
     run: ['go test -json -timeout 0 -p {threads} {args} ./...']

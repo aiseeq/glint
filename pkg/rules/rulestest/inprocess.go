@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/parser"
 	"go/types"
 	"io"
 	"io/fs"
@@ -26,7 +27,8 @@ import (
 
 // loaderEnv names the variable that sends every test load through
 // packages.Load: RULESTEST_LOADER=packages runs the rule tests on the loader
-// glint itself uses, to check the in-process one against it.
+// glint itself uses, to check the in-process one against it. The test task
+// of graft, which all runs before install, sets it.
 const loaderEnv = "RULESTEST_LOADER"
 
 // ListPackages is the loader of the rule tests, for core.GoProjectOptions.
@@ -40,9 +42,9 @@ const loaderEnv = "RULESTEST_LOADER"
 //
 // A module the in-process load does not mirror exactly goes to
 // packages.Load: an overlay, test packages, a workspace, a requirement that
-// is not replaced by a directory of the module, a nested module nobody
-// replaces with, build constraints, cgo, an import from outside the modules
-// and the standard library, a package that does not type-check.
+// is not replaced by a local directory, a nested module nobody replaces
+// with, build constraints, cgo, //go:embed, an import from outside the
+// modules and the standard library, a package that does not type-check.
 func ListPackages(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
 	if os.Getenv(loaderEnv) == "packages" {
 		return packages.Load(cfg, patterns...)
@@ -66,13 +68,13 @@ func notMirrored(format string, args ...any) error {
 }
 
 // stdIndex is what the go command reports about the standard library once
-// per test process: the export data file and the Go files of every package,
-// and the target.
+// per test process: the export data file, the directory and the Go files of
+// every package, and the target.
 type stdIndex struct {
 	export  map[string]string
+	dir     map[string]string
 	goFiles map[string][]string
 	goarch  string
-	gowork  string
 }
 
 var (
@@ -85,7 +87,7 @@ var (
 // reads the export data from the build cache, as packages.Load does.
 func standardLibrary(dir string) (stdIndex, error) {
 	stdOnce.Do(func() {
-		index := stdIndex{export: map[string]string{}, goFiles: map[string][]string{}}
+		index := stdIndex{export: map[string]string{}, dir: map[string]string{}, goFiles: map[string][]string{}}
 		out, err := goCommand(dir, "list", "-e", "-export", "-f", "{{.ImportPath}}\t{{.Export}}\t{{.Dir}}{{range .GoFiles}}\t{{.}}{{end}}", "std")
 		if err != nil {
 			stdErr = err
@@ -100,21 +102,17 @@ func standardLibrary(dir string) (stdIndex, error) {
 			}
 			importPath, export, pkgDir := fields[0], fields[1], fields[2]
 			index.export[importPath] = export
+			index.dir[importPath] = pkgDir
 			for _, name := range fields[3:] {
 				index.goFiles[importPath] = append(index.goFiles[importPath], filepath.Join(pkgDir, name))
 			}
 		}
-		env, err := goCommand(dir, "env", "GOARCH", "GOWORK")
+		env, err := goCommand(dir, "env", "GOARCH")
 		if err != nil {
 			stdErr = err
 			return
 		}
-		lines := strings.Split(strings.TrimSuffix(string(env), "\n"), "\n")
-		if len(lines) != 2 {
-			stdErr = fmt.Errorf("go env GOARCH GOWORK: unexpected output %q", env)
-			return
-		}
-		index.goarch, index.gowork = lines[0], lines[1]
+		index.goarch = strings.TrimSpace(string(env))
 		std = index
 	})
 	return std, stdErr
@@ -156,15 +154,15 @@ type localPackage struct {
 // loadInProcess loads the module of cfg.Dir in process; errNotMirrored
 // declines a module it does not mirror.
 func loadInProcess(cfg *packages.Config, patterns []string) ([]*packages.Package, error) {
-	if len(patterns) != 1 || patterns[0] != "./..." || len(cfg.Overlay) > 0 || cfg.Tests || cfg.Fset == nil || cfg.ParseFile == nil {
+	if len(patterns) != 1 || patterns[0] != "./..." || len(cfg.Overlay) > 0 || cfg.Tests || cfg.Fset == nil {
 		return nil, notMirrored("a load other than ./... of the files on disk")
 	}
 	index, err := standardLibrary(cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
-	if index.gowork != "" && index.gowork != "off" {
-		return nil, notMirrored("workspace %s", index.gowork)
+	if err := outsideWorkspace(cfg); err != nil {
+		return nil, err
 	}
 	main, deps, err := readModules(cfg.Dir)
 	if err != nil {
@@ -211,8 +209,47 @@ func loadInProcess(cfg *packages.Config, patterns []string) ([]*packages.Package
 	return roots, nil
 }
 
+// outsideWorkspace declines a load the go command would run in a workspace:
+// GOWORK names a go.work, or GOWORK is unset and a go.work lies in cfg.Dir or
+// above it, where the go command looks for one. A workspace brings its own
+// modules and replacements. Each load looks again: the fixtures of one test
+// process lie in different directories and set GOWORK themselves.
+func outsideWorkspace(cfg *packages.Config) error {
+	gowork := os.Getenv("GOWORK")
+	if cfg.Env != nil {
+		gowork = ""
+		for _, kv := range cfg.Env {
+			if value, ok := strings.CutPrefix(kv, "GOWORK="); ok {
+				gowork = value
+			}
+		}
+	}
+	switch gowork {
+	case "off":
+		return nil
+	case "", "auto":
+	default:
+		return notMirrored("workspace %s", gowork)
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return fmt.Errorf("look for a go.work above %s: %w", cfg.Dir, err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return notMirrored("workspace %s", filepath.Join(dir, "go.work"))
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+}
+
 // readModules reads the main module of dir and the modules its replace
-// directives point at directories inside it. Anything else in a go.mod - a
+// directives point at local directories, inside it or beside it, as a rule
+// test writes a library next to its project. Anything else in a go.mod - a
 // requirement without such a replace, a toolchain, an exclusion, a
 // retraction, a godebug, a tool, an ignore - is not mirrored.
 func readModules(dir string) (main testModule, deps []testModule, err error) {
@@ -222,7 +259,7 @@ func readModules(dir string) (main testModule, deps []testModule, err error) {
 	}
 	replaces := map[string]string{}
 	for _, r := range file.Replace {
-		if r.Old.Version != "" || r.New.Version != "" || !strings.HasPrefix(r.New.Path, "./") {
+		if r.Old.Version != "" || r.New.Version != "" || !strings.HasPrefix(r.New.Path, "./") && !strings.HasPrefix(r.New.Path, "../") {
 			return testModule{}, nil, notMirrored("replace %s => %s", r.Old.Path, r.New.Path)
 		}
 		replaces[r.Old.Path] = filepath.Join(dir, filepath.FromSlash(r.New.Path))
@@ -281,8 +318,8 @@ func moduleOf(file *modfile.File, dir string) *packages.Module {
 // for a module of plain files: every directory with Go files, skipping
 // testdata, vendor and names starting with . or _. A nested module nothing
 // replaces with, Go files in a skipped directory, build constraints, cgo,
-// files the build ignores and a directory of test files alone are not
-// mirrored.
+// files the build ignores, //go:embed and a directory of test files alone
+// are not mirrored.
 func collectPackages(mod testModule, root bool, locals map[string]*localPackage) error {
 	ctx := build.Default
 	ctx.CgoEnabled = false
@@ -334,6 +371,11 @@ func collectPackages(mod testModule, root bool, locals map[string]*localPackage)
 		}
 		if len(pkg.GoFiles) == 0 || len(pkg.IgnoredGoFiles) > 0 || len(pkg.InvalidGoFiles) > 0 || len(pkg.CgoFiles) > 0 || constrained {
 			return notMirrored("%s: test files alone, cgo, build constraints or files the build ignores", dir)
+		}
+		// go list checks the files a //go:embed names and drops the package
+		// when one is missing; the in-process load does not read them.
+		if len(pkg.EmbedPatterns) > 0 {
+			return notMirrored("%s: //go:embed", dir)
 		}
 		rel, err := filepath.Rel(base, dir)
 		if err != nil {
@@ -425,6 +467,7 @@ func (l *inProcessLoad) check(local *localPackage) error {
 		ID:         local.path,
 		Name:       local.build.Name,
 		PkgPath:    local.path,
+		Dir:        local.dir,
 		Fset:       l.cfg.Fset,
 		Module:     local.module,
 		TypesSizes: l.sizes,
@@ -452,7 +495,7 @@ func (l *inProcessLoad) check(local *localPackage) error {
 		if err != nil {
 			return fmt.Errorf("read a file of package %s: %w", local.build.ImportPath, err)
 		}
-		file, parseErr := l.cfg.ParseFile(l.cfg.Fset, filename, src)
+		file, parseErr := l.parse(filename, src)
 		if parseErr != nil {
 			return notMirrored("parse %s: %v", filename, parseErr)
 		}
@@ -534,6 +577,7 @@ func (l *inProcessLoad) standard(importPath string) (*packages.Package, error) {
 		return nil, err
 	}
 	dep.Name, dep.Types = typed.Name(), typed
+	dep.Dir = l.index.dir[importPath]
 	dep.GoFiles = slices.Clone(l.index.goFiles[importPath])
 	l.deps[importPath] = dep
 	return dep, nil
@@ -575,6 +619,15 @@ func (l *inProcessLoad) readExport(exportFile, importPath string) (typed *types.
 		return nil, fmt.Errorf("read export data of %q: %w", importPath, err)
 	}
 	return typed, nil
+}
+
+// parse parses a file of the load with the parser of cfg, or without one
+// with the parser packages.Load picks then.
+func (l *inProcessLoad) parse(filename string, src []byte) (*ast.File, error) {
+	if l.cfg.ParseFile != nil {
+		return l.cfg.ParseFile(l.cfg.Fset, filename, src)
+	}
+	return parser.ParseFile(l.cfg.Fset, filename, src, parser.AllErrors|parser.ParseComments)
 }
 
 // importerFunc adapts a function to types.Importer.
