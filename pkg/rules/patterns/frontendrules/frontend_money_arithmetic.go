@@ -156,7 +156,11 @@ func (r *FrontendMoneyArithmeticRule) AnalyzeFile(ctx *core.FileContext) []*core
 	if (!ctx.IsTypeScriptFile() && !ctx.IsJavaScriptFile()) || ctx.IsTestFile() || strings.Contains(ctx.RelPath, "generated") || strings.Contains("/"+ctx.RelPath, "/e2e/") {
 		return nil
 	}
-	return r.analyzeFlat(ctx, patternkit.NewJSFlat(ctx))
+	f := patternkit.NewJSFlat(ctx)
+	if serverFile(ctx, f) {
+		return nil
+	}
+	return r.analyzeFlat(ctx, f)
 }
 
 // decimalMember tells whether a member access reads a decimal field of the
