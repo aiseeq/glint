@@ -165,6 +165,7 @@ type shellFacts struct {
 	captures                           []*syntax.Assign
 	tree                               *syntax.File
 	options                            *shellOptions
+	shape                              *shellTree
 	lists                              stmtLists
 }
 
@@ -189,9 +190,9 @@ func newPipeTailFindings(r *shellRule, src *patternkit.ShellSource) []*core.Viol
 	for _, unit := range units {
 		var facts *shellFacts
 		if script != nil {
-			facts = indexShellFacts(script.tree, script.options)
+			facts = indexShellFacts(script.tree, unitText(src, script.unit), script.options)
 		} else if tree := parseShellUnit(unit.Text); tree != nil {
-			facts = indexShellFacts(tree, newShellOptions(tree, initialOptions(src)))
+			facts = indexShellFacts(tree, unitText(src, unit), newShellOptions(tree, initialOptions(src)))
 		}
 		if facts == nil { // The $? forms above read the text of such a unit.
 			continue
@@ -218,14 +219,19 @@ func parseShellUnit(text string) *syntax.File {
 	return file
 }
 
-// indexShellFacts indexes the syntax ranges used by this rule; nil without a
-// tree.
-func indexShellFacts(file *syntax.File, options *shellOptions) *shellFacts {
+// unitText is the shellText of a unit of a source.
+func unitText(src *patternkit.ShellSource, unit patternkit.ShellLine) shellText {
+	return shellText{unit.Text, src.Ctx.Lines, unit.LineAt}
+}
+
+// indexShellFacts indexes the syntax ranges used by this rule, in the walk
+// that places its pipelines; nil without a tree.
+func indexShellFacts(file *syntax.File, src shellText, options *shellOptions) *shellFacts {
 	if file == nil {
 		return nil
 	}
 	f := &shellFacts{tree: file, options: options, lists: stmtLists{}}
-	syntax.Walk(file, func(n syntax.Node) bool {
+	f.shape = newShellTree(file, src, func(n syntax.Node) {
 		switch x := n.(type) {
 		case *syntax.IfClause:
 			for _, s := range x.Cond {
@@ -244,7 +250,6 @@ func indexShellFacts(file *syntax.File, options *shellOptions) *shellFacts {
 		case *syntax.DeclClause:
 			f.declarations = append(f.declarations, textSpan{int(x.Pos().Offset()), int(x.End().Offset())})
 		}
-		return true
 	})
 	f.conditions = mergeSpans(f.conditions)
 	f.heredocs = mergeSpans(f.heredocs)
@@ -279,6 +284,7 @@ type shellPipeline struct {
 	start, end  int
 	first, last string
 	tail        *syntax.Stmt
+	node        *syntax.BinaryCmd
 }
 
 // shellPipelines returns complete pipeline trees, including pipelines nested
@@ -307,7 +313,7 @@ func shellPipelines(tree *syntax.File, text string) []shellPipeline {
 		}
 		start, end := int(first.X.Pos().Offset()), int(last.Y.End().Offset())
 		if start >= 0 && end <= len(text) && start < end {
-			out = append(out, shellPipeline{start: start, end: end, first: text[start:int(first.X.End().Offset())], last: text[int(last.Y.Pos().Offset()):end], tail: last.Y})
+			out = append(out, shellPipeline{start: start, end: end, first: text[start:int(first.X.End().Offset())], last: text[int(last.Y.Pos().Offset()):end], tail: last.Y, node: b})
 		}
 		return false // the widest pipeline already includes its pipe children
 	})
@@ -320,7 +326,15 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 	for _, p := range shellPipelines(facts.tree, unit.Text) {
 		producer := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.first), ""))
 		tail := commandWord(patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(p.last), ""))
-		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || facts.inCondition(p.start) || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) {
+		// Where the parser reads a heredoc body later than bash does, the
+		// tree is not the script bash runs: there the rule reads ranges, as
+		// it did before it read the tree.
+		deferred := facts.shape.inDeferredHeredoc(p.start)
+		inCondition := facts.shape.inCondition(p.node)
+		if deferred {
+			inCondition = facts.inCondition(p.start)
+		}
+		if !hidesProducerFailure(producer, p.last) || earlyExitTail(tail, p.tail) || facts.inHeredoc(p.start) || facts.pipefailAt(p.start) || inCondition {
 			continue
 		}
 		// A later list command replaces this pipeline's status.
@@ -334,7 +348,13 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
 		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
 		if len(withoutComment) != len(rawHead) {
-			later = commandAfterPipelineComment(facts.tree, p.start, facts.lists)
+			// The comment hides the text after the pipeline: the tree tells
+			// what runs after it.
+			if deferred {
+				later = commandAfterPipelineComment(facts.tree, p.start, facts.lists)
+			} else {
+				later = facts.shape.unreachable(p.node) || facts.shape.commandAfter(p.node)
+			}
 		}
 		if later || pipestatus >= p.end {
 			continue

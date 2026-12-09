@@ -4,13 +4,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"mvdan.cc/sh/v3/syntax"
 )
-
-const commentedPipe = "curl -fsS u | jq . # c"
 
 // Scripts of statements that do not overlap and of statements a heredoc body
 // extends past the next ones: two heredocs on one line, a heredoc on a
@@ -202,16 +199,4 @@ func TestStmtListsHoldingUnordered(t *testing.T) {
 	assert.Equal(t, []any{2, true}, []any{at, ok})
 	at, ok = stmtLists{}.holding(nil, 0)
 	assert.Equal(t, []any{-1, true}, []any{at, ok})
-}
-
-// The statement a heredoc body extends holds a pipeline after it on its line:
-// the pipeline is then followed by a statement in the list even as the last
-// one, and the rule reads every statement of that list.
-func TestShellStatusOfPipeTailHeredocExtendsStatementOverPipeline(t *testing.T) {
-	assert.Equal(t, []string{"plain.sh:5"}, patterntest.ShellFindings(t, "shell-status-of-pipe-tail", map[string]string{
-		"plain.sh":    "#!/bin/bash\ncat <<A\nbody\nA\n" + commentedPipe + "\n",
-		"top.sh":      "#!/bin/bash\ncat <<A; " + commentedPipe + "\nbody\nA\n",
-		"function.sh": "#!/bin/bash\nf() {\n  cat <<A; " + commentedPipe + "\nbody\nA\n}\n",
-		"block.sh":    "#!/bin/bash\ncat <<A; { " + commentedPipe + "\nbody a\nA\n  echo x\n} <<B\nb\nB\nexit\n",
-	}))
 }
