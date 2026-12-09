@@ -10,7 +10,7 @@ version:
 # three times on each consumer project (old, new, new on the old cache), so its
 # median without waits is about 6.5 minutes; it holds the 8-minute limit.
 # The gate builds every test binary of the module (go test -run XXX ./...
-# alone takes about 57 s), then runs the slowest package (frontendrules, about
+# alone takes about 57 s on a cold cache), then runs the slowest package (frontendrules, about
 # 25 s of external tsc runs), vet and fix: 1m29s-1m50s without waits after the
 # duplication tests were sped up, so it holds a 2-minute limit.
 limits:
@@ -29,13 +29,12 @@ checks:
 # ~30 s to every commit (29.5 s on an idle laptop; the short tests take 31 s).
 gate:
   - task: smoke
-  - task: lint-trunk
 
 # golangci-lint (errcheck and the rest) guards main, not every commit of a
 # branch: after a change it takes 33-57 s (graft stats median 33 s; one
 # package or pkg/core, measured 14.11), on top of a gate median of 1m52s.
-# A merge runs it as merge.deps, a commit made on main runs it in the gate
-# (lint-trunk); a branch commit skips it. Without it a merge once left main
+# A merge and a commit made on main both run it as merge.deps (graft runs
+# merge.deps before pushing a trunk commit); a branch commit skips it. Without it a merge once left main
 # red until install ran lint.
 merge:
   deps: [lint]
@@ -176,12 +175,6 @@ tasks:
             go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
           fi
           golangci-lint run --concurrency {threads}
-  lint-trunk:
-    desc: golangci-lint on a commit made on main; a branch commit skips it (merge runs lint)
-    heavy: true
-    remote: true
-    run:
-      - sh: '[ "$(git rev-parse --abbrev-ref HEAD)" != main ] || golangci-lint run --concurrency {threads}'
   fmt:
     desc: format the code
     run:
