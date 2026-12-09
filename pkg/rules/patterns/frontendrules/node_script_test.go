@@ -9062,7 +9062,7 @@ export function cartTotal(items: Item[]) {
     "@types/node": "^22.0.0"
   }
 }
-`}, []int{5}, `importa from './a'
+`}, []int{5}, `import` + "\v" + `a from './a'
 import fs from 'node:fs'
 type Item = { amount: string };
 export function cartTotal(items: Item[]) {
@@ -11274,7 +11274,7 @@ export { cartTotal };
     "typescript": "^5.6.0"
   }
 }
-`}, []int{3}, `/'/.test(x) // import fs from 'node:fs'
+`}, []int{3}, "\f" + `/'/.test(x) // import fs from 'node:fs'
 function cartTotal(items) {
   const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);
   return total;
@@ -11745,7 +11745,7 @@ export function cartTotal(items: Item[]) {
     "@types/node": "^22.0.0"
   }
 }
-`}, nil, `importfsfrom'node:fs'
+`}, nil, `import` + "\f" + `fs` + "\f" + `from` + "\f" + `'node:fs'
 type Item = { amount: string };
 export function cartTotal(items: Item[]) {
   const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);
@@ -11952,7 +11952,7 @@ export function cartTotal(items: Item[]) {
 		{"m_s15_tabs_and_formfeed_in_destructuring", "scripts/sum.js", nil, map[string]string{"": `{
   "private": true
 }
-`}, nil, `const	{	Pool:P	}=	require('pg')
+`}, nil, `const	{	Pool:` + "\f" + `P	}` + "\f" + `=	require('pg')
 function cartTotal(items) {
   const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);
   return total;

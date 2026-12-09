@@ -223,7 +223,7 @@ func serverImport(f patternkit.JsFlat, pos int) bool {
 // neither headerImport nor headerReexport matches it.
 func keywordEnds(s string, n int) bool {
 	c := s[n]
-	return !(c == '$' || patternkit.IsIdentChar(c))
+	return c != '$' && !patternkit.IsIdentChar(c)
 }
 
 // serverModule tells whether the module is a node: module or a server package.
