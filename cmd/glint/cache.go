@@ -656,10 +656,7 @@ func (c *resultCache) storeProject(found core.ViolationList, skipped []core.Skip
 		stateFingerprints[name] = c.projectFingerprints[name]
 	}
 	fingerprints := maps.Clone(c.projectFingerprints)
-	rootFingerprint, rootRules, rootViolations := c.rootFingerprint, c.rootRuleFingerprints, c.rootRuleFindings
-	if !c.rootRunComplete && c.previousProject != nil {
-		rootFingerprint, rootRules, rootViolations = c.previousProject.RootFingerprint, c.previousProject.RootRules, c.previousProject.RootViolations
-	}
+	// The root findings come later, in storeRootProjectResults.
 	c.currentProject = &projectEntry{
 		Inputs:            c.projectInputs,
 		Scope:             c.projectScope,
@@ -669,9 +666,6 @@ func (c *resultCache) storeProject(found core.ViolationList, skipped []core.Skip
 		Skipped:           append([]core.SkippedPackage(nil), skipped...),
 		RuleState:         ruleState,
 		StateFingerprints: stateFingerprints,
-		RootFingerprint:   rootFingerprint,
-		RootRules:         rootRules,
-		RootViolations:    rootViolations,
 	}
 }
 
@@ -706,13 +700,13 @@ func (c *resultCache) storeRootProjectResults(found map[string]core.ViolationLis
 	if (!c.rootRunComplete && !c.rootScopeComplete) || c.rootFingerprint == "" {
 		return
 	}
-	entry := c.currentProject
-	if entry == nil && c.previousProject != nil {
-		copy := *c.previousProject
-		entry = &copy
-	}
-	if entry == nil {
-		entry = &projectEntry{}
+	// A copy: on a hit the current entry is the previous one, and save
+	// compares the two to see what to write.
+	var entry projectEntry
+	if c.currentProject != nil {
+		entry = *c.currentProject
+	} else if c.previousProject != nil {
+		entry = *c.previousProject
 	}
 	rootRules := make(map[string]string)
 	rootViolations := make(map[string]map[string][]core.Violation)
@@ -747,7 +741,7 @@ func (c *resultCache) storeRootProjectResults(found map[string]core.ViolationLis
 	entry.RootRules = rootRules
 	entry.RootViolations = rootViolations
 	entry.RootFingerprint = c.rootFingerprint
-	c.currentProject = entry
+	c.currentProject = &entry
 }
 
 func (c *resultCache) fingerprintByName(name string) string {
