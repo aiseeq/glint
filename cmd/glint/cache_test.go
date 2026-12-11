@@ -606,6 +606,53 @@ func TestProjectCacheSkipsTheLoadWhileGoInputsAreUnchanged(t *testing.T) {
 	assert.Equal(t, 2, rule.projectCalls, "a Go edit outside the analyzed files still reloads")
 }
 
+// A frontend edit leaves the typed load as it was, so the run takes the
+// project entry from the cache; the findings it computed for the changed root
+// are still written, and the next run over the same files reuses them.
+func TestRootFindingsAreStoredWhileTheTypedLoadIsCached(t *testing.T) {
+	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/check\n\ngo 1.24\n")
+	writeModuleFile(t, root, "check.go", "package check\n")
+	writeModuleFile(t, root, "app.ts", "export const a = 1\n")
+	run := func(value string) (*indexedFindingRule, core.ViolationList) {
+		rule := newIndexedFindingRuleWithValue(value)
+		_, found := analyzeCachedRoot(t, root, []rules.Rule{newProjectStubRule(), rule})
+		return rule, found
+	}
+	run("before the edit")
+
+	writeModuleFile(t, root, "app.ts", "export const a = 2\n")
+	edited, want := run("after the edit")
+	require.Equal(t, 1, edited.indexCalls, "the edit reruns the rule")
+
+	again, got := run("not computed")
+	assert.Zero(t, again.indexCalls, "the run after the edit stored its findings")
+	assert.Equal(t, fingerprint(want), fingerprint(got))
+}
+
+// A run of some rules on an empty cache keeps no root findings, so it must
+// not mark its rules as cached: the next full run would take no findings for
+// the answer.
+func TestRunOfSomeRulesDoesNotHideRootFindings(t *testing.T) {
+	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
+	root := t.TempDir()
+	writeModuleFile(t, root, "go.mod", "module example.com/check\n\ngo 1.24\n")
+	writeModuleFile(t, root, "check.go", "package check\n")
+	cfg := core.DefaultConfig()
+	list := []rules.Rule{newProjectStubRule(), newIndexedFindingRule()}
+	prepared, err := prepareAnalysis(core.NewGoProjectLoader(), root, cfg, list, true)
+	require.NoError(t, err)
+	found, panics, err := analyzeProjectContained(prepared.contexts, prepared.rootFiles, list, list, cfg, prepared.project, prepared.cache)
+	require.NoError(t, err)
+	require.Empty(t, panics)
+	require.Len(t, found, 1)
+	require.NoError(t, prepared.cache.save())
+
+	_, got := analyzeCachedRoot(t, root, []rules.Rule{newProjectStubRule(), newIndexedFindingRule()})
+	assert.Equal(t, fingerprint(found), fingerprint(got))
+}
+
 func TestTypedProjectLoadIsRequiredOnlyForAnalyzedFrontendFiles(t *testing.T) {
 	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
 	goRoot := t.TempDir()

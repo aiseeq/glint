@@ -176,19 +176,38 @@ const maxSourceDepth = 4
 // shellcheckInputs returns the contents of everything besides the script
 // that shellcheck reads for it: the .shellcheckrc files that apply and the
 // files the script sources, followed as shellcheck follows them, from the
-// script's directory and from the project root.
+// script's directory and from the project root. Their names are relative to
+// the root, so the same tree in another worktree has the same inputs.
 func shellcheckInputs(ctx *core.FileContext) ([][]byte, error) {
-	rcFiles, err := shellcheckRCFiles(filepath.Dir(ctx.Path))
+	// shellcheck looks for .shellcheckrc from the file a symlink leads to.
+	script, err := filepath.EvalSymlinks(ctx.Path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the script: %w", err)
+	}
+	rcFiles, err := shellcheckRCFiles(filepath.Dir(script))
 	if err != nil {
 		return nil, err
 	}
 	var inputs [][]byte
+	add := func(path string, data []byte) error {
+		rel, err := filepath.Rel(ctx.ProjectRoot, path)
+		if err != nil {
+			return fmt.Errorf("name a file shellcheck reads from the project root: %w", err)
+		}
+		inputs = append(inputs, []byte(rel), data)
+		return nil
+	}
 	for _, rc := range rcFiles {
 		data, err := readIfExists(rc)
 		if err != nil {
 			return nil, err
 		}
-		inputs = append(inputs, []byte(rc), data)
+		if data == nil {
+			continue // how many places there are depends on how deep the worktree lies
+		}
+		if err := add(rc, data); err != nil {
+			return nil, err
+		}
 	}
 	seen := map[string]bool{ctx.Path: true}
 	var follow func(path string, content []byte, depth int) error
@@ -210,7 +229,9 @@ func shellcheckInputs(ctx *core.FileContext) ([][]byte, error) {
 				if err != nil {
 					return err
 				}
-				inputs = append(inputs, []byte(candidate), data)
+				if err := add(candidate, data); err != nil {
+					return err
+				}
 				if data != nil {
 					if err := follow(candidate, data, depth+1); err != nil {
 						return err
