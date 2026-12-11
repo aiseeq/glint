@@ -1709,12 +1709,8 @@ func analyzeFilesContained(contexts []*core.FileContext, enabledRules []rules.Ru
 	}
 
 	stateful := make([]bool, len(enabledRules))
-	statefulCount := 0
 	for i, rule := range enabledRules {
-		if _, ok := rule.(rules.StatefulRule); ok {
-			stateful[i] = true
-			statefulCount++
-		}
+		_, stateful[i] = rule.(rules.StatefulRule)
 	}
 
 	found := make([][]core.ViolationList, len(contexts))
@@ -1740,22 +1736,9 @@ func analyzeFilesContained(contexts []*core.FileContext, enabledRules []rules.Ru
 		}
 	}
 
-	if statefulCount < len(enabledRules) {
-		run := statelessRun{rules: enabledRules, stateful: stateful, local: local, reuse: reuse, cfg: cfg, overrides: overrides}
-		run.execute(contexts, found, failures, panicked)
-	}
-	if statefulCount > 0 {
-		for fileIndex, ctx := range contexts {
-			for ruleIndex, rule := range enabledRules {
-				if !stateful[ruleIndex] {
-					continue
-				}
-				violations, err := runRule(ctx, rule, cfg, overrides)
-				found[fileIndex][ruleIndex] = violations
-				recordRuleFailure(fileIndex, err, failures, panicked)
-			}
-		}
-	}
+	run := fileRulesRun{rules: enabledRules, isStateful: stateful, local: local, reuse: reuse, cfg: cfg, overrides: overrides}
+	run.runStateless(contexts, found, failures, panicked)
+	run.runStateful(contexts, found, failures, panicked)
 	if err := errors.Join(failures...); err != nil {
 		return nil, nil, err
 	}
@@ -1827,47 +1810,67 @@ func recordRuleFailure(fileIndex int, err error, failures []error, panicked []ru
 	failures[fileIndex] = errors.Join(failures[fileIndex], other)
 }
 
-// statelessRun is one pass of the stateless file rules. reuse, when set,
-// holds per file the cached findings by rule name; a file-local rule found
-// there is not run.
-type statelessRun struct {
-	rules     []rules.Rule
-	stateful  []bool
-	local     []bool
-	reuse     []map[string][]core.Violation
-	cfg       *core.Config
-	overrides severityOverrides
+// fileRulesRun is one pass of the file rules. reuse, when set, holds per file
+// the cached findings by rule name; a file-local rule found there is not run.
+// Each goroutine owns its own cells of the result matrix, so no
+// synchronization is needed beyond waiting for them.
+type fileRulesRun struct {
+	rules      []rules.Rule
+	isStateful []bool
+	local      []bool
+	reuse      []map[string][]core.Violation
+	cfg        *core.Config
+	overrides  severityOverrides
 }
 
-// execute spreads the files over a worker per thread the run may use. Each worker owns its own
-// row of the result matrix, so no synchronization is needed beyond the wait
-// group.
-func (s statelessRun) execute(contexts []*core.FileContext, found [][]core.ViolationList, failures []error, panicked []rulePanics) {
-	workers := max(min(runtime.GOMAXPROCS(0), len(contexts)), 1)
+// runStateless runs the stateless rules, the files side by side.
+func (s fileRulesRun) runStateless(contexts []*core.FileContext, found [][]core.ViolationList, failures []error, panicked []rulePanics) {
+	inParallel(len(contexts), func(fileIndex int) {
+		for ruleIndex, rule := range s.rules {
+			if s.isStateful[ruleIndex] {
+				continue
+			}
+			if s.local[ruleIndex] && s.reuse != nil {
+				if stored, ok := s.reuse[fileIndex][rule.Name()]; ok {
+					found[fileIndex][ruleIndex] = core.ViolationListOf(stored)
+					continue
+				}
+			}
+			violations, err := runRule(contexts[fileIndex], rule, s.cfg, s.overrides)
+			found[fileIndex][ruleIndex] = violations
+			recordRuleFailure(fileIndex, err, failures, panicked)
+		}
+	})
+}
 
+// runStateful runs the stateful rules side by side: the state is each rule's
+// own, and a rule still sees the files one after another in their order.
+func (s fileRulesRun) runStateful(contexts []*core.FileContext, found [][]core.ViolationList, failures []error, panicked []rulePanics) {
+	errs := make([][]error, len(s.rules))
+	inParallel(len(s.rules), func(ruleIndex int) {
+		if !s.isStateful[ruleIndex] {
+			return
+		}
+		errs[ruleIndex] = make([]error, len(contexts))
+		for fileIndex, ctx := range contexts {
+			found[fileIndex][ruleIndex], errs[ruleIndex][fileIndex] = runRule(ctx, s.rules[ruleIndex], s.cfg, s.overrides)
+		}
+	})
+	for _, ruleErrs := range errs {
+		for fileIndex, err := range ruleErrs {
+			recordRuleFailure(fileIndex, err, failures, panicked)
+		}
+	}
+}
+
+// inParallel calls f for 0..n-1 on a goroutine per thread the run may use.
+func inParallel(n int, f func(i int)) {
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for range workers {
+	for range min(runtime.GOMAXPROCS(0), n) {
 		wg.Go(func() {
-			for {
-				fileIndex := int(next.Add(1)) - 1
-				if fileIndex >= len(contexts) {
-					return
-				}
-				for ruleIndex, rule := range s.rules {
-					if s.stateful[ruleIndex] {
-						continue
-					}
-					if s.local[ruleIndex] && s.reuse != nil {
-						if stored, ok := s.reuse[fileIndex][rule.Name()]; ok {
-							found[fileIndex][ruleIndex] = core.ViolationListOf(stored)
-							continue
-						}
-					}
-					violations, err := runRule(contexts[fileIndex], rule, s.cfg, s.overrides)
-					found[fileIndex][ruleIndex] = violations
-					recordRuleFailure(fileIndex, err, failures, panicked)
-				}
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				f(i)
 			}
 		})
 	}
@@ -2280,24 +2283,9 @@ type projectFileIndexResult struct {
 // so panics and errors are handled in rule order by indexProjectRules.
 func runProjectFileIndexes(indexes []int, list []rules.Rule, rootFiles []*core.FileContext, cache *resultCache) []projectFileIndexResult {
 	results := make([]projectFileIndexResult, len(indexes))
-	if len(indexes) == 0 {
-		return results
-	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range max(min(runtime.GOMAXPROCS(0), len(indexes)), 1) {
-		wg.Go(func() {
-			for {
-				n := int(next.Add(1)) - 1
-				if n >= len(indexes) {
-					return
-				}
-				i := indexes[n]
-				results[n].panic, results[n].err = indexProjectFiles(list[i], rootFiles, cache)
-			}
-		})
-	}
-	wg.Wait()
+	inParallel(len(indexes), func(n int) {
+		results[n].panic, results[n].err = indexProjectFiles(list[indexes[n]], rootFiles, cache)
+	})
 	return results
 }
 
@@ -2455,22 +2443,11 @@ type projectRuleResult struct {
 // for a rule that is not a project rule.
 func runProjectRules(list []rules.Rule, project *core.GoProjectContext) []projectRuleResult {
 	results := make([]projectRuleResult, len(list))
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range max(min(runtime.GOMAXPROCS(0), len(list)), 1) {
-		wg.Go(func() {
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= len(list) {
-					return
-				}
-				if projectRule, ok := list[i].(rules.GoProjectRule); ok {
-					results[i].violations, results[i].err = runProjectRule(projectRule, project)
-				}
-			}
-		})
-	}
-	wg.Wait()
+	inParallel(len(list), func(i int) {
+		if projectRule, ok := list[i].(rules.GoProjectRule); ok {
+			results[i].violations, results[i].err = runProjectRule(projectRule, project)
+		}
+	})
 	return results
 }
 

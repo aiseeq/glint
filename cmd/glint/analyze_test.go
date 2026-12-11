@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,6 +127,87 @@ func TestProjectFileIndexesAreConcurrentAndRaceFree(t *testing.T) {
 	}
 	if len(indexed) != len(ruleList) || ready.Load() != int32(len(ruleList)) {
 		t.Fatalf("indexes=%d, concurrent index calls=%d; want %d", len(indexed), ready.Load(), len(ruleList))
+	}
+}
+
+// orderedStatefulRule notes the files it is given, in their order; on its
+// first one it waits for the other stateful rules of the run.
+type orderedStatefulRule struct {
+	*concurrentProjectFilesRule
+	seen *[]string
+}
+
+func (r *orderedStatefulRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+	if len(*r.seen) == 0 {
+		r.UseProjectFiles(nil)
+	}
+	*r.seen = append(*r.seen, ctx.RelPath)
+	panic(r.Name())
+}
+
+// statelessCounter is a stateless rule that counts the files it is given.
+type statelessCounter struct {
+	*rules.BaseRule
+	files atomic.Int32
+}
+
+func (r *statelessCounter) AnalyzeFile(*core.FileContext) []*core.Violation {
+	r.files.Add(1)
+	return nil
+}
+
+// Stateful rules run beside one another, each seeing the files one after
+// another in their order; their panics are reported by file, then by rule.
+func TestStatefulRulesRunConcurrentlyEachInFileOrder(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	var ready atomic.Int32
+	var once sync.Once
+	var serial atomic.Bool
+	started := make(chan struct{})
+	seen := make([][]string, 4)
+	ruleList := make([]rules.Rule, 4)
+	for i := range ruleList {
+		ruleList[i] = &orderedStatefulRule{
+			concurrentProjectFilesRule: &concurrentProjectFilesRule{
+				BaseRule: rules.NewBaseRule(fmt.Sprintf("stateful-%d", i), "patterns", "test", core.SeverityLow),
+				ready:    &ready,
+				started:  started,
+				once:     &once,
+				serial:   &serial,
+			},
+			seen: &seen[i],
+		}
+	}
+	files := sampleContexts(t, 8)
+	var wantFiles, wantPanics []string
+	for _, file := range files {
+		wantFiles = append(wantFiles, file.RelPath)
+		for _, rule := range ruleList {
+			wantPanics = append(wantPanics, file.RelPath+" "+rule.Name())
+		}
+	}
+	counting := &statelessCounter{BaseRule: rules.NewBaseRule("counting", "patterns", "test", core.SeverityLow)}
+	_, panics, err := analyzeFilesContained(files, append(ruleList, counting), core.DefaultConfig(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := int(counting.files.Load()); got != len(files) {
+		t.Errorf("the stateless rule ran %d times; want once for each of %d files", got, len(files))
+	}
+	if serial.Load() {
+		t.Fatal("stateful rules ran one after another, not concurrently")
+	}
+	for i, got := range seen {
+		if !slices.Equal(got, wantFiles) {
+			t.Errorf("rule %d saw %v; want %v", i, got, wantFiles)
+		}
+	}
+	var gotPanics []string
+	for _, p := range panics {
+		gotPanics = append(gotPanics, p.file+" "+p.rule)
+	}
+	if !slices.Equal(gotPanics, wantPanics) {
+		t.Errorf("panics %v; want %v", gotPanics, wantPanics)
 	}
 }
 
