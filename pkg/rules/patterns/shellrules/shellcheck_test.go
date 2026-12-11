@@ -80,6 +80,87 @@ func TestShellcheckCacheFollowsWhatShellcheckReads(t *testing.T) {
 	assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
 }
 
+// cachedShellcheckFindings is shellcheckFindings with a shellcheck that
+// cannot run: an answer that is not in the cache is an error finding.
+func cachedShellcheckFindings(t *testing.T, root, name string) []string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(root, name))
+	require.NoError(t, err)
+	ctx, err := core.NewFileContextChecked(filepath.Join(root, name), root, content, core.DefaultConfig())
+	require.NoError(t, err)
+	rule := NewShellcheckRule()
+	_, err = rule.version()
+	require.NoError(t, err)
+	rule.program = filepath.Join(t.TempDir(), "no-shellcheck")
+	var found []string
+	for _, v := range rule.AnalyzeFile(ctx) {
+		code, _, _ := strings.Cut(v.Message, ":")
+		found = append(found, fmt.Sprintf("%s %s:%d %s", v.Severity, v.File, v.Line, code))
+	}
+	return found
+}
+
+const notCached = "shellcheck could not check this script, so nothing in it was checked"
+
+// Another worktree of the repository holds the same files under another root,
+// here also deeper: shellcheck reads the same, so its answer is taken from the
+// cache. What differs inside the root still counts.
+func TestShellcheckCacheServesAnotherWorktree(t *testing.T) {
+	files := map[string]string{
+		".shellcheckrc": "external-sources=true\nsource-path=SCRIPTDIR\n",
+		"bin/run.sh":    "#!/bin/bash\n. ../lib/env.sh\n. ./missing.sh\necho \"$target\" \"$undefined\"\n",
+		"lib/env.sh":    "#!/bin/bash\n# shellcheck disable=SC2034\ntarget=prod\n",
+	}
+	root := shellcheckProject(t, files)
+	base := t.TempDir()
+	worktree := func(name string, changes map[string]string) string {
+		other := filepath.Join(base, name, "nested", "deeper")
+		for _, set := range []map[string]string{files, changes} {
+			for file, content := range set {
+				patterntest.WriteProjectFile(t, other, file, content)
+			}
+		}
+		return other
+	}
+	want := shellcheckFindings(t, root, "bin/run.sh")
+	require.Equal(t, []string{"medium bin/run.sh:4 SC2154"}, want)
+
+	same := worktree("same", nil)
+	assert.Equal(t, want, cachedShellcheckFindings(t, same, "bin/run.sh"))
+
+	uncached := []string{"high bin/run.sh:1 " + notCached}
+	for name, changes := range map[string]map[string]string{
+		"sourced file differs": {"lib/env.sh": "#!/bin/bash\nother=prod\n"},
+		"sourced file appears": {"bin/missing.sh": "#!/bin/bash\nundefined=1\n"},
+		"rc differs":           {".shellcheckrc": "disable=SC2154\n"},
+		"nearer rc appears":    {"bin/.shellcheckrc": "disable=SC2154\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, uncached, cachedShellcheckFindings(t, worktree(name, changes), "bin/run.sh"))
+		})
+	}
+}
+
+// shellcheck looks for .shellcheckrc from the script a symlink leads to: which
+// of the two directories holds the file is an input.
+func TestShellcheckCacheTellsRCPlacesApart(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{
+		"run.sh":            "#!/bin/bash\necho \"$undefined\"\n",
+		"bin/.shellcheckrc": "disable=SC2154\n",
+	})
+	require.NoError(t, os.Symlink("../run.sh", filepath.Join(root, "bin", "run.sh")))
+	require.Equal(t, []string{"medium bin/run.sh:2 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
+	require.NoError(t, os.Rename(filepath.Join(root, "bin", ".shellcheckrc"), filepath.Join(root, ".shellcheckrc")))
+	require.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+
+	// A copy in the symlink's place has the nearest file for its own.
+	patterntest.WriteProjectFile(t, root, "bin/.shellcheckrc", "# nothing\n")
+	require.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+	require.NoError(t, os.Remove(filepath.Join(root, "bin", "run.sh")))
+	patterntest.WriteProjectFile(t, root, "bin/run.sh", "#!/bin/bash\necho \"$undefined\"\n")
+	assert.Equal(t, []string{"medium bin/run.sh:2 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
+}
+
 // A root with shell scripts needs shellcheck; a root without them does not.
 func TestShellcheckCheckToolsNeedsShellcheckForScripts(t *testing.T) {
 	rule := NewShellcheckRule()
