@@ -398,7 +398,7 @@ func TestShellStatusOfPipeTailHeredocBeforeABlockOverItsLine(t *testing.T) {
 // each heredoc and subshell, or a walk over the chain for each heredoc,
 // would take the ratio toward the scale.
 func TestShellStatusOfPipeTailManyDeferredHeredocsOnALine(t *testing.T) {
-	const forms, scale, samples, limit = 250, 8, 3, 3.0
+	const forms, scale, samples, limit = 1000, 8, 3, 3.0
 	nestline := func(count int) map[string]string {
 		return map[string]string{"nestline.sh": "#!/bin/bash\n" + strings.Repeat("( cat <<A; ", count) + commentedPipe + "\n" + strings.Repeat("A\n)\n", count)}
 	}

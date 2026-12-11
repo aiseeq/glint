@@ -32,3 +32,6 @@ func (*shellSourceTextRule) RootFilesOnlyProjectFiles() {}
 
 // RootFilesOnlyProjectFiles declares that unitEnvRule reads only the root files it is given.
 func (*unitEnvRule) RootFilesOnlyProjectFiles() {}
+
+// RootFilesOnlyProjectFiles declares that lockRefusalRule reads only the root files it is given.
+func (*lockRefusalRule) RootFilesOnlyProjectFiles() {}
