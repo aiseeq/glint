@@ -121,6 +121,8 @@ func isRunScript(name string) bool {
 	return name != "" && runScript.MatchString(name) && !lookScript.MatchString(name)
 }
 
+var testDir = regexp.MustCompile(`(?:^|/)tests?/`)
+
 // testScript is a script that tests other scripts: it runs them under a
 // deadline to see how they behave. A deploy-test.sh deploys to a test host.
 var testScript = regexp.MustCompile(`(?:_test\.sh|\.bats)$`)

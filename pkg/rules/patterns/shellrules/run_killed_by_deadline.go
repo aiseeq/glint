@@ -60,7 +60,7 @@ func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags strin
 	}
 	for i := range calls {
 		call := &calls[i]
-		if timeouts && killsRun(call) {
+		if timeouts && killsRun(call, testDir.MatchString(src.Ctx.RelPath)) {
 			report(call.Line, "timeout stops a run of tests, a build or a deploy, and the work done by then is lost", timeoutFix)
 		}
 	}
@@ -88,8 +88,9 @@ func shellCalls(text string) []shellcmd.Call {
 	return calls
 }
 
-// killsRun reports timeout N around tests, a build or a deploy.
-func killsRun(call *shellcmd.Call) bool {
+// killsRun reports timeout N around tests, a build or a deploy. Among tests,
+// a script the call runs may be the one under test.
+func killsRun(call *shellcmd.Call, amongTests bool) bool {
 	if call.Name != "timeout" && call.Name != "gtimeout" {
 		return false
 	}
@@ -112,7 +113,7 @@ func killsRun(call *shellcmd.Call) bool {
 	}
 	inner := shellCalls(strings.Join(words, " "))
 	for i := range inner {
-		if runsWork(&inner[i]) {
+		if runsWork(&inner[i]) && !(amongTests && calledScript(&inner[i]) != "") {
 			return true
 		}
 	}
