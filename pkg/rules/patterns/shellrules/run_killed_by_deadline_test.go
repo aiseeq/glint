@@ -172,6 +172,16 @@ timeout "$t" "$@"
 timeout 5 bash deploy.sh
 timeout 5 ./build.sh
 `)
+	// In a directory of tests a script may be the one under test; a run of
+	// the suite by its own tool is not.
+	shellWanted(t, deadlineRule, "tests/load.sh", `#!/bin/bash
+timeout 10 bash "$root/bin/load-test.sh" 30 lost >"$d/out" 2>"$d/err" || rc=$?
+timeout 30m go test -timeout 0 ./... # want
+timeout 10 make test # want
+`)
+	shellWanted(t, deadlineRule, "latest/load.sh", `#!/bin/bash
+timeout 10 bash bin/load-test.sh # want
+`)
 	graftRuleWanted(t, deadlineRule, `tasks:
   e2e:
     run:
