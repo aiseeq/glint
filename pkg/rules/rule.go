@@ -23,6 +23,13 @@ type Rule interface {
 	AnalyzeFile(ctx *core.FileContext) []*core.Violation
 }
 
+// AdvisoryRule marks rules whose findings are shown separately and never
+// count as issues or fail a check, regardless of severity.
+type AdvisoryRule interface {
+	Rule
+	AdvisoryOnly()
+}
+
 // GoProjectRule is an optional package-level analysis interface for rules that
 // need shared typed syntax or SSA. Implementations still satisfy Rule for API
 // compatibility, but their AnalyzeFile method is not called by the check flow.
@@ -336,10 +343,14 @@ type RuleInfo struct {
 
 // GetRuleInfo extracts info from a rule
 func GetRuleInfo(r Rule) RuleInfo {
+	description := r.Description()
+	if _, ok := r.(AdvisoryRule); ok {
+		description += " (advisory only, excluded from issue counts and exit status)"
+	}
 	return RuleInfo{
 		Name:        r.Name(),
 		Category:    r.Category(),
-		Description: r.Description(),
+		Description: description,
 		Severity:    r.DefaultSeverity(),
 		Settings:    settingSpecs(r),
 	}

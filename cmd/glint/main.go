@@ -584,7 +584,7 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 	}
 	journal.Root = journalRoot(roots)
 
-	findings := newFindingSet()
+	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
 	// Roots of one Go module share its typed load.
 	loader := core.NewGoProjectLoader()
 	analyzedFiles := make(map[string]struct{})
@@ -661,14 +661,13 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return err
 		}
-		shown := violations.BySeverity(minSeverity)
-		findings.add(projectRoot, shown)
+		issues := findings.addShown(projectRoot, violations.BySeverity(minSeverity))
 		failOn, err := cfg.GetFailOn()
 		if err != nil {
 			return err
 		}
 		// Each root fails by its own threshold: roots can carry different configs.
-		failed = failed || shown.AnyAtLeast(failOn)
+		failed = failed || issues.AnyAtLeast(failOn)
 
 		for _, ctx := range slices.Concat(contexts, prepared.excludedInstructions, prepared.ticketFiles) {
 			analyzedFiles[ctx.Path] = struct{}{}
@@ -679,22 +678,22 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 			rulesRun[rule.Name()] = struct{}{}
 		}
 	}
-	if err := addDeadExceptions(findings, deadRule, deadCheckConfigs); err != nil {
+	if err := addDeadExceptions(&findings, deadRule, deadCheckConfigs); err != nil {
 		return err
 	}
 	stats.RulesRun = len(rulesRun)
 	stats.RulesPanicked = panics.rules()
 	// Overlapping roots (./backend and ./backend/auth) walk the same file twice.
 	stats.FilesAnalyzed = len(analyzedFiles)
-	allViolations := findings.list
 	journal.Files = stats.FilesAnalyzed
-	journal.Findings = findingsByRule(allViolations)
+	journal.Findings = findingsByRule(findings.issues.list)
 	stats.Duration = time.Since(startTime).Seconds()
 	if err := writeTimingReport(); err != nil {
 		return fmt.Errorf("write timing report: %w", err)
 	}
 
-	if err := writeResults(os.Stdout, outputFormat, allViolations, stats); err != nil {
+	report := output.Report{Issues: findings.issues.list, Advisories: findings.advisories.list, Stats: stats}
+	if err := writeResults(os.Stdout, outputFormat, report); err != nil {
 		return fmt.Errorf("output error: %w", err)
 	}
 	if len(panics) > 0 {
@@ -807,7 +806,7 @@ func staleSuppressions(enabledRules []rules.Rule, run deadcode.StaleSuppressionR
 
 // addDeadExceptions reports the exceptions of each configuration that match
 // no file under its directory, named relative to the working directory.
-func addDeadExceptions(findings *findingSet, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) error {
+func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) error {
 	if len(configs) == 0 {
 		return nil
 	}
@@ -835,7 +834,7 @@ func addDeadExceptions(findings *findingSet, rule *deadcode.DeadConfigExceptionR
 		if err != nil {
 			return err
 		}
-		findings.add(base, core.ViolationList(violations).BySeverity(minSeverity))
+		findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
 	}
 	return nil
 }
@@ -844,6 +843,29 @@ func addDeadExceptions(findings *findingSet, rule *deadcode.DeadConfigExceptionR
 // findings severe enough to fail the run. Returning it instead of calling
 // os.Exit keeps the exit path in one place and lets cobra unwind normally.
 var errFindingsReported = errors.New("findings at or above the fail_on severity")
+
+type checkFindings struct {
+	issues, advisories *findingSet
+}
+
+// addShown classifies both fresh and cached findings by their registered rule.
+// Return this root's issues before deduplication so its own fail_on applies
+// even when another root already reported the same issue.
+func (f *checkFindings) addShown(root string, shown core.ViolationList) core.ViolationList {
+	issues := make(core.ViolationList, 0, len(shown))
+	var advisories core.ViolationList
+	for _, v := range shown {
+		rule, _ := rules.Get(v.Rule)
+		if _, ok := rule.(rules.AdvisoryRule); ok {
+			advisories = append(advisories, v)
+		} else {
+			issues = append(issues, v)
+		}
+	}
+	f.issues.add(root, issues)
+	f.advisories.add(root, advisories)
+	return issues
+}
 
 // findingSet collects the findings of every analyzed root and drops the ones
 // that overlapping roots (./backend and ./backend/auth) report twice. A
@@ -2464,19 +2486,19 @@ func runProjectRule(rule rules.GoProjectRule, project *core.GoProjectContext) (v
 	return rule.AnalyzeGoProject(project)
 }
 
-func writeResults(w io.Writer, format string, violations core.ViolationList, stats output.Stats) error {
+func writeResults(w io.Writer, format string, report output.Report) error {
 	switch format {
 	case "json":
 		out := output.NewJSONOutput().WithWriter(w)
-		return out.Write(violations, stats)
+		return out.WriteReport(report)
 	case "summary":
 		out := output.NewSummaryOutput().WithWriter(w)
-		return out.Write(violations, stats)
+		return out.WriteReport(report)
 	case "console", "":
 		out := output.NewConsoleOutput().
 			WithWriter(w).
 			WithNoColor(flagNoColor)
-		return out.Write(violations, stats)
+		return out.WriteReport(report)
 	default:
 		return fmt.Errorf("unknown output format %q (known: %s)", format, strings.Join(core.OutputFormats, ", "))
 	}

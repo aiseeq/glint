@@ -66,6 +66,14 @@ func (rw *ReportWriter) Err() error {
 	return rw.err
 }
 
+// Report holds the findings of a check after severity filtering. Only Issues
+// contribute to totals and rankings.
+type Report struct {
+	Issues     core.ViolationList
+	Advisories core.ViolationList
+	Stats      Stats
+}
+
 // ConsoleOutput writes violations to console with colors
 type ConsoleOutput struct {
 	writer io.Writer
@@ -94,17 +102,27 @@ func (c *ConsoleOutput) WithNoColor(v bool) *ConsoleOutput {
 
 // Write outputs violations to console
 func (c *ConsoleOutput) Write(violations core.ViolationList, stats Stats) error {
-	out := NewReportWriter(c.writer)
+	return c.WriteReport(Report{Issues: violations, Stats: stats})
+}
 
-	if len(violations) == 0 {
-		c.printSuccess(out, stats)
+// WriteReport prints advisories separately after any issues.
+func (c *ConsoleOutput) WriteReport(report Report) error {
+	out := NewReportWriter(c.writer)
+	if len(report.Issues) == 0 && len(report.Advisories) == 0 {
+		c.printSuccess(out, report.Stats)
 		return out.Err()
 	}
 
-	c.printHeader(out, stats)
-	c.printViolations(out, violations)
-	c.printSummary(out, violations)
-
+	c.printHeader(out, report.Stats)
+	if len(report.Issues) > 0 {
+		c.printViolations(out, report.Issues)
+		c.printSummary(out, report.Issues)
+	}
+	if len(report.Advisories) > 0 {
+		out.Line()
+		out.Line("ADVISORIES (do not affect exit status)")
+		c.printViolations(out, report.Advisories)
+	}
 	return out.Err()
 }
 
@@ -279,9 +297,16 @@ func (s *SummaryOutput) WithWriter(w io.Writer) *SummaryOutput {
 
 // Write outputs a compact summary
 func (s *SummaryOutput) Write(violations core.ViolationList, stats Stats) error {
-	out := NewReportWriter(s.writer)
+	return s.WriteReport(Report{Issues: violations, Stats: stats})
+}
 
+// WriteReport counts advisories separately from issues.
+func (s *SummaryOutput) WriteReport(report Report) error {
+	out := NewReportWriter(s.writer)
+	violations, stats := report.Issues, report.Stats
 	s.printHeader(out, violations)
+	out.Printf("Advisories: %d\n", len(report.Advisories))
+	out.Line()
 	if len(violations) > 0 {
 		s.printTopIssues(out, violations)
 	}
@@ -308,7 +333,6 @@ func (s *SummaryOutput) printHeader(out *ReportWriter, violations core.Violation
 		counts[core.SeverityMedium],
 		counts[core.SeverityLow],
 	)
-	out.Line()
 }
 
 type ruleCount struct {

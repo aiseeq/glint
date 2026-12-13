@@ -138,7 +138,7 @@ settings:
     - vendor/**
     - node_modules/**
   min_severity: medium
-  fail_on: medium              # exit non-zero from medium findings up (default high)
+  fail_on: medium              # exit non-zero from medium issues up (default high)
   output: console
 
 categories:
@@ -167,12 +167,16 @@ Reference:
 | `settings.skip_dirs` | Directory names never descended into. Defaults to `.git .svn .hg .idea .vscode node_modules vendor .next out dist build bin` — set it if one of those is a real package of yours. Inside a git repository a directory holding its own `.git` (an agent's worktree, a submodule, a cloned dependency) is another repository and is not walked either, unless named as the path to check; outside any repository, as in `glint check ~/src`, the repositories under it are walked. |
 | `settings.respect_gitignore` | Honour `.gitignore` files (default `true`): whatever the project excludes from git — generated bundles, test-runner reports, local scratch files — is not analyzed. Patterns are applied with git semantics from the repository root down, so running glint on a subdirectory still sees the root `.gitignore`. Set to `false` to analyze what git ignores too. |
 | `settings.min_severity` | `low` / `medium` / `high` / `critical`. |
-| `settings.fail_on` | Lowest severity of a reported finding that makes `glint check` exit non-zero: `low` / `medium` / `high` / `critical`, default `high`. Findings below `min_severity` are not reported and never fail the run. An unknown value is a config error. |
+| `settings.fail_on` | Lowest severity of a reported issue that makes `glint check` exit non-zero: `low` / `medium` / `high` / `critical`, default `high`. Findings below `min_severity` are not reported and never fail the run. An unknown value is a config error. |
 | `settings.output` | `console` / `json` / `summary`. |
 | `categories.<name>.enabled` | Defaults to `true` — naming a category to configure its rules does not switch it off. |
 | `categories.<name>.severity_override` | Reported severity for every rule of the category. |
 | `categories.<name>.rules.<rule>.severity` | Reported severity for one rule; wins over the category override. |
 | `categories.<name>.rules.<rule>.exceptions` | `file` / `files` / `line` / `pattern` / `function` + `reason`. |
+
+Glint shows `instruction-size`, `long-function`, `shell-script-size` and `solid-isp`
+as advisories subject to `-s` or `min_severity`, and excludes them from issue
+counts and exit status at every `fail_on` level.
 
 Paths in `exclude` and `exceptions` are relative to the directory of the
 configuration file, whichever directory a run checks: with the configuration at
@@ -271,7 +275,7 @@ A marker or a finding exception that silenced nothing in the run is reported by 
 # List all rules
 glint rules
 
-# Exit status is non-zero when a finding at or above settings.fail_on is
+# Exit status is non-zero when an issue at or above settings.fail_on is
 # reported (default high: HIGH or CRITICAL findings).
 # A rule that panics is a bug in glint: check still prints the findings of the
 # other rules, names the panicked rule (rulesPanicked in JSON), writes its stack
@@ -293,7 +297,8 @@ Human-readable output with colors and context.
 glint check --output=json > report.json
 ```
 
-Machine-readable format for CI/CD integration.
+The `advisories` array uses the same format as `issues`. Only `issues` contribute
+to `summary`, `bySeverity`, `byRule` and `byCategory`.
 
 ### Summary
 
@@ -307,11 +312,11 @@ Compact output optimized for AI agents:
 GLINT ANALYSIS SUMMARY
 ======================
 Critical: 37 | High: 176 | Medium: 1324 | Low: 1141
+Advisories: 587
 
 TOP ISSUES:
 1. [HIGH] error-masking: 62 violations
 2. [MEDIUM] ignored-error: 791 violations
-3. [MEDIUM] long-function: 587 violations
 
 Files analyzed: 666 | Duration: 1.26s
 ```

@@ -38,6 +38,9 @@ type ShellScriptSizeRule struct {
 	maxBytes int
 }
 
+// AdvisoryOnly keeps this rule's findings out of issue counts and exit status.
+func (*ShellScriptSizeRule) AdvisoryOnly() {}
+
 // NewShellScriptSizeRule creates the rule
 func NewShellScriptSizeRule() *ShellScriptSizeRule {
 	return &ShellScriptSizeRule{

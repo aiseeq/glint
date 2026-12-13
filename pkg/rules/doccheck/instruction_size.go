@@ -33,6 +33,9 @@ type InstructionSizeRule struct {
 	nearPercent int
 }
 
+// AdvisoryOnly keeps this rule's findings out of issue counts and exit status.
+func (*InstructionSizeRule) AdvisoryOnly() {}
+
 // NewInstructionSizeRule creates the rule
 func NewInstructionSizeRule() *InstructionSizeRule {
 	return &InstructionSizeRule{

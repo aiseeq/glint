@@ -83,7 +83,7 @@ func TestOutputNamesThePanickedRules(t *testing.T) {
 	stats := output.Stats{FilesAnalyzed: 1, RulesPanicked: []string{"boom-rule"}}
 	for _, format := range core.OutputFormats {
 		var buf bytes.Buffer
-		require.NoError(t, writeResults(&buf, format, nil, stats), format)
+		require.NoError(t, writeResults(&buf, format, output.Report{Stats: stats}), format)
 		assert.Contains(t, buf.String(), "boom-rule", format)
 		assert.NotContains(t, buf.String(), "No issues found!", format)
 	}

@@ -27,10 +27,17 @@ func (j *JSONOutput) WithWriter(w io.Writer) *JSONOutput {
 
 // Write outputs violations and aggregate counters as JSON.
 func (j *JSONOutput) Write(violations core.ViolationList, stats Stats) error {
+	return j.WriteReport(Report{Issues: violations, Stats: stats})
+}
+
+// WriteReport lists advisories alongside issues and counts only issues.
+func (j *JSONOutput) WriteReport(report Report) error {
+	violations := report.Issues
 	result := JSONReport{
 		Summary:    buildJSONSummary(violations),
-		Stats:      JSONStats(stats),
+		Stats:      JSONStats(report.Stats),
 		Issues:     buildJSONIssues(violations),
+		Advisories: buildJSONIssues(report.Advisories),
 		BySeverity: buildSeverityCounts(violations),
 		ByRule:     violations.CountByRule(),
 		ByCategory: violations.CountByCategory(),
@@ -47,6 +54,7 @@ type JSONReport struct {
 	Summary    JSONSummary    `json:"summary"`
 	Stats      JSONStats      `json:"stats"`
 	Issues     []JSONIssue    `json:"issues"`
+	Advisories []JSONIssue    `json:"advisories"`
 	BySeverity map[string]int `json:"bySeverity"`
 	ByRule     map[string]int `json:"byRule"`
 	ByCategory map[string]int `json:"byCategory"`
