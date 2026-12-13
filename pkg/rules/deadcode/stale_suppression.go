@@ -161,6 +161,11 @@ type StaleSuppressionRun struct {
 func (r *StaleSuppressionRule) Check(run StaleSuppressionRun) ([]*core.Violation, error) {
 	used := map[string]bool{}
 	for _, entry := range run.Suppressions {
+		// YAML aliases can share an exception's source position between rules.
+		// An advisory must not make an ordinary rule's exception look used.
+		if rules.IsAdvisory(run.Executed[entry.Rule]) {
+			continue
+		}
 		used[suppressionKey(entry.File, entry.Rule, entry.Line, entry.Suppression)] = true
 	}
 	golangci := false
@@ -222,6 +227,11 @@ func (r *StaleSuppressionRule) judgeName(ctx *core.FileContext, marker core.Supp
 	if _, ran := run.Executed[name]; !ran || name == r.Name() || run.Config.IsFileExcepted(rule.Category(), name, ctx.RelPath) {
 		return nil
 	}
+	// An advisory crossing its threshold must not make a stale marker
+	// appear or disappear. A rule that ignores markers can never use one.
+	if rules.IsAdvisory(rule) && rules.HonorsSuppression(rule) {
+		return nil
+	}
 	if used[suppressionKey(ctx.RelPath, name, line, core.SuppressionInline)] {
 		return nil
 	}
@@ -241,16 +251,7 @@ const toolName = "glint"
 // staleExceptions reports the exceptions of executed rules that matched no
 // finding, leaving to dead-config-exception those whose files do not exist.
 func (r *StaleSuppressionRule) staleExceptions(run StaleSuppressionRun, used map[string]bool) ([]*core.Violation, error) {
-	usedExceptions := map[string]bool{}
-	for key := range used {
-		if _, exception, ok := strings.Cut(key, "\x00"+core.SuppressionExceptionPrefix); ok {
-			usedExceptions[exception] = true
-		}
-	}
-	judged, err := judgedExceptions(run.Config, func(ruleException *core.RuleException) bool {
-		_, ran := run.Executed[ruleException.Rule]
-		return ran && !usedExceptions[run.Config.ExceptionKey(ruleException.Exception)]
-	})
+	judged, err := judgedExceptions(run.Config, run.Executed, used)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +302,7 @@ type ExceptionPlace struct {
 // findings there. A rule the run does not execute, one the configuration
 // switches off among them, has none.
 func StaleExceptionPlaces(cfg *core.Config, executed map[string]rules.Rule) ([]ExceptionPlace, error) {
-	judged, err := judgedExceptions(cfg, func(ruleException *core.RuleException) bool {
-		_, ran := executed[ruleException.Rule]
-		return ran
-	})
+	judged, err := judgedExceptions(cfg, executed, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -322,12 +320,11 @@ type judgedException struct {
 	place ExceptionPlace
 }
 
-// judgedExceptions returns the exceptions of the configuration that wanted
-// accepts and stale-suppression judges: those of other rules - its own
-// findings are filtered after this check, by the run - that name no file or
-// a file a whole-root run analyzes, leaving to dead-config-exception those
-// whose files do not exist.
-func judgedExceptions(cfg *core.Config, wanted func(*core.RuleException) bool) ([]judgedException, error) {
+// judgedExceptions returns unused exceptions of executed rules, leaving
+// missing files to dead-config-exception. An advisory's threshold must not
+// decide whether its exception is stale. A nil used map requests all places
+// where stale-suppression can report an exception.
+func judgedExceptions(cfg *core.Config, executed map[string]rules.Rule, used map[string]bool) ([]judgedException, error) {
 	files, err := cfg.ConfigFiles()
 	if err != nil {
 		return nil, fmt.Errorf("list the files of the configuration's directory: %w", err)
@@ -341,7 +338,11 @@ func judgedExceptions(cfg *core.Config, wanted func(*core.RuleException) bool) (
 	for i := range exceptions {
 		ruleException := &exceptions[i]
 		exc := ruleException.Exception
-		if ruleException.Rule == staleSuppressionName || !wanted(ruleException) {
+		rule, ran := executed[ruleException.Rule]
+		if !ran || ruleException.Rule == staleSuppressionName || rules.IsAdvisory(rule) {
+			continue
+		}
+		if used[core.SuppressionExceptionPrefix+cfg.ExceptionKey(exc)] {
 			continue
 		}
 		if exc.File != "" || exc.Files != "" {
@@ -394,7 +395,7 @@ func (r *StaleSuppressionRule) markerViolation(ctx *core.FileContext, line int, 
 // rule and line, an exception by its key.
 func suppressionKey(file, rule string, line int, suppression string) string {
 	if strings.HasPrefix(suppression, core.SuppressionExceptionPrefix) {
-		return "\x00" + suppression
+		return suppression
 	}
 	return fmt.Sprintf("%s\x00%s\x00%d", file, rule, line)
 }

@@ -89,6 +89,17 @@ func TestSilencedExceptionSeverities(t *testing.T) {
 		entry(core.SuppressionReasonRule, keys[core.SuppressionReasonRule], 3, core.SeverityLow, "empty-decl-group"),
 	})
 	assert.Equal(t, core.SeverityLow, silenced.exception(path, 13), "the marker of another rule on the line silenced the secret")
+
+	// A config exception can silence the finding about a marker that
+	// silences both an advisory and an issue. Only the issue sets its level.
+	mixed := core.ViolationList{
+		entry("long-function", core.SuppressionInline, 3, core.SeverityCritical),
+		entry("interface-any", core.SuppressionInline, 3, core.SeverityMedium),
+		entry(core.SuppressionReasonRule, keys[core.SuppressionReasonRule], 3, core.SeverityLow, "long-function", "interface-any"),
+	}
+	silenced = newSilencedSeverities(cfg, mixed)
+	assert.Equal(t, core.SeverityMedium, silenced.exception(path, 13))
+	assert.Equal(t, core.SeverityCritical, mixed[0].Severity, "the suppression entry keeps the original rating")
 }
 
 // The highest severity a marker or an exception silenced is kept whatever

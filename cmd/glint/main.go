@@ -848,6 +848,13 @@ type checkFindings struct {
 	issues, advisories *findingSet
 }
 
+// isAdvisory looks up the rule of a finding or suppression entry, including
+// those read from the result cache.
+func isAdvisory(v *core.Violation) bool {
+	rule, _ := rules.Get(v.Rule)
+	return rules.IsAdvisory(rule)
+}
+
 // addShown classifies both fresh and cached findings by their registered rule.
 // Return this root's issues before deduplication so its own fail_on applies
 // even when another root already reported the same issue.
@@ -855,8 +862,7 @@ func (f *checkFindings) addShown(root string, shown core.ViolationList) core.Vio
 	issues := make(core.ViolationList, 0, len(shown))
 	var advisories core.ViolationList
 	for _, v := range shown {
-		rule, _ := rules.Get(v.Rule)
-		if _, ok := rule.(rules.AdvisoryRule); ok {
+		if isAdvisory(v) {
 			advisories = append(advisories, v)
 		} else {
 			issues = append(issues, v)
