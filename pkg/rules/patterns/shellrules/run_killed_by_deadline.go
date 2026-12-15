@@ -46,7 +46,7 @@ func (r *runDeadlineRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 
 // check reads one shell text; lineAt turns its lines into lines of the file.
 func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags string, lineAt func(int) int, timeouts bool) []*core.Violation {
-	if !goTestText.MatchString(text) && !(timeouts && strings.Contains(text, "timeout")) {
+	if !goTestText.MatchString(text) && (!timeouts || !strings.Contains(text, "timeout")) {
 		return nil
 	}
 	calls := shellCalls(text)
@@ -113,7 +113,7 @@ func killsRun(call *shellcmd.Call, amongTests bool) bool {
 	}
 	inner := shellCalls(strings.Join(words, " "))
 	for i := range inner {
-		if runsWork(&inner[i]) && !(amongTests && calledScript(&inner[i]) != "") {
+		if runsWork(&inner[i]) && (!amongTests || calledScript(&inner[i]) == "") {
 			return true
 		}
 	}
