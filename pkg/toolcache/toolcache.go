@@ -199,8 +199,17 @@ func prune(tool string) error {
 	return errors.Join(errs...)
 }
 
-// baseDir is where the caches live; tests point it elsewhere.
+// baseDir is where the caches live; tests point it elsewhere. GLINT_CACHE_DIR,
+// the directory the result cache is told to use, holds them as well: a
+// sandbox that gives glint an empty home keeps only that directory between
+// runs.
 var baseDir = func() (string, error) {
+	if dir := os.Getenv("GLINT_CACHE_DIR"); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("GLINT_CACHE_DIR must be an absolute path: %q", dir)
+		}
+		return filepath.Join(dir, "tools"), nil
+	}
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("locate the user cache directory: %w", err)

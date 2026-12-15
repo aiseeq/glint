@@ -127,3 +127,28 @@ func TestPruneAllWithoutCacheDirectory(t *testing.T) {
 	require.NoError(t, PruneAll())
 	assert.NoDirExists(t, dir)
 }
+
+// A sandbox that gives glint an empty home keeps its caches only under
+// GLINT_CACHE_DIR: the answers of the tools must live there too, or every run
+// in it asks every tool again.
+func TestToolAnswersLiveUnderTheChosenCacheDirectory(t *testing.T) {
+	chosen := t.TempDir()
+	t.Setenv("GLINT_CACHE_DIR", chosen)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cache := New("synthetic-tool")
+	require.NoError(t, cache.Store("key", "answer"))
+	dir, err := cache.Dir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(chosen, "tools", "synthetic-tool"), dir)
+	var got string
+	found, err := New("synthetic-tool").Load("key", &got)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "answer", got)
+}
+
+func TestARelativeChosenCacheDirectoryIsRefused(t *testing.T) {
+	t.Setenv("GLINT_CACHE_DIR", "relative/cache")
+	_, err := New("synthetic-tool").Dir()
+	assert.ErrorContains(t, err, "GLINT_CACHE_DIR must be an absolute path")
+}
