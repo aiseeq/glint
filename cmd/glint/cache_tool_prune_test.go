@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -14,7 +15,7 @@ import (
 // this machine uses any more never prunes its own entries.
 func TestResultCachePruneAlsoPrunesToolCaches(t *testing.T) {
 	cacheHome := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	rulestest.IsolateUserCache(t, cacheHome)
 	stale := filepath.Join(cacheHome, "glint", "tools", "tsc", "stale.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o755))
 	require.NoError(t, os.WriteFile(stale, []byte("[]"), 0o644))

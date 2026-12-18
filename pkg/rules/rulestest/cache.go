@@ -18,5 +18,7 @@ func IsolateUserCache(t *testing.T, dir string) {
 		}
 		t.Setenv("GOCACHE", filepath.Join(base, "go-build"))
 	}
+	// GLINT_CACHE_DIR of the environment wins over the user cache directory.
+	t.Setenv("GLINT_CACHE_DIR", "")
 	t.Setenv("XDG_CACHE_HOME", dir)
 }

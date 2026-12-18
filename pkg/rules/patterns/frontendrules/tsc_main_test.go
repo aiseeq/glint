@@ -45,6 +45,11 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(cacheDir)
 		os.Exit(1)
 	}
+	if err := os.Unsetenv("GLINT_CACHE_DIR"); err != nil {
+		fmt.Fprintln(os.Stderr, "frontendrules tests: isolate the tool cache:", err)
+		_ = os.RemoveAll(cacheDir)
+		os.Exit(1)
+	}
 	dir, err := directGlobalTsc()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "frontendrules tests: the tsc on PATH stays:", err)

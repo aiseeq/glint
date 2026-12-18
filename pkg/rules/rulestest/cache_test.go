@@ -10,6 +10,7 @@ import (
 
 func TestIsolateUserCachePreservesGoBuildCache(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
 	wasSet := os.Getenv("GOCACHE") != ""
 	want := os.Getenv("GOCACHE")
 	if !wasSet {
@@ -31,5 +32,8 @@ func TestIsolateUserCachePreservesGoBuildCache(t *testing.T) {
 	}
 	if got := os.Getenv("XDG_CACHE_HOME"); got != dir {
 		t.Errorf("XDG_CACHE_HOME = %q, want %q", got, dir)
+	}
+	if got := os.Getenv("GLINT_CACHE_DIR"); got != "" {
+		t.Errorf("GLINT_CACHE_DIR = %q, want it cleared: it wins over XDG_CACHE_HOME", got)
 	}
 }
