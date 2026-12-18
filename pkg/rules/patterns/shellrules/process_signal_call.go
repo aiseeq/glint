@@ -6,15 +6,25 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"slices"
+	"strings"
 	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
+	"golang.org/x/mod/module"
 )
 
-const akitProcPath = "github.com/aiseeq/akit/proc"
+// isAkitProcPath reports the package proc of the module akit of any major
+// version: projects move from akit to akit/v2 one by one.
+func isAkitProcPath(path string) bool {
+	root, ok := strings.CutSuffix(path, "/proc")
+	if !ok {
+		return false
+	}
+	base, _, ok := module.SplitPathVersion(root)
+	return ok && base == "github.com/aiseeq/akit"
+}
 
 type processSignalKind uint8
 
@@ -76,13 +86,14 @@ func processSignalByName(name string) processSignalKind {
 	return processSignalNone
 }
 
-// unresolvedImportName is the name fun calls when it is a function of one of
-// paths without types: the package did not load, its import spec is known.
-func unresolvedImportName(fun ast.Expr, file *ast.File, info *types.Info, paths ...string) string {
+// unresolvedImportName is the name fun calls when it is a function of a
+// package whose path matches, without types: the package did not load, its
+// import spec is known.
+func unresolvedImportName(fun ast.Expr, file *ast.File, info *types.Info, matches func(path string) bool) string {
 	switch f := ast.Unparen(fun).(type) {
 	case *ast.SelectorExpr:
 		if id, ok := ast.Unparen(f.X).(*ast.Ident); ok {
-			if pkg, ok := info.Uses[id].(*types.PkgName); ok && slices.Contains(paths, pkg.Imported().Path()) {
+			if pkg, ok := info.Uses[id].(*types.PkgName); ok && matches(pkg.Imported().Path()) {
 				return f.Sel.Name
 			}
 		}
@@ -91,7 +102,7 @@ func unresolvedImportName(fun ast.Expr, file *ast.File, info *types.Info, paths 
 			return ""
 		}
 		for _, imp := range patternkit.FileImports(file) {
-			if imp.Name == "." && slices.Contains(paths, imp.Path) {
+			if imp.Name == "." && matches(imp.Path) {
 				return f.Name
 			}
 		}
@@ -100,7 +111,10 @@ func unresolvedImportName(fun ast.Expr, file *ast.File, info *types.Info, paths 
 }
 
 func isStopChildCall(call *ast.CallExpr, file *ast.File, info *types.Info) bool {
-	return patternkit.IsPkgFunc(info, call, akitProcPath, "StopChild") || unresolvedImportName(call.Fun, file, info, akitProcPath) == "StopChild"
+	if fn := patternkit.StaticFunc(info, call); fn != nil {
+		return fn.Pkg() != nil && isAkitProcPath(fn.Pkg().Path()) && fn.Name() == "StopChild"
+	}
+	return unresolvedImportName(call.Fun, file, info, isAkitProcPath) == "StopChild"
 }
 
 // signalSite is a call that sends a signal or a signal function taken as a
@@ -317,7 +331,7 @@ func scopeSignalSites(scope ast.Node, file *ast.File, pkg *signalPackage) []sign
 			kind = processSignalFunction(functions[patternkit.NamedObject(info, call.Fun)])
 		}
 		if kind == processSignalNone {
-			kind = processSignalByName(unresolvedImportName(call.Fun, file, info, "syscall", "golang.org/x/sys/unix"))
+			kind = processSignalByName(unresolvedImportName(call.Fun, file, info, func(path string) bool { return signalPackages[path] }))
 		}
 		if kind != processSignalNone {
 			sites = append(sites, site(call, kind, args, receiver))

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -128,8 +129,10 @@ func TestRawProcessKillSkipsHelperPackageInProject(t *testing.T) {
 		"proc/stop_test.go":     "package proc\nimport (\"os/exec\"; \"testing\")\nfunc TestStop(t *testing.T) { _ = exec.Command(\"w\").Process.Kill() }\n",
 		"proc/stop_ext_test.go": "package proc_test\nimport (\"os/exec\"; \"testing\")\nfunc TestStop(t *testing.T) { _ = exec.Command(\"w\").Process.Kill() }\n",
 	}
-	files["go.mod"] = "module github.com/aiseeq/akit\n\ngo 1.24\n"
-	assert.Empty(t, rulestest.RunRuleOnFiles(t, newRawProcessKillRule(), files))
+	for _, module := range []string{"github.com/aiseeq/akit", "github.com/aiseeq/akit/v2"} {
+		files["go.mod"] = "module " + module + "\n\ngo 1.24\n"
+		assert.Empty(t, rulestest.RunRuleOnFiles(t, newRawProcessKillRule(), files), module)
+	}
 	files["go.mod"] = "module example.com/ctl\n\ngo 1.24\n"
 	assert.Equal(t, []string{"proc/stop.go:3", "proc/stop_ext_test.go:3", "proc/stop_test.go:3"}, rulestest.ViolationPlaces(rulestest.RunRuleOnFiles(t, newRawProcessKillRule(), files)))
 }
@@ -200,7 +203,12 @@ func TestStopDot(t *testing.T) {
 }
 `,
 	}
-	assert.Equal(t, []string{"dot_test.go:10", "dot_test.go:11", "stop_test.go:10"}, rulestest.ViolationPlaces(rulestest.RunRuleOnFiles(t, newRawProcessKillRule(), files)))
+	for _, name := range []string{"stop", "stopdot"} {
+		source := files[name+"_test.go"]
+		source = strings.ReplaceAll(source, "akit/proc", "akit/v2/proc")
+		files[name+"_v2_test.go"] = strings.ReplaceAll(source, "func Test", "func TestV2")
+	}
+	assert.Equal(t, []string{"dot_test.go:10", "dot_test.go:11", "stop_test.go:10", "stop_v2_test.go:10"}, rulestest.ViolationPlaces(rulestest.RunRuleOnFiles(t, newRawProcessKillRule(), files)))
 	assert.Equal(t, []string{"dot_test.go:9"}, rulestest.ViolationPlaces(rulestest.RunRuleOnFiles(t, newSignalImplicitTargetRule(), files)))
 }
 
@@ -449,6 +457,39 @@ import "syscall"
 func init() { _ = syscall.Kill(1, syscall.SIGKILL) }
 `)
 	assert.Empty(t, newRawProcessKillRule().analyzeGo(helperFile, helperPkg))
+}
+
+// Projects move to a new major version of the module one by one: every version
+// of the helper counts, a package of the same name elsewhere does not.
+func TestRawProcessKillHelperOfAnyMajorVersion(t *testing.T) {
+	for path, approved := range map[string]bool{
+		"github.com/aiseeq/akit/proc":          true,
+		"github.com/aiseeq/akit/v2/proc":       true,
+		"github.com/aiseeq/akit/v12/proc":      true,
+		"github.com/aiseeq/akit/v1/proc":       false,
+		"github.com/aiseeq/akit/v2/other/proc": false,
+		"github.com/aiseeq/akit/vendored/proc": false,
+		"github.com/aiseeq/akit-fork/proc":     false,
+		"example.com/akit/v2/proc":             false,
+	} {
+		file, pkg := rawProcessTypedFile(t, "stop.go", "example.com/sample", `package sample
+import (
+	"os"
+	"`+path+`"
+)
+func stop(p *os.Process) {
+	proc.StopChild(p.Pid, 0, func() { _ = p.Kill() })
+	_ = p.Kill() // want
+}
+`)
+		want := []int{7, 8}
+		if approved {
+			want = []int{8}
+		}
+		assert.Equal(t, want, rulestest.ViolationLines(newRawProcessKillRule().analyzeGo(file, pkg)), path)
+		helperFile, helperPkg := rawProcessTypedFile(t, "kill.go", path, "package proc\nimport \"syscall\"\nfunc stop(pid int) { _ = syscall.Kill(pid, syscall.SIGKILL) }\n")
+		assert.Equal(t, approved, len(newRawProcessKillRule().analyzeGo(helperFile, helperPkg)) == 0, path)
+	}
 }
 
 func TestRawProcessKillFindingMessageNamesApprovedHelper(t *testing.T) {

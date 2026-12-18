@@ -818,7 +818,7 @@ func TestSignalImplicitTargetSkipsTypedCallsWithoutTypes(t *testing.T) {
 type signalTestImporter struct{ base types.Importer }
 
 func (i signalTestImporter) Import(path string) (*types.Package, error) {
-	if path != "golang.org/x/sys/unix" && path != "example.com/other" && path != "github.com/aiseeq/akit/proc" {
+	if path != "golang.org/x/sys/unix" && path != "example.com/other" && filepath.Base(path) != "proc" {
 		return i.base.Import(path)
 	}
 	syscall, err := i.base.Import("syscall")
@@ -826,7 +826,7 @@ func (i signalTestImporter) Import(path string) (*types.Package, error) {
 		return nil, err
 	}
 	pkg := types.NewPackage(path, filepath.Base(path))
-	if path == "github.com/aiseeq/akit/proc" {
+	if filepath.Base(path) == "proc" {
 		params := types.NewTuple(
 			types.NewVar(token.NoPos, pkg, "pid", types.Typ[types.Int]),
 			types.NewVar(token.NoPos, pkg, "grace", types.Typ[types.Int]),

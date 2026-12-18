@@ -11,7 +11,7 @@ import (
 	"github.com/aiseeq/glint/pkg/rules"
 )
 
-const rawProcessKillSuggestion = "Use proc.StopChild from github.com/aiseeq/akit/proc; pass the request (signal, stdin close, or context cancellation) in its request function literal."
+const rawProcessKillSuggestion = "Use proc.StopChild from the package proc of the module github.com/aiseeq/akit (any major version); pass the request (signal, stdin close, or context cancellation) in its request function literal."
 
 var rawHarmlessSignalNumbers = map[string]bool{
 	"1": true, "10": true, "12": true, "19": true, "20": true, "21": true, "22": true,
@@ -37,7 +37,7 @@ func (r *rawProcessKillRule) AnalyzeGoProject(project *core.GoProjectContext) ([
 func (r *rawProcessKillRule) ReportsOn(ctx *core.FileContext) bool { return ctx.IsGoFile() }
 
 func (r *rawProcessKillRule) analyzeGo(file *core.FileContext, pkg *signalPackage) []*core.Violation {
-	if pkg == nil || pkg.path == akitProcPath {
+	if pkg == nil || isAkitProcPath(pkg.path) {
 		return nil
 	}
 	var findings []*core.Violation
@@ -53,7 +53,7 @@ func (r *rawProcessKillRule) analyzeGo(file *core.FileContext, pkg *signalPackag
 		if call, ok := site.node.(*ast.CallExpr); ok {
 			callee = call.Fun
 		}
-		message := fmt.Sprintf("Call to %s sends a process-termination signal outside the approved child stopper; use proc.StopChild from github.com/aiseeq/akit/proc and pass the request in its function literal", types.ExprString(callee))
+		message := fmt.Sprintf("Call to %s sends a process-termination signal outside the approved child stopper; use proc.StopChild from the package proc of github.com/aiseeq/akit and pass the request in its function literal", types.ExprString(callee))
 		v := r.CreateViolation(file.RelPath, line, message)
 		v.WithCode(strings.TrimSpace(file.GetLine(line)))
 		v.WithSuggestion(rawProcessKillSuggestion)
