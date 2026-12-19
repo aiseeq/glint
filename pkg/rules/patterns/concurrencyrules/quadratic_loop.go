@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -359,22 +360,44 @@ func frontendBlockScan(line, code string) (string, bool) {
 	if frontendLoopHead.MatchString(code) {
 		return frontendScanned(line)
 	}
-	// What is left without the calls closed on the line are the open ones.
-	for balancedParens.MatchString(code) {
-		code = balancedParens.ReplaceAllString(code, "")
+	opening := make(map[int]int) // a closing parenthesis to its opening one
+	var open []int
+	for i := range len(code) {
+		switch {
+		case code[i] == '(':
+			open = append(open, i)
+		case code[i] == ')' && len(open) > 0:
+			opening[i] = open[len(open)-1]
+			open = open[:len(open)-1]
+		}
 	}
-	if match := frontendOpenScan.FindStringSubmatch(code); match != nil {
-		return match[1], true
+	kept := make(map[int]string) // a call that keeps elements of a collection
+	for _, m := range frontendCall.FindAllStringSubmatchIndex(code, -1) {
+		collection, method, paren := "", code[m[4]:m[5]], m[1]-1
+		if m[2] >= 0 {
+			collection = code[m[2]:m[3]]
+		} else if start := strings.TrimRight(code[:m[0]], "?! \t"); strings.HasSuffix(start, ")") {
+			// items.filter(ok).map( walks what is left of items.
+			if from, ok := opening[len(start)-1]; ok {
+				collection = kept[from]
+			}
+		}
+		if collection == "" {
+			continue
+		}
+		if slices.Contains(open, paren) {
+			return collection, true
+		}
+		if method == "filter" || method == "map" || method == "flatMap" {
+			kept[paren] = collection
+		}
 	}
 	return "", false
 }
 
-var balancedParens = regexp.MustCompile(`\([^()]*\)`)
-
-// frontendOpenScan matches a scan on a line without its closed calls: of a
-// chain items.filter(ok).map((x) => {, left as items.filter.map( => {, it takes
-// the collection the chain starts with.
-var frontendOpenScan = regexp.MustCompile(`\b([\w.]+?)(?:\.` + frontendScanMethod + `\b[\w.?!\[\]]*)?\.` + frontendScanMethod + `(?:<[^()]*>)?\s*\(`)
+// frontendCall matches a scan by a method call, up to its parenthesis: the
+// collection, unless another call returns it, and the method.
+var frontendCall = regexp.MustCompile(`(?:\b([\w.]+))?\.(` + frontendScanMethod + `)(?:<[^()]*>)?\s*\(`)
 
 // frontendNestedScan reports whether the block walks the same collection again,
 // on a line other than the one that opened the outer scan.

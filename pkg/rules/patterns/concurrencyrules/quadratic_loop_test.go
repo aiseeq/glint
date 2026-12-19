@@ -321,6 +321,37 @@ test("names", () => {
 	assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx))
 }
 
+// The outer scan names its collection as the inner one does, whatever comes
+// before the name.
+func TestQuadraticLoopFrontendScanNamesItsCollection(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"after a call":      {"return store().items.map((a) => {", "store().items"},
+		"group":             {"return this.group(x).rows.map((a) => {", "this.group(x).rows"},
+		"field like method": {"this.map.forEach((a) => {", "this.map"},
+		"inside such field": {"return cfg.filter.rows.map((a) => {", "cfg.filter.rows"},
+		"tight condition":   {"if(ok)items.forEach((a) => {", "items"},
+		"long chain":        {"return items.filter((s) => s.ok).map(f).map((a) => {", "items"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := rulestest.TextFile(t, "pairs.ts", pair[0]+"\n  pair("+pair[1]+".find((b) => b.id === a.twin))\n})\n")
+			assert.Equal(t, []int{1}, rulestest.ViolationLines(NewQuadraticLoopRule().AnalyzeFile(ctx)))
+		})
+	}
+}
+
+// What a call picks out of the collection is another collection.
+func TestQuadraticLoopFrontendIgnoresPickedElement(t *testing.T) {
+	for _, header := range []string{
+		"return items.find((s) => s.ok)!.children.map((a) => {",
+		"return items.find((s) => s.ok)?.children.map((a) => {",
+		"return items.filter((s) => s.ok)[0].children.map((a) => {",
+		"return items.reduce(longest).map((a) => {",
+	} {
+		ctx := rulestest.TextFile(t, "pairs.ts", header+"\n  pair(items.find((b) => b.id === a.twin))\n})\n")
+		assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx), header)
+	}
+}
+
 // The scan that opens the block is not always the first one on its line.
 func TestQuadraticLoopFrontendScanHoldsBlock(t *testing.T) {
 	for name, header := range map[string]string{
