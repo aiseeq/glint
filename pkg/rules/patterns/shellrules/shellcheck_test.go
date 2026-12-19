@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -183,6 +185,8 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"search directory":       {"external-sources=true\nsource-path=lib\n", `. env.sh`, "lib/env.sh"},
 		"search directory above": {"external-sources=true\nsource-path=SCRIPTDIR/../lib\n", `. env.sh`, "lib/env.sh"},
 		"options":                {rc, `. -p lib env.sh`, "bin/env.sh"},
+		"backslash in quotes":    {rc, `. "./a\b.sh"`, `bin/a\b.sh`},
+		"escapes in quotes":      {rc, `. ./"my\$\\env.sh"`, `bin/my$\env.sh`},
 		"escaped command":        {rc, `\. ./env.sh`, "bin/env.sh"},
 		"no blank before":        {rc, `case "$1" in *)source ./env.sh;; esac`, "bin/env.sh"},
 		"continued command":      {rc, "source\\\n ./env.sh", "bin/env.sh"},
@@ -231,18 +235,94 @@ func TestShellcheckCacheFollowsAFileUnderEachSearchPath(t *testing.T) {
 	assert.Equal(t, []string{"medium run.sh:4 SC2154"}, shellcheckFindings(t, root, "run.sh"))
 }
 
-// SHELLCHECK_OPTS and a shellcheckrc without the dot configure shellcheck too.
-func TestShellcheckCacheFollowsItsOtherConfiguration(t *testing.T) {
+// SHELLCHECK_OPTS configures shellcheck too.
+func TestShellcheckCacheFollowsItsOptions(t *testing.T) {
 	root := shellcheckProject(t, map[string]string{"run.sh": "#!/bin/bash\necho \"$target\"\n"})
 	found := []string{"medium run.sh:2 SC2154"}
 	require.Equal(t, found, shellcheckFindings(t, root, "run.sh"))
-	t.Run("options", func(t *testing.T) {
+	t.Run("set", func(t *testing.T) {
 		t.Setenv("SHELLCHECK_OPTS", "-e SC2154")
 		assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
 	})
-	require.Equal(t, found, shellcheckFindings(t, root, "run.sh"))
-	patterntest.WriteProjectFile(t, root, "shellcheckrc", "disable=SC2154\n")
+	assert.Equal(t, found, shellcheckFindings(t, root, "run.sh"))
+}
+
+// One rc file applies, the first of those shellcheck looks for: what it says is
+// an input, wherever it is and whichever others there are.
+func TestShellcheckCacheFollowsTheConfigurationThatApplies(t *testing.T) {
+	const directory = "a directory"
+	for name, tc := range map[string]struct {
+		others  []string // rc files that say nothing
+		changed string
+	}{
+		"without the dot":            {nil, "project/shellcheckrc"},
+		"dot before no dot":          {[]string{"project/shellcheckrc"}, "project/.shellcheckrc"},
+		"nearer before further":      {[]string{"project/.shellcheckrc"}, "project/bin/shellcheckrc"},
+		"above the project":          {nil, ".shellcheckrc"},
+		"past a directory":           {[]string{"project/bin/.shellcheckrc/" + directory}, "project/.shellcheckrc"},
+		"user's":                     {nil, "home/.shellcheckrc"},
+		"user's in the config place": {nil, "home/.config/shellcheckrc"},
+		"user's own before config":   {[]string{"home/.config/shellcheckrc"}, "home/.shellcheckrc"},
+		"project's before user's":    {[]string{"home/.shellcheckrc"}, "project/.shellcheckrc"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := shellcheckProject(t, map[string]string{"project/bin/run.sh": "#!/bin/bash\necho \"$target\"\n", tc.changed: "# nothing\n"})
+			for _, other := range tc.others {
+				patterntest.WriteProjectFile(t, base, other, "# nothing\n")
+			}
+			t.Setenv("HOME", filepath.Join(base, "home"))
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "home", ".config"))
+			root := filepath.Join(base, "project")
+			require.Equal(t, []string{"medium bin/run.sh:2 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
+			patterntest.WriteProjectFile(t, base, tc.changed, "disable=SC2154\n")
+			assert.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+		})
+	}
+}
+
+// SCRIPTDIR is the directory of the symlink a script is checked by, and the
+// same for the files it sources.
+func TestShellcheckCacheFollowsTheScriptsDirectory(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{
+		".shellcheckrc": "external-sources=true\nsource-path=SCRIPTDIR\n",
+		"run.sh":        "#!/bin/bash\n. ../lib/a.sh\necho \"$target\"\n",
+		"lib/a.sh":      ". ./env.sh\n",
+		"bin/env.sh":    "target=prod\n",
+	})
+	require.NoError(t, os.Symlink("../run.sh", filepath.Join(root, "bin", "run.sh")))
+	require.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+	patterntest.WriteProjectFile(t, root, "bin/env.sh", "other=prod\n")
+	assert.Equal(t, []string{"medium bin/run.sh:3 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
+}
+
+// The same texts at other places are another input.
+func TestShellcheckCacheTellsTheNamesOfFilesApart(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{
+		".shellcheckrc": "external-sources=true\nsource-path=a\nsource-path=b\n",
+		"run.sh":        "#!/bin/bash\n. env.sh\n. lib.sh\necho \"$target\"\n",
+		"a/env.sh":      "other=prod\n",
+		"b/env.sh":      "target=prod\n",
+	})
+	require.Equal(t, []string{"medium run.sh:4 SC2154"}, shellcheckFindings(t, root, "run.sh"))
+	require.NoError(t, os.Rename(filepath.Join(root, "b", "env.sh"), filepath.Join(root, "a", "lib.sh")))
 	assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
+}
+
+// A pipe or a device a script sources is not read: it may have no end.
+func TestShellcheckCacheReadsNoPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	require.NoError(t, syscall.Mkfifo(path, 0o644))
+	read := make(chan bool, 1)
+	go func() {
+		_, found := contentAt(path)
+		read <- found
+	}()
+	select {
+	case found := <-read:
+		assert.True(t, found)
+	case <-time.After(10 * time.Second):
+		t.Fatal("waits for a writer of the pipe")
+	}
 }
 
 // What a place holds is an input, not only the text of the files: a symlink led
@@ -303,6 +383,11 @@ func TestShellcheckCacheOfAnUnreadableFile(t *testing.T) {
 	assert.Equal(t, []string{"medium bin/run.sh:3 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
 	require.NoError(t, os.Chmod(filepath.Join(root, "bin", "env.sh"), 0o644))
 	assert.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+
+	// shellcheck stops at the first file it finds, also one it cannot read.
+	patterntest.WriteProjectFile(t, root, "env.sh", "target=prod\n")
+	require.NoError(t, os.Chmod(filepath.Join(root, "env.sh"), 0))
+	assert.Equal(t, []string{"medium bin/run.sh:3 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
 }
 
 // What the key cannot name leaves the answer out of the cache: the search
@@ -319,6 +404,7 @@ func TestShellcheckCacheSkipsWhatTheKeyCannotName(t *testing.T) {
 		"options":                   {options: "-x -P ../lib", script: ". ./env.sh"},
 		"script does not parse":     {script: "if . ./env.sh; then"},
 		"sourced does not parse":    {script: ". ./env.sh", sourced: "if source x; then"},
+		"argument does not parse":   {script: ". ./lib.sh ./env.sh", sourced: "if source x; then", cached: true},
 		"neither sources a file":    {script: "if true; then", cached: true},
 		"sourced file names no one": {script: ". ./env.sh", sourced: "if true; then", cached: true},
 	} {
