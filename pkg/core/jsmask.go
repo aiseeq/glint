@@ -185,6 +185,11 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 		m.mode = jsModeBlockComment
 		m.blockStart, m.blockCont = i, false
 		return i + 2
+	case c == '/' && next == '>' && m.prev == '}':
+		// "/>" of a JSX tag whose last attribute is in braces, not a regex
+		// after a block.
+		m.prev, m.prevWord = next, ""
+		return i + 2
 	case c == '/' && m.regexAllowed():
 		if end := regexLiteralEnd(buf, i); end > 0 {
 			for j := i + 1; j < end; j++ {
