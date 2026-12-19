@@ -185,6 +185,8 @@ var (
 	sourceSetting = regexp.MustCompile(`\b(source|source-path)=(?:"([^"]*)"|'([^']*)'|(\S+))`)
 	// sourceWord is in every script that sources a file, and in others.
 	sourceWord = regexp.MustCompile(`source|\.[\s\\]`)
+	// quotedEscape is a character bash takes the backslash from in double quotes.
+	quotedEscape = regexp.MustCompile("\\\\(?:([$`\"\\\\])|\n)")
 )
 
 // inputs returns everything besides the script that shellcheck may read for it:
@@ -290,10 +292,15 @@ func sourcedNames(content string) (names, places []string, ok bool) {
 		if command, _ := wordValue(call.Args[0]); command != "source" && command != "." {
 			return true
 		}
-		// The file may follow options (-p PATH, --); a name that is not one
-		// costs a lookup.
-		for _, arg := range call.Args[1:] {
-			if name := followedName(arg); name != "" {
+		args := call.Args[1:]
+		switch {
+		case len(args) > 2 && args[0].Lit() == "-p":
+			args = args[2:]
+		case len(args) > 1 && args[0].Lit() == "--":
+			args = args[1:]
+		}
+		if len(args) > 0 {
+			if name := followedName(args[0]); name != "" {
 				names = append(names, name)
 			}
 		}
@@ -318,44 +325,46 @@ func sourceSettings(text string) (files, dirs []string) {
 // word: shellcheck takes one expansion at its start followed by / for the
 // current directory, and does not follow a word with any other ("").
 func followedName(word *syntax.Word) string {
-	var parts []syntax.WordPart
-	for _, part := range word.Parts {
-		quoted, ok := part.(*syntax.DblQuoted)
-		switch {
-		case !ok || len(parts) > 0:
-			parts = append(parts, part)
-		default: // "$DIR/env.sh" starts with $DIR, and so does """$DIR/env.sh"
-			parts = append(parts, quoted.Parts...)
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	prefix := ""
-	switch parts[0].(type) {
-	case *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
-	default:
-		prefix, parts = ".", parts[1:]
-	}
 	var name strings.Builder
-	for _, part := range parts {
-		word := &syntax.Word{Parts: []syntax.WordPart{part}}
-		text, ok := wordValue(word)
-		if !ok {
-			return ""
+	expanded := false
+	for _, part := range word.Parts {
+		pieces := []syntax.WordPart{part}
+		quoted, inQuotes := part.(*syntax.DblQuoted)
+		if inQuotes {
+			pieces = quoted.Parts
 		}
-		if quoted, ok := part.(*syntax.SglQuoted); ok && quoted.Dollar {
-			var err error
-			if text, err = expand.Literal(nil, word); err != nil {
-				return "" // $'…' holds nothing to expand
+		for _, piece := range pieces {
+			switch p := piece.(type) {
+			case *syntax.Lit:
+				if inQuotes {
+					name.WriteString(quotedEscape.ReplaceAllString(p.Value, "$1"))
+				} else {
+					name.WriteString(unescapeLit(p.Value))
+				}
+			case *syntax.SglQuoted:
+				text := p.Value
+				if p.Dollar {
+					var err error
+					if text, err = expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}}); err != nil {
+						return "" // $'…' holds nothing to expand
+					}
+				}
+				name.WriteString(text)
+			default:
+				if expanded || name.Len() > 0 {
+					return ""
+				}
+				expanded = true
 			}
 		}
-		name.WriteString(text)
 	}
-	if prefix != "" && !strings.HasPrefix(name.String(), "/") {
+	if !expanded {
+		return name.String()
+	}
+	if !strings.HasPrefix(name.String(), "/") {
 		return ""
 	}
-	return prefix + name.String()
+	return "." + name.String()
 }
 
 // shellcheckConfig returns the content of the rc file shellcheck reads for the
