@@ -498,6 +498,19 @@ type Preparer interface {
 	Prepare(query string) (*sql.Stmt, error)
 }
 
+type Pools struct{ Names map[*sql.DB]string }
+
+// Reader is known for a connection by its context alone.
+type Reader interface {
+	Name(ctx context.Context, id string) (string, error)
+}
+
+// Catalog answers with a type of no database client.
+type Catalog interface{ Find(name string) fmt.Stringer }
+
+// Settings answers with plain data of a client package.
+type Settings interface{ Get(key string) sql.NullString }
+
 type Loader struct{ marks *Marks }
 
 type Hooks struct{ Load func(id string) error }
@@ -538,6 +551,9 @@ func ByWriter(id string, w http.ResponseWriter) Mark { return Mark{ID: id} }
 func ByCursor(id string, c Cursor) Mark { return Mark{ID: id} }
 func ByScanner(id string, s RowScanner) Mark { return Mark{ID: id} }
 func ByDigest(id string, d *Digest) Mark { return Mark{ID: id} }
+func ByCatalog(id string, c Catalog) Mark { return Mark{ID: id} }
+func BySettings(id string, s Settings) Mark { return Mark{ID: id} }
+func ByConverter(id string, c driver.ValueConverter) Mark { return Mark{ID: id} }
 
 func FromDB(db *sql.DB, id string) error            { return db.Ping() }
 func FromTx(tx *sql.Tx, id string) error            { return tx.Commit() }
@@ -554,6 +570,8 @@ func FromReplicas(r *Replicas, id string) error { return r.Pair[0].Ping() }
 func FromTenants(t *Tenants, id string) error { return t.ByName[id].Ping() }
 func FromPreparer(p Preparer, id string) error { _, err := p.Prepare(id); return err }
 func FromFile(f *os.File, id string) error { _, err := f.WriteString(id); return err }
+func FromPools(p *Pools, id string) error { for db := range p.Names { return db.Ping() }; return nil }
+func FromReader(r Reader, id string) error { _, err := r.Name(context.Background(), id); return err }
 `,
 		"service/service.go": `package service
 
@@ -589,6 +607,11 @@ type in struct {
 	tens *repository.Tenants
 	prep repository.Preparer
 	file *os.File
+	pools *repository.Pools
+	rd repository.Reader
+	cat repository.Catalog
+	set repository.Settings
+	conv driver.ValueConverter
 	db    *sql.DB
 	tx    *sql.Tx
 	q     repository.Querier
@@ -616,6 +639,9 @@ func run(ctx context.Context, v in, ids []string) {
 		repository.ByCursor(id, v.cur)
 		repository.ByScanner(id, v.scan)
 		repository.ByDigest(id, v.dig)
+		repository.ByCatalog(id, v.cat)
+		repository.BySettings(id, v.set)
+		repository.ByConverter(id, v.conv)
 
 		repository.FromDB(v.db, id)
 		repository.FromTx(v.tx, id)
@@ -632,6 +658,8 @@ func run(ctx context.Context, v in, ids []string) {
 		repository.FromTenants(v.tens, id)
 		repository.FromPreparer(v.prep, id)
 		repository.FromFile(v.file, id)
+		repository.FromPools(v.pools, id)
+		repository.FromReader(v.rd, id)
 	}
 }
 `,
@@ -649,6 +677,7 @@ func run(ctx context.Context, v in, ids []string) {
 		"FromDB", "FromTx", "FromContext", "FromQuerier", "FromExecer", "FromWrapped",
 		"FromMarks", "FromLoader", "FromHooks", "FromSource",
 		"FromShards", "FromReplicas", "FromTenants", "FromPreparer", "FromFile",
+		"FromPools", "FromReader",
 	} {
 		want = append(want, "repository."+name)
 	}
