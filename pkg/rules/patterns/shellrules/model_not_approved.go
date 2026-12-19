@@ -2,7 +2,6 @@ package shellrules
 
 import (
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aiseeq/akit/v2/models"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -276,23 +276,15 @@ func readApprovedModels(path string) (*approvedModels, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the approved models: %w", err)
 	}
-	list := &approvedModels{accepted: map[string]bool{}, hash: sha256.Sum256(data)}
-	for n, line := range strings.Split(string(data), "\n") {
-		line, _, _ = strings.Cut(line, "#")
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if len(fields) != 2 {
-			return nil, fmt.Errorf("%s:%d: want \"<name> <id>\", got %q", path, n+1, strings.TrimSpace(line))
-		}
-		for _, f := range fields {
-			list.accepted[strings.ToLower(f)] = true
-			list.names = append(list.names, f)
-		}
+	approved, err := models.ParseApproved(path, data)
+	if err != nil {
+		return nil, fmt.Errorf("parse the approved models: %w", err)
 	}
-	if len(list.names) == 0 {
-		return nil, errors.New(path + ": no approved models")
+	list := &approvedModels{accepted: map[string]bool{}, hash: sha256.Sum256(data)}
+	for _, model := range approved {
+		list.accepted[strings.ToLower(model.Name)] = true
+		list.accepted[modelKeyOf(model.ID)] = true
+		list.names = append(list.names, model.Name, model.ID)
 	}
 	return list, nil
 }
