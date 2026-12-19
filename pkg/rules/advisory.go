@@ -1,17 +1,19 @@
 package rules
 
+import "github.com/aiseeq/glint/pkg/rules/helpers"
+
 // thresholdRules report a size that crosses a threshold. A marker or an
 // exception of such a finding is needed on one side of the threshold and idle
 // on the other, so it is not judged stale and lends no severity.
-var thresholdRules = nameSet(
+var thresholdRules = helpers.StringSet([]string{
 	"instruction-size", "long-function", "shell-script-size", "solid-isp",
-)
+})
 
 // messageRules report form, style and process: where code lives, what it is
 // called, how it is documented, whether it repeats other code, how the
 // configuration is kept. Their findings are messages. A rule whose finding is
 // a plain defect (a request without a timeout, a broken link) stays out.
-var messageRules = nameSet(
+var messageRules = helpers.StringSet([]string{
 	// architecture and structure
 	"import-direction", "layer-violation", "python-file", "response-type-in-function", "scattered-construction",
 	// documentation and comments
@@ -40,15 +42,7 @@ var messageRules = nameSet(
 	// suppressions and exceptions
 	"broad-exclusion", "dead-config-exception", "exception-ticket-closed", "stale-suppression",
 	"suppression-without-reason",
-)
-
-func nameSet(names ...string) map[string]bool {
-	set := make(map[string]bool, len(names))
-	for _, name := range names {
-		set[name] = true
-	}
-	return set
-}
+})
 
 // IsAdvisory reports whether the findings of the rule are messages: shown
 // apart from the issues, never counted as issues and never failing a check,
