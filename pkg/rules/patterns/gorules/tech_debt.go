@@ -91,6 +91,10 @@ var unfinishedCodeWords = regexp.MustCompile(`(?i)\b(?:WIP|work[\s-]+in[\s-]+pro
 	`|\b(?:` + incompleteDataNouns + `)\s+(?:\p{L}+(?:ing|ion|ment|[tnr]ch)(?:es|s)?|(?:read|writ|build|pars|handl|rout)ers?|caches?|layouts?|paths?|flows?|modes?|pipelines?|(?:im|ex)ports?)\b` +
 	`|обработ|разбор|импорт|экспорт|додела|дописа|передела|допилить|доработ|реализ|:\s*нет(?:\P{L}|$)`)
 
+// brokenCodeNouns are the beginnings of Russian nouns about code: "сломанная"
+// before one is about the code, before any other noun about the world.
+const brokenCodeNouns = `(?:фич|функци|функционал|код(?:а|у|ом|е)?(?:\P{L}|$)|реализаци|логик|поведени|тест|сборк|исправлени|фикс|хак|костыл|обход)`
+
 // excused reports whether except takes back a match of the pattern on line.
 func (p *debtPattern) excused(line string) bool {
 	if p.except == nil || !p.except.MatchString(line) {
@@ -141,8 +145,10 @@ func (r *TechDebtRule) initPatterns() {
 		},
 		"broken_feature": {
 			// "broken pipe", "broken links" describe the world, not the code:
-			// "broken" counts as a label or next to a code noun.
-			regex:       regexp.MustCompile(`(?i)//\s*(broken\s*(?:[:!(\-—]|$)|broken\s+(?:feature|functionality|code|implementation|logic|behaviou?r|test|build|fix|hack|workaround)\b|не\s+работает|doesn.?t\s+work|сломан)`),
+			// "broken" counts as a label or next to a code noun. So does the
+			// Russian adjective "сломанный"; its short form ("сломано") says
+			// that something is broken and counts anywhere.
+			regex:       regexp.MustCompile(`(?i)//\s*(broken\s*(?:[:!(\-—]|$)|broken\s+(?:feature|functionality|code|implementation|logic|behaviou?r|test|build|fix|hack|workaround)\b|не\s+работает|doesn.?t\s+work|сломан[аоы]?(?:\P{L}|$)|сломанн\p{L}*\s*(?:[:!(\-—]|$)|сломанн\p{L}*\s+` + brokenCodeNouns + `)`),
 			severity:    core.SeverityHigh,
 			description: "Broken feature marker",
 			suggestion:  "Fix the broken feature or remove it",

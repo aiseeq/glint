@@ -27,6 +27,35 @@ n=$(agent_name "$v"); r=$(agent_kind "$v"); m=$(name_of "$v"); k=$(kind_of "$v")
 `)
 }
 
+// A comment between the arms of a case is no part of the pattern after it:
+// with one before *) the rule saw no default arm, so a marker there silenced
+// nothing and stale-suppression asked to delete it.
+func TestShellCaseDefaultInventsValueAfterComment(t *testing.T) {
+	shellWanted(t, "shell-case-default-invents-value", "lib.sh", `#!/bin/bash
+answer_kind() {
+  case "$1" in
+    # codes (2xx) of success ;; as the server sends them
+    2*) echo ok ;;
+    408|429) echo wait ;; # the server asks to come back (later)
+    5*) echo broken ;;
+
+    # anything else up to esac
+    # is worth a retry
+    *) echo wait ;; # want
+  esac
+}
+level_of() {
+  case "$1" in
+    a*) echo high ;;
+    b*) echo low ;;
+    # an unknown one is an error
+    *) echo "unknown: $1" >&2; return 1 ;;
+  esac
+}
+k=$(answer_kind "$code"); l=$(level_of "$code")
+`)
+}
+
 // Repro from a real project: grep -c "WINNER: $name" counted the wins of
 // p1 for p11 too - the name was a prefix of another.
 func TestShellGrepLabelPrefix(t *testing.T) {

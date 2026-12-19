@@ -237,6 +237,35 @@ func TestTechDebtRule_BrokenAsOrdinaryWord(t *testing.T) {
 	}
 }
 
+// "сломанный" before a noun is an ordinary adjective, as "broken" is: it marks
+// the code as a label, as a short form ("сломано") or before a noun about code.
+func TestTechDebtRule_RussianBroken(t *testing.T) {
+	rule := NewTechDebtRule()
+	for code, reported := range map[string]bool{
+		// The line goes on with the sentence of the line above.
+		"// сломанной не делает: сломала - это увидит проверка.": false,
+		"// Сломанный файл настроек письмо не держит.":           false,
+		"// сломанные ссылки уходят автору отчётом":              false,
+		"// сломано": true,
+		"// Сломано: отдаёт старые строки":      true,
+		"// сломан после перехода на новый API": true,
+		"// сломана, чинить вместе с импортом":  true,
+		"// сломанная функция, не звать":        true,
+		"// СЛОМАННЫЙ КОД":                      true,
+		"// сломанная логика отбора":            true,
+		"// сломанное: отбор по дате":           true,
+		"// не работает с новым API":            true,
+	} {
+		violations := rule.AnalyzeFile(createTechDebtContext(t, "backend/service.go", code))
+		if !reported {
+			assert.Empty(t, violations, code)
+			continue
+		}
+		require.Len(t, violations, 1, code)
+		assert.Equal(t, "broken_feature", violations[0].Context["pattern"], code)
+	}
+}
+
 // "incomplete" and its Russian "незаверш..." also describe data or input;
 // followed by a noun about data or as part of a name they mark nothing, any
 // other use is still a marker. "в работе" marks work only as a label.

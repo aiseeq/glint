@@ -107,7 +107,10 @@ func (r *shellCaptureRule) ResetState() { r.captured = make(map[string]bool) }
 var (
 	positionalCase = regexp.MustCompile(`\bcase\s+"?\$\{?[1-9][}"\s]`)
 	caseArm        = regexp.MustCompile(`^\s*\(?([^()]+)\)\s*(.*)$`)
-	failsArm       = regexp.MustCompile(`>&2|\b(?:exit|return)\s+[1-9]|\bfail\w*|\berror\b|\bdie\b`)
+	// armComment is a comment before a case arm: on a line of its own or
+	// after the ;; of the arm above.
+	armComment = regexp.MustCompile(`(?m)(^|;;)([ \t]*#[^\n]*)`)
+	failsArm   = regexp.MustCompile(`>&2|\b(?:exit|return)\s+[1-9]|\bfail\w*|\berror\b|\bdie\b`)
 )
 
 // caseArmText is one arm of a case: its patterns, its commands and the offset
@@ -126,6 +129,15 @@ func caseArms(text string) []caseArmText {
 		return nil
 	}
 	body := text[start[1]:]
+	// Spaces of the same length in place of comments keep the offsets; a
+	// comment left in the text would become part of the next arm's pattern.
+	body = armComment.ReplaceAllStringFunc(body, func(m string) string {
+		separator := ""
+		if strings.HasPrefix(m, ";;") {
+			separator = ";;"
+		}
+		return separator + strings.Repeat(" ", len(m)-len(separator))
+	})
 	if end := regexp.MustCompile(`\besac\b`).FindStringIndex(body); end != nil {
 		body = body[:end[0]]
 	}

@@ -546,6 +546,37 @@ func TestStaleSuppressionJudgesHashCommentMarkers(t *testing.T) {
 	assert.ElementsMatch(t, []string{"deploy.sh:3", "deploy.sh:8", ".github/workflows/ci.yml:2"}, foundAt(stale))
 }
 
+// A marker above the *) arm of a case silences the finding there and is in
+// use; above an arm that reports nothing it is stale.
+func TestStaleSuppressionJudgesMarkersBetweenCaseArms(t *testing.T) {
+	const rule = "shell-case-default-invents-value"
+	script := func(fallback string) string {
+		return `#!/usr/bin/env bash
+answer_kind() {
+    case "$1" in
+        [23][0-9][0-9]) echo ok ;;
+        408|425|429) echo wait ;;
+        [45][0-9][0-9]) echo broken ;;
+        # ` + rule + `: safe — an unlisted code is retried as a lost answer
+        *) ` + fallback + ` ;;
+    esac
+}
+k=$(answer_kind "$code")
+`
+	}
+	for fallback, want := range map[string][]string{
+		"echo wait":                             nil,
+		`echo "unknown code: $1" >&2; return 1`: {"answer.sh:7"},
+	} {
+		root := t.TempDir()
+		writeModuleFile(t, root, "go.mod", "module example.com/check\n\ngo 1.24\n")
+		writeModuleFile(t, root, "answer.sh", script(fallback))
+		findings, stale := analyzeWithRules(t, root, nil, rule, "stale-suppression")
+		assert.Empty(t, foundAt(findings), fallback)
+		assert.Equal(t, want, foundAt(stale), fallback)
+	}
+}
+
 // A marker in embedded script (a multi-line quote, a heredoc body, a block
 // scalar) covers the next line only while it is still in that script: the
 // line after the closing quote or the terminator is the outer file's, and a
