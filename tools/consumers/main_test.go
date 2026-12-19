@@ -1470,6 +1470,25 @@ func TestHostPathsTakeTheConfigGlintOnTheHostReads(t *testing.T) {
 	}
 }
 
+// The list names absolute paths for the host: a relative tickets_dir is an
+// error rather than a path of nobody knows which directory, an absolute one is
+// named clean.
+func TestUserTicketsDirNamesAnAbsolutePath(t *testing.T) {
+	for _, tc := range []struct{ dir, want string }{
+		{"notes/tickets", ""},
+		{"/srv/a/../tickets/", "/srv/tickets"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("tickets_dir: "+tc.dir+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := userTicketsDir(path)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("userTicketsDir of %q = %q, %v; want %q", tc.dir, got, err, tc.want)
+		}
+	}
+}
+
 // -via with -host-paths writes the list for the same -config, -old, -new and
 // -only as the comparison gets, before graft sends it: worker pc reads the
 // file when graft starts the step.

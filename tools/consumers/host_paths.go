@@ -13,7 +13,6 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"golang.org/x/mod/modfile"
-	"gopkg.in/yaml.v3"
 )
 
 // maxHostPaths is the most entries worker pc takes from WORKER_PC_TREES.
@@ -194,26 +193,17 @@ func goWorkUses(target, top string) ([]string, error) {
 // the key is missing. glint reads it as it is, so a relative one cannot be
 // named for the host.
 func userTicketsDir(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
+	dir, err := core.UserConfigTicketsDir(path)
 	if err != nil {
-		return "", fmt.Errorf("read glint user config %s: %w", path, err)
+		return "", fmt.Errorf("find the tickets directory: %w", err)
 	}
-	var cfg struct {
-		TicketsDir string `yaml:"tickets_dir"`
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return "", fmt.Errorf("parse glint user config %s: %w", path, err)
-	}
-	if cfg.TicketsDir != "" && !filepath.IsAbs(cfg.TicketsDir) {
-		return "", fmt.Errorf("%s: tickets_dir %q is not an absolute path", path, cfg.TicketsDir)
-	}
-	if cfg.TicketsDir == "" {
+	if dir == "" {
 		return "", nil
 	}
-	return filepath.Clean(cfg.TicketsDir), nil
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("%s: tickets_dir %q is not an absolute path", path, dir)
+	}
+	return filepath.Clean(dir), nil
 }
 
 // foldNestedPaths drops duplicates and every path inside another one.

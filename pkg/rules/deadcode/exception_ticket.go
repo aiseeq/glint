@@ -15,7 +15,6 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
-	"gopkg.in/yaml.v3"
 )
 
 func init() { rules.Register(NewExceptionTicketClosedRule()) }
@@ -66,21 +65,11 @@ func ticketsDirectory() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find glint user config directory: %w", err)
 	}
-	configPath := filepath.Join(configDir, "glint", "config.yaml")
-	data, err := os.ReadFile(configPath)
+	dir, err := core.UserConfigTicketsDir(filepath.Join(configDir, "glint", "config.yaml"))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", nil
-		}
-		return "", fmt.Errorf("read glint user config %q: %w", configPath, err)
+		return "", fmt.Errorf("find the tickets directory: %w", err)
 	}
-	var config struct {
-		TicketsDir string `yaml:"tickets_dir"`
-	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return "", fmt.Errorf("parse glint user config %q: %w", configPath, err)
-	}
-	return config.TicketsDir, nil
+	return dir, nil
 }
 
 type ticketStatusData struct {
