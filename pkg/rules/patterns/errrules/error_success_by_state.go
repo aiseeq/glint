@@ -54,6 +54,20 @@ func NewErrorSuccessByStateRule() *ErrorSuccessByStateRule {
 	)}
 }
 
+// ReportsOn reports whether the rule can report on this file: Go outside tests.
+func (r *ErrorSuccessByStateRule) ReportsOn(ctx *core.FileContext) bool {
+	return ctx.IsGoFile() && !ctx.IsTestFile()
+}
+
+// NeedsTypedGoProject asks for Go types: the type of a result and the value of
+// an exit constant tell a failure from an answer.
+func (r *ErrorSuccessByStateRule) NeedsTypedGoProject(files []*core.FileContext) bool {
+	return slices.ContainsFunc(files, r.ReportsOn)
+}
+
+// TypedGoProjectImports lists no extra imports: the types of each file's own package are enough.
+func (r *ErrorSuccessByStateRule) TypedGoProjectImports() []string { return nil }
+
 // AnalyzeFile reports the success returns of error branches decided by state.
 func (r *ErrorSuccessByStateRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	if !ctx.HasGoAST() || ctx.IsTestFile() {
@@ -188,14 +202,21 @@ func successReturn(body *ast.BlockStmt) *ast.ReturnStmt {
 
 // tellsFailure reports a return whose results before the nil error hold an
 // integer that tells the failure: computed from the error of the branch, or an
-// exit code other than zero. A text with the error in it is an answer.
+// exit code other than zero. A text with the error in it is an answer. In a
+// package without type information such a return is left unjudged.
 func tellsFailure(info *types.Info, results *ast.FieldList, branch *ast.IfStmt, ret *ast.ReturnStmt, derived map[string]bool) bool {
-	fromErr := maps.Clone(derived)
+	if info == nil {
+		return len(ret.Results) > 1
+	}
+	fromErr := map[string]bool{}
 	for _, operand := range patternkit.FlattenAnd(branch.Cond) {
 		// The nearest nil check names the error this branch answers for.
 		if nested := patternkit.ErrNilCheckName(operand); nested != "" {
-			fromErr = map[string]bool{nested: true}
+			fromErr[nested] = true
 		}
+	}
+	if len(fromErr) == 0 {
+		fromErr = maps.Clone(derived)
 	}
 	for _, stmt := range branch.Body.List {
 		markErrDerived(stmt, fromErr)
@@ -212,7 +233,7 @@ func tellsFailure(info *types.Info, results *ast.FieldList, branch *ast.IfStmt, 
 			}
 			result := ret.Results[index]
 			index++
-			if !mayBeInteger(info, field.Type) {
+			if !isIntegerType(info.TypeOf(field.Type)) {
 				continue
 			}
 			for source := range fromErr {
@@ -228,59 +249,25 @@ func tellsFailure(info *types.Info, results *ast.FieldList, branch *ast.IfStmt, 
 	return false
 }
 
-// failedExitCode reports an exit code other than zero: the constant or the
-// named result it is returned as says it is an exit code; any other number may
-// be a count. A value that is not known, as in an analysis without types, is
-// judged by its name.
-func failedExitCode(info *types.Info, result ast.Expr, resultName string) bool {
-	result = ast.Unparen(result)
-	name := helpers.ExprName(result)
-	var value constant.Value
-	if info != nil {
-		value = info.Types[result].Value
-	}
-	if lit, ok := result.(*ast.BasicLit); ok && value == nil {
-		value = constant.MakeFromLiteral(lit.Value, lit.Kind, 0)
-	}
-	if value != nil {
-		return value.Kind() == constant.Int && constant.Sign(value) != 0 && (namesExitCode(resultName) || namesExitCode(name))
-	}
-	return namesExitCode(name) && !namesSuccess(name)
-}
-
-// mayBeInteger reports an integer type, or a named type of unknown kind in an
-// analysis without types.
-func mayBeInteger(info *types.Info, expr ast.Expr) bool {
-	var typ types.Type
-	if info != nil {
-		typ = info.TypeOf(expr)
-	}
+// isIntegerType reports an integer type, a named one included.
+func isIntegerType(typ types.Type) bool {
 	if typ == nil {
-		switch expr := ast.Unparen(expr).(type) {
-		case *ast.SelectorExpr:
-			return true
-		case *ast.Ident:
-			builtin := types.Universe.Lookup(expr.Name)
-			if builtin == nil {
-				return true
-			}
-			typ = builtin.Type()
-		default:
-			return false
-		}
+		return false
 	}
 	basic, ok := typ.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsInteger != 0
 }
 
+// failedExitCode reports an integer constant other than zero that the constant
+// itself or the named result it is returned as calls an exit code; any other
+// number may be a count, and a variable may hold zero.
+func failedExitCode(info *types.Info, result ast.Expr, resultName string) bool {
+	value := info.Types[result].Value
+	return value != nil && constant.Sign(value) != 0 &&
+		(namesExitCode(resultName) || namesExitCode(helpers.ExprName(ast.Unparen(result))))
+}
+
 // namesExitCode reports a name of a process exit code: exitUsage, exitCode.
 func namesExitCode(name string) bool {
 	return slices.Contains(helpers.IdentifierWords(name), "exit")
-}
-
-// namesSuccess reports a name that says the exit code is zero: exitOK.
-func namesSuccess(name string) bool {
-	return slices.ContainsFunc(helpers.IdentifierWords(name), func(word string) bool {
-		return slices.Contains([]string{"ok", "success", "zero", "clean", "none", "done"}, word)
-	})
 }
