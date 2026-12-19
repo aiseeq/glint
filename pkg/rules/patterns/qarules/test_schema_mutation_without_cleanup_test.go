@@ -439,6 +439,35 @@ func TestHelper(t *testing.T) {
 	db.Exec("CREATE TABLE session (id text)")
 }
 `,
+		"dbtest/dbtest.go": `package dbtest
+
+import "testing"
+
+func Open(t testing.TB) *sql.DB {
+	db, _ := sql.Open("sqlite", ":memory:")
+	return db
+}
+`,
+		"store/store.go": `package store
+
+func Open(dsn string) *sql.DB {
+	if dsn == "" {
+		db, _ := sql.Open("sqlite", ":memory:")
+		return db
+	}
+	db, _ := sql.Open("postgres", dsn)
+	return db
+}
+`,
+		"cache/package_test.go": `package cache
+
+import "testing"
+
+func TestHelperPackage(t *testing.T) {
+	db := dbtest.Open(t)
+	db.Exec("CREATE TABLE session (id text)")
+}
+`,
 		"shared/shared_test.go": `package shared
 
 import "testing"
@@ -452,6 +481,16 @@ func TestSharedFile(t *testing.T) {
 
 func TestServer(t *testing.T) {
 	db, err := sql.Open("postgres", dsn(t.TempDir()))
+	db.Exec("CREATE TABLE session (id text)")
+}
+
+func TestSystemTempDir(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(os.TempDir(), "payprov.db"))
+	db.Exec("CREATE TABLE session (id text)")
+}
+
+func TestProductionFallback(t *testing.T) {
+	db := store.Open(sharedDSN)
 	db.Exec("CREATE TABLE session (id text)")
 }
 `,
@@ -468,5 +507,5 @@ func TestServer(t *testing.T) {
 			found = append(found, v.Message[:strings.Index(v.Message, " changes")])
 		}
 	}
-	assert.Equal(t, []string{"Test 'TestSharedFile'", "Test 'TestServer'"}, found)
+	assert.Equal(t, []string{"Test 'TestSharedFile'", "Test 'TestServer'", "Test 'TestSystemTempDir'", "Test 'TestProductionFallback'"}, found)
 }

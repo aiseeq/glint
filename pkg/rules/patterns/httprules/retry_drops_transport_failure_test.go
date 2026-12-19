@@ -82,6 +82,33 @@ func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
 `,
 		},
 		{
+			name: "pause of an alias type is not a status",
+			code: `package client
+
+import (
+	"context"
+	"time"
+)
+
+type Pause = time.Duration
+
+func (c *Client) once(ctx context.Context, url string) ([]byte, Pause, error) { return nil, 0, nil }
+
+func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
+	for {
+		body, wait, err := c.once(ctx, url)
+		if err == nil {
+			return body, nil
+		}
+		if wait < 0 {
+			return nil, err
+		}
+		sleep(max(wait, time.Second))
+	}
+}
+`,
+		},
+		{
 			// Repro (projectA, 2026-09): the loop retried a "slow down" answer
 			// and returned on a TLS handshake timeout, where statusCode is 0.
 			name: "loop returns on every status but the one it retries",

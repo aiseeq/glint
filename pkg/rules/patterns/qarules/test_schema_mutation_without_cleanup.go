@@ -88,9 +88,11 @@ func (r *TestSchemaMutationWithoutCleanupRule) addDisposableLibraries(file *ast.
 }
 
 // UseProjectFiles finds the helpers that give each test a database of its
-// own: a function that runs CREATE DATABASE and registers t.Cleanup, one that
-// opens a sqlite database of the test (opensTemporarySQLite), a function of a known library that does (disposableDatabaseLibraries), and
-// the functions that reach one through calls by name.
+// own: a function that runs CREATE DATABASE and registers t.Cleanup, a test
+// helper that opens a sqlite database of the test (opensTemporarySQLite), a
+// function of a known library that does (disposableDatabaseLibraries), and the
+// functions that reach one through calls by name. Production code that falls
+// back to a database in memory is not a helper: it opens the shared one too.
 func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.FileContext) {
 	r.ResetState()
 	calls := make(map[string][]string)
@@ -100,13 +102,14 @@ func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.Fil
 		}
 		pkg := ctx.GoAST.Name.Name
 		r.addDisposableLibraries(ctx.GoAST)
+		helpers := ctx.IsTestFile() || len(testingImportNames(ctx.GoAST)) > 0
 		for _, decl := range ctx.GoAST.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || fn.Recv != nil {
 				continue
 			}
 			key := pkg + "." + fn.Name.Name
-			if createsDatabase(fn.Body) && registersTestCleanup(fn.Body) || opensTemporarySQLite(fn.Body) {
+			if createsDatabase(fn.Body) && registersTestCleanup(fn.Body) || helpers && opensTemporarySQLite(fn.Body) {
 				r.disposable[key] = true
 			}
 			calls[key] = calledFuncKeys(fn.Body, pkg)
