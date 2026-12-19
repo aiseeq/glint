@@ -1552,6 +1552,9 @@ func TestCachedRunIsSkippedWhenTheCacheKeysDiffer(t *testing.T) {
 		{"old key unknown", "", "rule fingerprints (core bbb)", false},
 	} {
 		for _, policy := range []string{"on", "off"} {
+			// Without the tool caches the new glint has not run with its
+			// cache on yet, so the cached run is never a repetition.
+			skipped := tc.skipped && policy == "on"
 			t.Run(tc.name+" tool caches "+policy, func(t *testing.T) {
 				t.Setenv("XDG_CACHE_HOME", t.TempDir())
 				t.Chdir(t.TempDir())
@@ -1573,11 +1576,11 @@ func TestCachedRunIsSkippedWhenTheCacheKeysDiffer(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantRuns := "alpha\nbeta\n"
-				if tc.skipped {
+				if skipped {
 					wantRuns = ""
 				}
 				said := strings.Count(stdout.String(), ": cached run skipped: the new glint cannot read the old one's result cache ("+tc.oldKey+" against "+tc.newKey+")\n")
-				if code != 0 || string(data) != wantRuns || (said == 2) != tc.skipped || (said == 0) == tc.skipped {
+				if code != 0 || string(data) != wantRuns || (said == 2) != skipped || (said == 0) == skipped {
 					t.Fatalf("code %d, runs on the old cache %q (want %q), skips said %d, stdout %q, stderr %q", code, data, wantRuns, said, stdout.String(), stderr.String())
 				}
 			})

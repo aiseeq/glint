@@ -518,14 +518,11 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped (the old glint does not know the rules)\n", name)
 		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
 	}
+	// The key names the result cache files, so with another key the cached run
+	// would reuse no findings and repeat the run above. A run with --no-cache
+	// names no key: then the cached run goes on, the only one of the new glint
+	// with its caches on, and over the answers of tools the old one kept.
 	oldKey, newKey := cacheKey(oldReport), cacheKey(newReport)
-	if oldKey != "" && noCache {
-		if newKey, err = askCacheKey(newAbs, cacheBase); err != nil {
-			_, _ = fmt.Fprintf(stderr, "%s (cached new): the cached run goes on, as the new glint's cache key is not known: %s\n", name, err)
-		}
-	}
-	// The key names the cache files, so with another key the cached run would
-	// reuse nothing and prove nothing.
 	if oldKey != "" && newKey != "" && oldKey != newKey {
 		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped: the new glint cannot read the old one's result cache (%s against %s)\n", name, oldKey, newKey)
 		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
@@ -573,30 +570,6 @@ func cacheKey(report string) string {
 		}
 	}
 	return ""
-}
-
-// askCacheKey runs bin with the cache on over an empty module for its key.
-func askCacheKey(bin, cacheBase string) (key string, err error) {
-	dir, err := os.MkdirTemp(cacheBase, "consumers-key-")
-	if err != nil {
-		return "", fmt.Errorf("create a module to ask for the key: %w", err)
-	}
-	defer func() {
-		if removeErr := os.RemoveAll(dir); removeErr != nil {
-			err = errors.Join(err, fmt.Errorf("remove the module asked for the key: %w", removeErr))
-		}
-	}()
-	module, cache := filepath.Join(dir, "module"), filepath.Join(dir, "cache")
-	for _, path := range []string{module, cache} {
-		if err := os.Mkdir(path, 0o700); err != nil {
-			return "", fmt.Errorf("create a module to ask for the key: %w", err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module probe\n"), 0o600); err != nil {
-		return "", fmt.Errorf("create a module to ask for the key: %w", err)
-	}
-	_, report, err := runGlint(bin, module, "", "", cache, true)
-	return cacheKey(report), err
 }
 
 // cacheReuse is what a run took from the result cache, summed over the roots
