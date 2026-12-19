@@ -182,15 +182,32 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"directive after others": {rc, "# shellcheck disable=SC2034 source=\"my env.sh\"\n. \"$FILE\"", "bin/my env.sh"},
 		"search directory":       {"external-sources=true\nsource-path=lib\n", `. env.sh`, "lib/env.sh"},
 		"search directory above": {"external-sources=true\nsource-path=SCRIPTDIR/../lib\n", `. env.sh`, "lib/env.sh"},
+		"options":                {rc, `. -p lib env.sh`, "bin/env.sh"},
+		"escaped command":        {rc, `\. ./env.sh`, "bin/env.sh"},
+		"no blank before":        {rc, `case "$1" in *)source ./env.sh;; esac`, "bin/env.sh"},
+		"continued command":      {rc, "source\\\n ./env.sh", "bin/env.sh"},
+		"empty quotes":           {rc, `. """"$DIR/env.sh`, "bin/env.sh"},
+		"quoted directory":       {"external-sources=true\nsource-path='my lib'\n", `. env.sh`, "my lib/env.sh"},
+		"beside the script":      {"external-sources=true\n", `. SCRIPTDIR/env.sh`, "bin/env.sh"},
+		"configured file":        {"external-sources=true\nsource=lib/env.sh\n", `. "$FILE"`, "lib/env.sh"},
+		"absolute in the root":   {rc, `. /lib9/env.sh`, "lib9/env.sh"},
+		"absolute in a place":    {"external-sources=true\nsource-path=rootfs\n", `. /lib9/env.sh`, "rootfs/lib9/env.sh"},
+		"outside the project":    {rc, `. ../../shared/env.sh`, "../shared/env.sh"},
+		"place outside":          {"external-sources=true\nsource-path=../shared\n", `. env.sh`, "../shared/env.sh"},
+		"out of a place":         {"external-sources=true\nsource-path=bin\n", `. ../lib/env.sh`, "lib/env.sh"},
+		"installed library":      {"external-sources=true\nsource-path=node_modules\n", `. env.sh`, "node_modules/env.sh"},
 		"directive directory":    {rc, "# shellcheck source-path=lib\n. ./env.sh", "lib/env.sh"},
 		"project root":           {rc, `. "$ROOT/lib/env.sh"`, "lib/env.sh"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := shellcheckProject(t, map[string]string{
+			root := filepath.Join(shellcheckProject(t, nil), "project")
+			for file, content := range map[string]string{
 				".shellcheckrc": tc.rc,
 				"bin/run.sh":    "#!/bin/bash\n" + tc.source + "\necho \"$target\"\n",
 				tc.file:         "#!/bin/bash\n# shellcheck disable=SC2034\ntarget=prod\n",
-			})
+			} {
+				patterntest.WriteProjectFile(t, root, file, content)
+			}
 			require.NotContains(t, strings.Join(shellcheckFindings(t, root, "bin/run.sh"), " "), "SC2154", "shellcheck does not follow this form")
 			patterntest.WriteProjectFile(t, root, tc.file, "#!/bin/bash\n# shellcheck disable=SC2034\nother=prod\n")
 			assert.Contains(t, strings.Join(shellcheckFindings(t, root, "bin/run.sh"), " "), "SC2154")
@@ -228,35 +245,107 @@ func TestShellcheckCacheFollowsItsOtherConfiguration(t *testing.T) {
 	assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
 }
 
-// What the key cannot name leaves the answer out of the cache: search
-// directories of SHELLCHECK_OPTS or outside the project, and the files of a
-// script the bash grammar does not take.
-func TestShellcheckCacheSkipsWhatTheKeyCannotName(t *testing.T) {
-	for name, tc := range map[string]struct{ options, rc, script string }{
-		"options":           {"-x -P ../LIB", "", ". ./env.sh"},
-		"directory above":   {"", "external-sources=true\nsource-path=../LIB\n", ". env.sh"},
-		"absolute":          {"", "external-sources=true\nsource-path=\"BASE/LIB\"\n", ". env.sh"},
-		"above the script":  {"", "external-sources=true\nsource-path=SCRIPTDIR/../LIB\n", ". env.sh"},
-		"linked directory":  {"", "external-sources=true\nsource-path=link\n", ". env.sh"},
-		"directive":         {"", "external-sources=true\n", "# shellcheck source-path=../LIB\n. ./env.sh"},
-		"installed library": {"", "external-sources=true\nsource-path=node_modules\n", ". env.sh"},
+// What a place holds is an input, not only the text of the files: a symlink led
+// elsewhere and a directory that appears on the way change the answer.
+func TestShellcheckCacheFollowsWherePathsLead(t *testing.T) {
+	link := func(t *testing.T, root, name, to string) {
+		path := filepath.Join(root, name)
+		require.NoError(t, os.RemoveAll(path))
+		require.NoError(t, os.Symlink(to, path))
+	}
+	found := "medium run.sh:5 SC2154"
+	for name, tc := range map[string]struct {
+		rc, source string
+		change     func(t *testing.T, root string)
+		want       []string
+	}{
+		"linked place":     {"source-path=current\n", ". env.sh", func(t *testing.T, root string) { link(t, root, "current", "r2") }, []string{found}},
+		"linked directory": {"", ". ./r2/env.sh\n. ./current/env.sh", func(t *testing.T, root string) { link(t, root, "current", "r2") }, []string{"medium run.sh:6 SC2154"}},
+		"above a link":     {"", ". ./current/../env.sh", func(t *testing.T, root string) { link(t, root, "current", "deep/r1") }, nil},
+		"new directory":    {"", ". ./gen/../r1/env.sh", func(t *testing.T, root string) { require.NoError(t, os.Mkdir(filepath.Join(root, "gen"), 0o755)) }, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			base := shellcheckProject(t, nil)
-			root := filepath.Join(base, "project")
-			lib := filepath.Join(base, "lib")
-			if name == "installed library" {
-				lib = filepath.Join(root, "node_modules")
+			root := shellcheckProject(t, map[string]string{
+				".shellcheckrc":  "external-sources=true\n" + tc.rc,
+				"run.sh":         "#!/bin/bash\n# header\n\n" + tc.source + "\necho \"$target\"\n",
+				"r1/env.sh":      "target=prod\n",
+				"r2/env.sh":      "other=prod\n",
+				"deep/env.sh":    "target=prod\n",
+				"deep/r1/env.sh": "target=prod\n",
+			})
+			link(t, root, "current", "r1")
+			before := shellcheckFindings(t, root, "run.sh")
+			tc.change(t, root)
+			require.NotEqual(t, before, tc.want, "the change is not one shellcheck answers differently")
+			assert.Equal(t, tc.want, shellcheckFindings(t, root, "run.sh"))
+		})
+	}
+}
+
+// A file shellcheck cannot read is one it does not follow, and once it can, the
+// answer is another. A file of the same name elsewhere is not its business.
+func TestShellcheckCacheOfAnUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	root := shellcheckProject(t, map[string]string{
+		".shellcheckrc":   "external-sources=true\nsource-path=SCRIPTDIR\n",
+		"bin/run.sh":      "#!/bin/bash\n. ./env.sh\necho \"$target\"\n",
+		"bin/env.sh":      "target=prod\n",
+		"data/pg/env.sh":  "target=prod\n",
+		"locked/skip.txt": "",
+	})
+	for _, name := range []string{"bin/env.sh", "data/pg/env.sh", "locked"} {
+		path := filepath.Join(root, name)
+		require.NoError(t, os.Chmod(path, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o755)) })
+	}
+	assert.Equal(t, []string{"medium bin/run.sh:3 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
+	require.NoError(t, os.Chmod(filepath.Join(root, "bin", "env.sh"), 0o644))
+	assert.Empty(t, shellcheckFindings(t, root, "bin/run.sh"))
+}
+
+// What the key cannot name leaves the answer out of the cache: the search
+// directories of SHELLCHECK_OPTS, and the files of a script, or of a file it
+// sources, that the bash grammar does not take.
+func TestShellcheckCacheSkipsWhatTheKeyCannotName(t *testing.T) {
+	answer := func(code int) string {
+		return fmt.Sprintf(`{"comments":[{"file":"'"$3"'","line":1,"column":1,"level":"error","code":%d,"message":"m"}]}`, code)
+	}
+	for name, tc := range map[string]struct {
+		options, script, sourced string
+		cached                   bool
+	}{
+		"options":                   {options: "-x -P ../lib", script: ". ./env.sh"},
+		"script does not parse":     {script: "if . ./env.sh; then"},
+		"sourced does not parse":    {script: ". ./env.sh", sourced: "if source x; then"},
+		"neither sources a file":    {script: "if true; then", cached: true},
+		"sourced file names no one": {script: ". ./env.sh", sourced: "if true; then", cached: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := shellcheckProject(t, map[string]string{"run.sh": "#!/bin/bash\n" + tc.script + "\n", "env.sh": tc.sourced + "\n"})
+			t.Setenv("SHELLCHECK_OPTS", tc.options)
+			content, err := os.ReadFile(filepath.Join(root, "run.sh"))
+			require.NoError(t, err)
+			ctx, err := core.NewFileContextChecked(filepath.Join(root, "run.sh"), root, content, core.DefaultConfig())
+			require.NoError(t, err)
+			// shellcheck's answer changes though nothing the key names does.
+			rule := NewShellcheckRule()
+			_, err = rule.version()
+			require.NoError(t, err)
+			rule.program = filepath.Join(t.TempDir(), "shellcheck")
+			var got []string
+			for _, code := range []int{1, 2} {
+				require.NoError(t, os.WriteFile(rule.program, []byte("#!/bin/sh\necho '"+answer(code)+"'\n"), 0o755))
+				for _, v := range rule.AnalyzeFile(ctx) {
+					got = append(got, v.Message)
+				}
 			}
-			fill := strings.NewReplacer("LIB", "lib", "BASE", base)
-			patterntest.WriteProjectFile(t, root, ".shellcheckrc", fill.Replace(tc.rc))
-			patterntest.WriteProjectFile(t, root, "run.sh", "#!/bin/bash\n"+fill.Replace(tc.script)+"\necho \"$target\"\n")
-			patterntest.WriteProjectFile(t, lib, "env.sh", "target=prod\n")
-			require.NoError(t, os.Symlink(lib, filepath.Join(root, "link")))
-			t.Setenv("SHELLCHECK_OPTS", fill.Replace(tc.options))
-			require.Empty(t, shellcheckFindings(t, root, "run.sh"), "shellcheck does not follow this form")
-			patterntest.WriteProjectFile(t, lib, "env.sh", "other=prod\n")
-			assert.Contains(t, strings.Join(shellcheckFindings(t, root, "run.sh"), " "), "SC2154")
+			want := []string{"SC1: m", "SC2: m"}
+			if tc.cached {
+				want[1] = want[0]
+			}
+			assert.Equal(t, want, got)
 		})
 	}
 }
