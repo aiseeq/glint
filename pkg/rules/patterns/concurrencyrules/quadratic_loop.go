@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -266,13 +267,13 @@ func (r *QuadraticLoopRule) analyzeFrontend(ctx *core.FileContext) []*core.Viola
 
 	for i := 0; i < len(ctx.Lines); i++ {
 		line := ctx.Lines[i]
-		// Only a scan that opens a block can contain another one. A chain —
-		// items.map(...).filter(...) — walks the result of the previous step,
-		// and a second statement further down is a separate pass, not a nested
-		// one.
+		// Only a scan that holds the block it opens can contain another one. A
+		// chain — items.map(...).filter(...) — walks the result of the previous
+		// step, and a second statement further down is a separate pass, not a
+		// nested one.
 		collection, scans := "", false
 		if strings.HasSuffix(strings.TrimSpace(line), "{") {
-			collection, scans = frontendScanned(line)
+			collection, scans = frontendBlockScan(line, src.Code[i])
 		}
 		if scans {
 			block, end, closed := patternkit.JsBlockAt(src, i, 0)
@@ -338,6 +339,47 @@ func frontendScanned(line string) (string, bool) {
 		collection = match[2]
 	}
 	return collection, collection != ""
+}
+
+// frontendLoopHead matches the head of a loop, whose body repeats whatever the
+// head walks over.
+var frontendLoopHead = regexp.MustCompile(`\b(?:for|while)\b`)
+
+// frontendBlockScan returns the collection walked by the scan that holds the
+// block a line ends with: a loop over it or with a scan in its head, or a call
+// whose parenthesis is still open there. The scan of a condition, as in
+// if (items.some(ok)) {, is over before its block starts. code is the line
+// with its literals masked.
+func frontendBlockScan(line, code string) (string, bool) {
+	if !helpers.ContainsAny(line, frontendScanNeedles) {
+		return "", false
+	}
+	if frontendLoopHead.MatchString(code) {
+		return frontendScanned(line)
+	}
+	for _, at := range frontendScanStart.FindAllStringSubmatchIndex(code, -1) {
+		if chainCallOpen(code[at[1]-1:]) {
+			return code[at[4]:at[5]], true
+		}
+	}
+	return "", false
+}
+
+// chainCallOpen reports whether the call that code starts with, or a call
+// chained to its result, is still open where code ends.
+func chainCallOpen(code string) bool {
+	depth := 0
+	for _, c := range code {
+		switch {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case depth == 0 && c != '.' && c != '_' && !unicode.IsLetter(c):
+			return false
+		}
+	}
+	return depth > 0
 }
 
 // frontendNestedScan reports whether the block walks the same collection again,
