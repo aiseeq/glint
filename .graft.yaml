@@ -81,6 +81,7 @@ tasks:
     # The release runs every check first (all: fmt, vet, lint, tests, race,
     # glint on itself); a check the tree already passed is skipped (cache).
     deps: [all]
+    heavy: true
     run:
       # A reminder, not a check: it never stops the install, and it is one
       # line of text, so it does not wait for a heavy slot.
