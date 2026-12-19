@@ -74,19 +74,21 @@ const (
 
 // CLI flags
 var (
-	flagChdir       []string
-	flagCategory    string
-	flagRules       []string
-	flagMinSeverity string
-	flagOutput      string
-	flagVerbose     bool
-	flagDebug       bool
-	flagNoColor     bool
-	flagTolerant    bool
-	flagJobs        int
-	flagTiming      bool
-	flagCPUProfile  string
-	flagNoCache     bool
+	flagChdir         []string
+	flagCategory      string
+	flagRules         []string
+	flagMinSeverity   string
+	flagOutput        string
+	flagVerbose       bool
+	flagDebug         bool
+	flagNoColor       bool
+	flagTolerant      bool
+	flagJobs          int
+	flagTiming        bool
+	flagCPUProfile    string
+	flagNoCache       bool
+	flagBaseline      string
+	flagWriteBaseline string
 	// Fix command flags
 	flagDryRun   bool
 	flagForce    bool
@@ -258,6 +260,8 @@ func init() {
 	checkCmd.Flags().BoolVar(&flagTolerant, "tolerate-broken-packages", false, "Analyze packages that type-check and report the ones that do not, instead of failing (for trees that do not compile as a whole)")
 	checkCmd.Flags().BoolVar(&flagTiming, "timing", false, "Report per-rule timings to stderr; on Ctrl+C also names the rule and file still running")
 	checkCmd.Flags().StringVar(&flagCPUProfile, "cpuprofile", "", "Write a CPU profile of the run to this file (go tool pprof)")
+	checkCmd.Flags().StringVar(&flagBaseline, "baseline", "", "Report only the findings beyond the accepted ones listed in this file")
+	checkCmd.Flags().StringVar(&flagWriteBaseline, "write-baseline", "", "Write the findings of this run to this file as the accepted ones")
 	checkCmd.Flags().BoolVar(&flagNoCache, "no-cache", false, "Analyze every file instead of reusing the findings of unchanged files from the previous run (GLINT_CACHE_DIR, an absolute path, moves the result cache)")
 
 	// Rules command flags
@@ -585,6 +589,11 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 	journal.Root = journalRoot(roots)
 
 	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
+	if flagBaseline != "" || flagWriteBaseline != "" {
+		if findings.baseline, err = newBaseline(flagBaseline); err != nil {
+			return err
+		}
+	}
 	// Roots of one Go module share its typed load.
 	loader := core.NewGoProjectLoader()
 	analyzedFiles := make(map[string]struct{})
@@ -661,7 +670,10 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return err
 		}
-		issues := findings.addShown(projectRoot, violations.BySeverity(minSeverity))
+		issues, err := findings.addShown(projectRoot, violations.BySeverity(minSeverity))
+		if err != nil {
+			return err
+		}
 		failOn, err := cfg.GetFailOn()
 		if err != nil {
 			return err
@@ -703,6 +715,14 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 			return err
 		}
 		return panics
+	}
+	if flagBaseline != "" {
+		fmt.Fprintln(os.Stderr, findings.baseline.summary(flagBaseline))
+	}
+	if flagWriteBaseline != "" {
+		if err := findings.baseline.write(flagWriteBaseline); err != nil {
+			return err
+		}
 	}
 
 	if failed {
@@ -813,15 +833,9 @@ func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExcepti
 	if len(configs) == 0 {
 		return false, nil
 	}
-	// The roots are resolved through symlinks (resolvePath), so is the
-	// directory the names are relative to.
-	cwd, err := os.Getwd()
+	base, err := resolvedWorkingDir()
 	if err != nil {
-		return false, fmt.Errorf("resolve working directory: %w", err)
-	}
-	base, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return false, fmt.Errorf("resolve working directory %s: %w", cwd, err)
+		return false, err
 	}
 	for _, path := range slices.Sorted(maps.Keys(configs)) {
 		cfg := configs[path]
@@ -837,7 +851,10 @@ func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExcepti
 		if err != nil {
 			return false, err
 		}
-		issues := findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
+		issues, err := findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
+		if err != nil {
+			return false, err
+		}
 		failOn, err := cfg.GetFailOn()
 		if err != nil {
 			return false, err
@@ -847,6 +864,20 @@ func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExcepti
 	return failed, nil
 }
 
+// resolvedWorkingDir returns the directory the names of a report are relative
+// to: resolved through symlinks, as the roots are (resolvePath).
+func resolvedWorkingDir() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("resolve working directory: %w", err)
+	}
+	dir, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", fmt.Errorf("resolve working directory %s: %w", cwd, err)
+	}
+	return dir, nil
+}
+
 // errFindingsReported signals that the analysis itself succeeded but reported
 // findings severe enough to fail the run. Returning it instead of calling
 // os.Exit keeps the exit path in one place and lets cobra unwind normally.
@@ -854,6 +885,8 @@ var errFindingsReported = errors.New("findings at or above the fail_on severity"
 
 type checkFindings struct {
 	issues, advisories *findingSet
+	// baseline hides the accepted findings; nil when the run has no list.
+	baseline *baseline
 }
 
 // isAdvisory looks up the rule of a finding or suppression entry, including
@@ -866,7 +899,11 @@ func isAdvisory(v *core.Violation) bool {
 // addShown classifies both fresh and cached findings by their registered rule.
 // Return this root's issues before deduplication so its own fail_on applies
 // even when another root already reported the same issue.
-func (f *checkFindings) addShown(root string, shown core.ViolationList) core.ViolationList {
+func (f *checkFindings) addShown(root string, shown core.ViolationList) (core.ViolationList, error) {
+	shown, err := f.baseline.beyond(root, shown)
+	if err != nil {
+		return nil, err
+	}
 	issues := make(core.ViolationList, 0, len(shown))
 	var advisories core.ViolationList
 	for _, v := range shown {
@@ -878,7 +915,7 @@ func (f *checkFindings) addShown(root string, shown core.ViolationList) core.Vio
 	}
 	f.issues.add(root, issues)
 	f.advisories.add(root, advisories)
-	return issues
+	return issues, nil
 }
 
 // findingSet collects the findings of every analyzed root and drops the ones
@@ -900,6 +937,21 @@ type findingKey struct {
 	message string
 }
 
+// keyOfFinding returns the identity of a finding of a root.
+func keyOfFinding(root string, violation *core.Violation) findingKey {
+	file := violation.File
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(root, file)
+	}
+	return findingKey{
+		file:    file,
+		line:    violation.Line,
+		column:  violation.Column,
+		rule:    violation.Rule,
+		message: violation.Message,
+	}
+}
+
 func newFindingSet() *findingSet {
 	return &findingSet{seen: make(map[findingKey]struct{})}
 }
@@ -908,17 +960,7 @@ func newFindingSet() *findingSet {
 // keeps it, with its own relative path.
 func (s *findingSet) add(root string, violations core.ViolationList) {
 	for _, violation := range violations {
-		file := violation.File
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(root, file)
-		}
-		k := findingKey{
-			file:    file,
-			line:    violation.Line,
-			column:  violation.Column,
-			rule:    violation.Rule,
-			message: violation.Message,
-		}
+		k := keyOfFinding(root, violation)
 		if _, ok := s.seen[k]; ok {
 			continue
 		}

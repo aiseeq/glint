@@ -100,6 +100,12 @@ glint check --output=summary
 # git-ignored or generated sources, work in progress): packages that fail to
 # type-check are reported and their files are analyzed without type information
 glint check --tolerate-broken-packages
+
+# Accept today's findings, then report only the new ones: an old finding moved
+# to another line stays accepted, the same finding in another file or on
+# another code line is new. Keep the file in git and run from one directory
+glint check --write-baseline glint-baseline.txt
+glint check --baseline glint-baseline.txt
 ```
 
 ## Measuring your history

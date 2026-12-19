@@ -103,7 +103,8 @@ func TestAdvisoryRules(t *testing.T) {
 		shown = append(shown, &core.Violation{Rule: name, Severity: core.SeverityCritical})
 	}
 	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
-	issues := findings.addShown("/project", shown)
+	issues, err := findings.addShown("/project", shown)
+	require.NoError(t, err)
 	assert.Equal(t, shown[4:], issues)
 	assert.Equal(t, shown[:4], findings.advisories.list)
 	for _, v := range findings.advisories.list {
