@@ -1430,7 +1430,6 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 		}
 	}
 	if hit, err := prepared.cachedProject(loader, projectRoot, loaded, projectRules, prepared.enabledRules, reportScopeKey(contexts, prepared.rootFiles)); err != nil || hit {
-		reportSkippedPackages(prepared.skipped, cfg.Settings.Output)
 		return prepared, err
 	}
 	project, err := loader.Load(projectRoot, loaded, core.GoProjectOptions{
@@ -1669,7 +1668,6 @@ func (p *preparedRoot) cachedProject(loader goProjectLoader, projectRoot string,
 	if err := core.ParseGoFiles(projectRoot, p.rootFiles, flagTolerant); err != nil {
 		return false, fmt.Errorf("parse Go files of %s: %w", projectRoot, err)
 	}
-	p.skipped = hit.Skipped
 	return true, nil
 }
 
@@ -2331,7 +2329,7 @@ func indexProjectRules(fileRules []rules.Rule, rootFiles []*core.FileContext, ca
 		panics = append(panics, statePanic)
 		indexed = slices.DeleteFunc(indexed, panics.lostIndex)
 	} else {
-		cache.storeProject(findings, project.SkippedPackages, state)
+		cache.storeProject(findings, state)
 	}
 	return indexed, panics, nil
 }
@@ -3013,9 +3011,13 @@ func collectFixes(projectRoot string, cfg *core.Config, fixableRules []rules.Rul
 }
 
 // saveResultCache keeps the result cache of a root for the next run; a cache
-// not saved costs time, never findings, so it is a warning.
+// not saved costs time, never findings, so it is a warning. A run that left
+// packages out is not kept: what they lacked, an embedded file or a module, is
+// not in the key, and once it is there their files have more to report.
 func saveResultCache(cache *resultCache, prepared *preparedRoot, projectRoot string) {
-	if err := cache.save(); err != nil {
+	if len(prepared.skipped) > 0 {
+		cache.keyDescription += ", not kept: packages were skipped"
+	} else if err := cache.save(); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: result cache of %s not saved: %v\n", projectRoot, err)
 	}
 	if flagTiming {

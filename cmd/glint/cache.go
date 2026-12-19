@@ -94,15 +94,13 @@ type resultCache struct {
 }
 
 // projectEntry holds the findings of the project rules, filtered like every
-// finding, the names of the rules that produced them, and the packages the
-// load left out.
+// finding, and the names of the rules that produced them.
 type projectEntry struct {
 	Inputs            string
 	Scope             string
 	Rules             []string
 	Fingerprints      map[string]string
 	Violations        map[string][]core.Violation
-	Skipped           []core.SkippedPackage
 	RuleState         map[string][]byte
 	StateFingerprints map[string]string
 	RootFingerprint   string
@@ -637,7 +635,7 @@ func rootProjectRuleCacheable(rule rules.Rule) bool {
 }
 
 // storeProject records the project findings of this run's load.
-func (c *resultCache) storeProject(found core.ViolationList, skipped []core.SkippedPackage, ruleState map[string][]byte) {
+func (c *resultCache) storeProject(found core.ViolationList, ruleState map[string][]byte) {
 	if !c.projectEntryComplete() {
 		return
 	}
@@ -663,7 +661,6 @@ func (c *resultCache) storeProject(found core.ViolationList, skipped []core.Skip
 		Rules:             c.projectRules,
 		Fingerprints:      fingerprints,
 		Violations:        violations,
-		Skipped:           append([]core.SkippedPackage(nil), skipped...),
 		RuleState:         ruleState,
 		StateFingerprints: stateFingerprints,
 	}

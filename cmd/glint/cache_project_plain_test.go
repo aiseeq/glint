@@ -39,7 +39,7 @@ func TestProjectCacheFingerprintCoversRuleStateDependencies(t *testing.T) {
 	}
 	first := open("index-v1")
 	first.keyProject("", "inputs", []string{consumer.Name()}, ruleset, "")
-	first.storeProject(nil, nil, map[string][]byte{indexer.Name(): []byte("old index")})
+	first.storeProject(nil, map[string][]byte{indexer.Name(): []byte("old index")})
 	require.NoError(t, first.save())
 
 	second := open("index-v2")
@@ -99,7 +99,7 @@ func TestProjectCachePartialRunIsNotStoredAsFull(t *testing.T) {
 	rule := newProjectStubRule()
 	partial := &resultCache{}
 	partial.keyProject("", "inputs", []string{rule.Name()}, []rules.Rule{rule}, "file-a")
-	partial.storeProject(nil, nil, map[string][]byte{})
+	partial.storeProject(nil, map[string][]byte{})
 	assert.Nil(t, partial.currentProject, "a partial scope is not stored")
 }
 
@@ -112,7 +112,7 @@ func TestProjectCachePartialRunPreservesFullEntry(t *testing.T) {
 	}
 	partial := &resultCache{previousProject: full}
 	partial.keyProject("", "inputs", []string{rule.Name()}, []rules.Rule{rule}, "file-a")
-	partial.storeProject(nil, nil, map[string][]byte{})
+	partial.storeProject(nil, map[string][]byte{})
 
 	require.Same(t, full, partial.currentProject)
 	assert.Empty(t, full.Scope)
@@ -131,7 +131,7 @@ func TestProjectCacheFullRunReplacesFindingsWithNewFingerprint(t *testing.T) {
 	cache.keyProject("", "inputs", []string{rule.Name()}, []rules.Rule{rule}, "")
 	newFingerprint := cache.projectFingerprints[rule.Name()]
 	newFinding := &core.Violation{Rule: rule.Name(), Message: "new finding"}
-	cache.storeProject(core.ViolationList{newFinding}, nil, map[string][]byte{})
+	cache.storeProject(core.ViolationList{newFinding}, map[string][]byte{})
 
 	require.NotNil(t, cache.currentProject)
 	assert.Equal(t, newFingerprint, cache.currentProject.Fingerprints[rule.Name()])
@@ -154,7 +154,7 @@ func TestProjectCachePartialRuleSetLeavesFullEntryUntouched(t *testing.T) {
 	}
 	cache := &resultCache{previousProject: previous}
 	cache.keyProject("", "inputs", []string{rule.Name()}, []rules.Rule{rule}, "")
-	cache.storeProject(nil, nil, map[string][]byte{})
+	cache.storeProject(nil, map[string][]byte{})
 
 	assert.Same(t, previous, cache.currentProject, "a strict subset of the cached rules must leave the entry untouched")
 }
@@ -174,8 +174,8 @@ func TestProjectCacheScopeMismatchHasScopeMissReason(t *testing.T) {
 }
 
 // A strict run fails on a package that does not type-check, also when a run
-// with --tolerate-broken-packages has cached the findings without it; a second
-// tolerant run takes them and still says what they leave out.
+// with --tolerate-broken-packages came before it; a second tolerant run still
+// says what it leaves out.
 func TestProjectCacheOfTolerantRun(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := t.TempDir()
@@ -203,8 +203,8 @@ func TestProjectCacheOfTolerantRun(t *testing.T) {
 }
 
 // The embedded files are not among the inputs of the cache key: once they are
-// built, the package loads, and a strict run reports what is in it instead of
-// the findings a tolerant run cached without it.
+// built, the package loads, and a run in either mode reports what is in it
+// instead of the findings a tolerant run had without it.
 func TestProjectCacheOfTolerantRunAfterPackageLoads(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := t.TempDir()
@@ -241,13 +241,17 @@ func Names(db *sql.DB) ([]string, error) {
 }
 `)
 	run := func(args ...string) string {
-		output, _ := mainSubprocess(t, append([]string{"-C", root, "check", "-r", "sql-rows-close"}, args...)).CombinedOutput()
+		output, _ := mainSubprocess(t, append([]string{"-C", root, "check"}, args...)).CombinedOutput()
 		return string(output)
 	}
-	require.Contains(t, run("--tolerate-broken-packages"), "Skipped 1 package(s)")
+	const tolerant = "--tolerate-broken-packages"
+	require.Contains(t, run(tolerant, "-r", "sql-rows-close"), "Skipped 1 package(s)")
+	require.Contains(t, run(tolerant), "Skipped 1 package(s)")
 	write("web/dist/index.html", "payprov")
-	for range 2 {
-		assert.Contains(t, run(), "13: [HIGH] SQL rows not closed")
+	for _, args := range [][]string{{tolerant}, {tolerant, "-r", "sql-rows-close"}, {}, {"-r", "sql-rows-close"}} {
+		output := run(args...)
+		assert.Contains(t, output, "13: [HIGH] SQL rows not closed", args)
+		assert.NotContains(t, output, "Skipped", args)
 	}
 }
 
@@ -361,7 +365,7 @@ func TestPartialProjectRunDoesNotReuseFindingsFromDifferentInputs(t *testing.T) 
 	partial, err := openResultCache(dir, "/project", "", "build", "stamp")
 	require.NoError(t, err)
 	assert.Nil(t, partial.keyProject("", "inputs-work", []string{"other-rule"}, nil, "b.go"))
-	partial.storeProject(nil, nil, nil)
+	partial.storeProject(nil, nil)
 	assert.Nil(t, partial.currentProject, "a partial run with different inputs is not stored")
 }
 
