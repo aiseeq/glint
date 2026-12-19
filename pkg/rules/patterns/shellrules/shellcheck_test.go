@@ -161,6 +161,126 @@ func TestShellcheckCacheTellsRCPlacesApart(t *testing.T) {
 	assert.Equal(t, []string{"medium bin/run.sh:2 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
 }
 
+// Every way of naming a sourced file that shellcheck follows is an input: with
+// the answer cached, a change of the file runs shellcheck again. The answer of
+// the changed tree is compared with the one of an empty cache, so a form
+// shellcheck stops or starts following fails here too.
+func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
+	const rc = "external-sources=true\nsource-path=SCRIPTDIR\n"
+	for name, tc := range map[string]struct{ rc, source, file string }{
+		"variable directory":     {rc, `. "$DIR/env.sh"`, "bin/env.sh"},
+		"braces outside quotes":  {rc, `source "${DIR}"/env.sh`, "bin/env.sh"},
+		"command substitution":   {rc, `source "$(dirname "$0")/env.sh"`, "bin/env.sh"},
+		"after an operator":      {rc, `true && . ./env.sh`, "bin/env.sh"},
+		"inside a condition":     {rc, `if [ -n "$DIR" ]; then . ./env.sh; fi`, "bin/env.sh"},
+		"option end":             {rc, `. -- ./env.sh`, "bin/env.sh"},
+		"blank in quotes":        {rc, `. "./my env.sh"`, "bin/my env.sh"},
+		"escaped blank":          {rc, `. ./my\ env.sh`, "bin/my env.sh"},
+		"ANSI quotes":            {rc, `. $'./env\x2esh'`, "bin/env.sh"},
+		"continued line":         {rc, ". ./en\\\nv.sh", "bin/env.sh"},
+		"directive":              {rc, "# shellcheck source=env.sh\n. \"$FILE\"", "bin/env.sh"},
+		"directive after others": {rc, "# shellcheck disable=SC2034 source=\"my env.sh\"\n. \"$FILE\"", "bin/my env.sh"},
+		"search directory":       {"external-sources=true\nsource-path=lib\n", `. env.sh`, "lib/env.sh"},
+		"search directory above": {"external-sources=true\nsource-path=SCRIPTDIR/../lib\n", `. env.sh`, "lib/env.sh"},
+		"directive directory":    {rc, "# shellcheck source-path=lib\n. ./env.sh", "lib/env.sh"},
+		"project root":           {rc, `. "$ROOT/lib/env.sh"`, "lib/env.sh"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := shellcheckProject(t, map[string]string{
+				".shellcheckrc": tc.rc,
+				"bin/run.sh":    "#!/bin/bash\n" + tc.source + "\necho \"$target\"\n",
+				tc.file:         "#!/bin/bash\n# shellcheck disable=SC2034\ntarget=prod\n",
+			})
+			require.NotContains(t, strings.Join(shellcheckFindings(t, root, "bin/run.sh"), " "), "SC2154", "shellcheck does not follow this form")
+			patterntest.WriteProjectFile(t, root, tc.file, "#!/bin/bash\n# shellcheck disable=SC2034\nother=prod\n")
+			assert.Contains(t, strings.Join(shellcheckFindings(t, root, "bin/run.sh"), " "), "SC2154")
+		})
+	}
+}
+
+// A sourced file is read in the directories its sourcing file adds: the same
+// file sourced twice is followed under both.
+func TestShellcheckCacheFollowsAFileUnderEachSearchPath(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{
+		".shellcheckrc": "external-sources=true\n",
+		"run.sh":        "#!/bin/bash\n. ./a.sh\n. ./b.sh\necho \"$target\"\n",
+		"a.sh":          ". ./lib/common.sh\n",
+		"b.sh":          "# shellcheck source-path=lib\n. ./lib/common.sh\n",
+		"lib/common.sh": ". ./vars.sh\n",
+		"lib/vars.sh":   "target=prod\n",
+	})
+	require.Empty(t, shellcheckFindings(t, root, "run.sh"))
+	patterntest.WriteProjectFile(t, root, "lib/vars.sh", "other=prod\n")
+	assert.Equal(t, []string{"medium run.sh:4 SC2154"}, shellcheckFindings(t, root, "run.sh"))
+}
+
+// SHELLCHECK_OPTS and a shellcheckrc without the dot configure shellcheck too.
+func TestShellcheckCacheFollowsItsOtherConfiguration(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{"run.sh": "#!/bin/bash\necho \"$target\"\n"})
+	found := []string{"medium run.sh:2 SC2154"}
+	require.Equal(t, found, shellcheckFindings(t, root, "run.sh"))
+	t.Run("options", func(t *testing.T) {
+		t.Setenv("SHELLCHECK_OPTS", "-e SC2154")
+		assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
+	})
+	require.Equal(t, found, shellcheckFindings(t, root, "run.sh"))
+	patterntest.WriteProjectFile(t, root, "shellcheckrc", "disable=SC2154\n")
+	assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
+}
+
+// What the key cannot name leaves the answer out of the cache: search
+// directories of SHELLCHECK_OPTS or outside the project, and the files of a
+// script the bash grammar does not take.
+func TestShellcheckCacheSkipsWhatTheKeyCannotName(t *testing.T) {
+	for name, tc := range map[string]struct{ options, rc, script string }{
+		"options":           {"-x -P ../LIB", "", ". ./env.sh"},
+		"directory above":   {"", "external-sources=true\nsource-path=../LIB\n", ". env.sh"},
+		"absolute":          {"", "external-sources=true\nsource-path=\"BASE/LIB\"\n", ". env.sh"},
+		"above the script":  {"", "external-sources=true\nsource-path=SCRIPTDIR/../LIB\n", ". env.sh"},
+		"linked directory":  {"", "external-sources=true\nsource-path=link\n", ". env.sh"},
+		"directive":         {"", "external-sources=true\n", "# shellcheck source-path=../LIB\n. ./env.sh"},
+		"installed library": {"", "external-sources=true\nsource-path=node_modules\n", ". env.sh"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := shellcheckProject(t, nil)
+			root := filepath.Join(base, "project")
+			lib := filepath.Join(base, "lib")
+			if name == "installed library" {
+				lib = filepath.Join(root, "node_modules")
+			}
+			fill := strings.NewReplacer("LIB", "lib", "BASE", base)
+			patterntest.WriteProjectFile(t, root, ".shellcheckrc", fill.Replace(tc.rc))
+			patterntest.WriteProjectFile(t, root, "run.sh", "#!/bin/bash\n"+fill.Replace(tc.script)+"\necho \"$target\"\n")
+			patterntest.WriteProjectFile(t, lib, "env.sh", "target=prod\n")
+			require.NoError(t, os.Symlink(lib, filepath.Join(root, "link")))
+			t.Setenv("SHELLCHECK_OPTS", fill.Replace(tc.options))
+			require.Empty(t, shellcheckFindings(t, root, "run.sh"), "shellcheck does not follow this form")
+			patterntest.WriteProjectFile(t, lib, "env.sh", "other=prod\n")
+			assert.Contains(t, strings.Join(shellcheckFindings(t, root, "run.sh"), " "), "SC2154")
+		})
+	}
+}
+
+// Files that source each other end the search, however their paths are spelled,
+// and every file down the chain is an input.
+func TestShellcheckCacheFollowsALongChain(t *testing.T) {
+	files := map[string]string{
+		".shellcheckrc": "external-sources=true\n",
+		"run.sh":        "#!/bin/bash\n. ./s0.sh\necho \"$target\"\n",
+		"loop.sh":       "#!/bin/bash\n. \"$DIR/./loop.sh\"\n",
+	}
+	const last = 8
+	for i := range last {
+		files[fmt.Sprintf("s%d.sh", i)] = fmt.Sprintf(". ./s%d.sh\n", i+1)
+	}
+	files[fmt.Sprintf("s%d.sh", last)] = "target=prod\n"
+	root := shellcheckProject(t, files)
+	require.Empty(t, shellcheckFindings(t, root, "run.sh"))
+	require.Empty(t, shellcheckFindings(t, root, "loop.sh"))
+	patterntest.WriteProjectFile(t, root, fmt.Sprintf("s%d.sh", last), "other=prod\n")
+	assert.Equal(t, []string{"medium run.sh:3 SC2154"}, shellcheckFindings(t, root, "run.sh"))
+}
+
 // A root with shell scripts needs shellcheck; a root without them does not.
 func TestShellcheckCheckToolsNeedsShellcheckForScripts(t *testing.T) {
 	rule := NewShellcheckRule()
