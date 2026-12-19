@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-
 	"github.com/stretchr/testify/require"
 )
 
@@ -156,4 +155,6 @@ func TestMaskJSLineCommentTerminators(t *testing.T) {
 		}), "%q", end)
 	}
 	assert.Equal(t, []string{"f()         ", "g()"}, MaskJSCommentsAndStrings([]string{"f() // note\r", "g()"}))
+	// A terminator ends the word before it as well.
+	assert.Equal(t, []string{"return\u2028/ / + a"}, MaskJSCommentsAndStrings([]string{"return\u2028/`/ + a"}))
 }
