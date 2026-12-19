@@ -23,9 +23,6 @@ type LongFunctionRule struct {
 	maxLines int
 }
 
-// AdvisoryOnly keeps this rule's findings out of issue counts and exit status.
-func (*LongFunctionRule) AdvisoryOnly() {}
-
 // NewLongFunctionRule creates the rule
 func NewLongFunctionRule() *LongFunctionRule {
 	return &LongFunctionRule{

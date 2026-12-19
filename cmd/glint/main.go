@@ -690,11 +690,9 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 			rulesRun[rule.Name()] = struct{}{}
 		}
 	}
-	deadFailed, err := addDeadExceptions(&findings, deadRule, deadCheckConfigs)
-	if err != nil {
+	if err := addDeadExceptions(&findings, deadRule, deadCheckConfigs); err != nil {
 		return err
 	}
-	failed = failed || deadFailed
 	stats.RulesRun = len(rulesRun)
 	stats.RulesPanicked = panics.rules()
 	// Overlapping roots (./backend and ./backend/auth) walk the same file twice.
@@ -827,41 +825,35 @@ func staleSuppressions(enabledRules []rules.Rule, run deadcode.StaleSuppressionR
 }
 
 // addDeadExceptions reports the exceptions of each configuration that match
-// no file under its directory, named relative to the working directory. failed
-// is set when one is at or above the fail_on of its configuration.
-func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) (failed bool, err error) {
+// no file under its directory, named relative to the working directory. They
+// are advisories: none fails the run.
+func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) error {
 	if len(configs) == 0 {
-		return false, nil
+		return nil
 	}
 	base, err := resolvedWorkingDir()
 	if err != nil {
-		return false, err
+		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(configs)) {
 		cfg := configs[path]
 		files, err := cfg.ConfigFiles()
 		if err != nil {
-			return false, err
+			return err
 		}
 		violations, err := rule.CheckConfig(cfg, files, base)
 		if err != nil {
-			return false, err
+			return err
 		}
 		minSeverity, err := cfg.GetMinSeverity()
 		if err != nil {
-			return false, err
+			return err
 		}
-		issues, err := findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
-		if err != nil {
-			return false, err
+		if _, err := findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity)); err != nil {
+			return err
 		}
-		failOn, err := cfg.GetFailOn()
-		if err != nil {
-			return false, err
-		}
-		failed = failed || issues.AnyAtLeast(failOn)
 	}
-	return failed, nil
+	return nil
 }
 
 // resolvedWorkingDir returns the directory the names of a report are relative
@@ -889,11 +881,17 @@ type checkFindings struct {
 	baseline *baseline
 }
 
-// isAdvisory looks up the rule of a finding or suppression entry, including
-// those read from the result cache.
+// isAdvisory tells a message from an issue, by the finding or by its rule;
+// findings read from the result cache too.
 func isAdvisory(v *core.Violation) bool {
 	rule, _ := rules.Get(v.Rule)
-	return rules.IsAdvisory(rule)
+	return v.Advisory || rules.IsAdvisory(rule)
+}
+
+// hasSizeThreshold looks up the rule of a suppression entry.
+func hasSizeThreshold(entry *core.Violation) bool {
+	rule, _ := rules.Get(entry.Rule)
+	return rules.HasSizeThreshold(rule)
 }
 
 // addShown classifies both fresh and cached findings by their registered rule.

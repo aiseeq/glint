@@ -6,7 +6,7 @@ This guide describes the glint version that printed it.
 
 Fix findings in code instead of hiding them. Handle high and critical findings in your task; resolve lower findings, including Low, before the ticket is done. If unfinished, record the remaining work on an open ticket. Use `glint explain <rule>` for details.
 
-Glint displays `instruction-size`, `long-function`, `shell-script-size` and `solid-isp` as advisories that never count as issues or fail a check at any `fail_on` level.
+Glint displays findings of form, style and process (layering, documentation, names, copies, dead code, sizes, suppressions) as advisories that never count as issues or fail a check at any `fail_on` level; `glint rules` marks these rules "advisory only".
 
 ## False positive
 

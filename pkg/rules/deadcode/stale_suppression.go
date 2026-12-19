@@ -162,8 +162,8 @@ func (r *StaleSuppressionRule) Check(run StaleSuppressionRun) ([]*core.Violation
 	used := map[string]bool{}
 	for _, entry := range run.Suppressions {
 		// YAML aliases can share an exception's source position between rules.
-		// An advisory must not make an ordinary rule's exception look used.
-		if rules.IsAdvisory(run.Executed[entry.Rule]) {
+		// A size finding must not make another rule's exception look used.
+		if rules.HasSizeThreshold(run.Executed[entry.Rule]) {
 			continue
 		}
 		used[suppressionKey(entry.File, entry.Rule, entry.Line, entry.Suppression)] = true
@@ -227,9 +227,9 @@ func (r *StaleSuppressionRule) judgeName(ctx *core.FileContext, marker core.Supp
 	if _, ran := run.Executed[name]; !ran || name == r.Name() || run.Config.IsFileExcepted(rule.Category(), name, ctx.RelPath) {
 		return nil
 	}
-	// An advisory crossing its threshold must not make a stale marker
+	// A size crossing its threshold must not make a stale marker
 	// appear or disappear. A rule that ignores markers can never use one.
-	if rules.IsAdvisory(rule) && rules.HonorsSuppression(rule) {
+	if rules.HasSizeThreshold(rule) && rules.HonorsSuppression(rule) {
 		return nil
 	}
 	if used[suppressionKey(ctx.RelPath, name, line, core.SuppressionInline)] {
@@ -321,7 +321,7 @@ type judgedException struct {
 }
 
 // judgedExceptions returns unused exceptions of executed rules, leaving
-// missing files to dead-config-exception. An advisory's threshold must not
+// missing files to dead-config-exception. A size threshold must not
 // decide whether its exception is stale. A nil used map requests all places
 // where stale-suppression can report an exception.
 func judgedExceptions(cfg *core.Config, executed map[string]rules.Rule, used map[string]bool) ([]judgedException, error) {
@@ -339,7 +339,7 @@ func judgedExceptions(cfg *core.Config, executed map[string]rules.Rule, used map
 		ruleException := &exceptions[i]
 		exc := ruleException.Exception
 		rule, ran := executed[ruleException.Rule]
-		if !ran || ruleException.Rule == staleSuppressionName || rules.IsAdvisory(rule) {
+		if !ran || ruleException.Rule == staleSuppressionName || rules.HasSizeThreshold(rule) {
 			continue
 		}
 		if used[core.SuppressionExceptionPrefix+cfg.ExceptionKey(exc)] {

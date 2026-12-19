@@ -25,9 +25,6 @@ type SolidISPRule struct {
 	maxMethods int
 }
 
-// AdvisoryOnly keeps this rule's findings out of issue counts and exit status.
-func (*SolidISPRule) AdvisoryOnly() {}
-
 // NewSolidISPRule creates the rule
 func NewSolidISPRule() *SolidISPRule {
 	return &SolidISPRule{

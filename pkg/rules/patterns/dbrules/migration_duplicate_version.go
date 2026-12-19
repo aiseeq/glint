@@ -199,6 +199,7 @@ func (r *MigrationDuplicateVersionRule) checkPairing(ctx *core.FileContext, dire
 	}
 	v := r.CreateViolation(ctx.RelPath, 1, message)
 	v.Severity = core.SeverityHigh
+	v.Advisory = true
 	v.WithSuggestion("Create the missing ." + counterpartDir + ".sql (an empty rollback is still an explicit file), " +
 		"or set require_pairs: false if the project does not keep down migrations")
 	return v

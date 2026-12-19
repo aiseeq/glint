@@ -57,12 +57,13 @@ func checkShownIn(t *testing.T, root, cacheDir, severity string, ruleNames ...st
 	// A finding at fail_on exits non-zero; the report on stdout is what counts.
 	output, _ := cmd.Output()
 	var report struct {
-		Issues []shownFinding `json:"issues"`
+		Issues     []shownFinding `json:"issues"`
+		Advisories []shownFinding `json:"advisories"`
 	}
 	// The test binary prints its own verdict after the report.
 	require.NoError(t, json.NewDecoder(bytes.NewReader(output)).Decode(&report), "report:\n%s", output)
 	var kept []shownFinding
-	for _, finding := range report.Issues {
+	for _, finding := range slices.Concat(report.Issues, report.Advisories) {
 		if slices.Contains(ruleNames, finding.Rule) {
 			kept = append(kept, finding)
 		}

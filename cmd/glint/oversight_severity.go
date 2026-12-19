@@ -14,7 +14,8 @@ import (
 // silenced, by inline marker and by configured exception. The finding about a
 // marker without a reason, or about a broad exception, is as severe as what
 // it hides: min_severity above low would otherwise hide the oversight with
-// the finding, and a bare marker would silence a critical one unseen.
+// the finding, and a bare marker would silence a critical one unseen. It stays
+// an advisory at any severity.
 type silencedSeverities struct {
 	// markers are by the file, relative to the root, the line of the marker
 	// and the rule it silenced: two markers of one line silence each its own.
@@ -37,12 +38,12 @@ type silencedMarker struct {
 
 // newSilencedSeverities reads the suppression entries of one root. A finding
 // of suppression-without-reason an exception silences is as severe as the
-// marker it is about. Suppressed advisories retain their entries, but
+// marker it is about. Suppressed size findings retain their entries, but
 // neither a marker nor an exception inherits their severity.
 func newSilencedSeverities(cfg *core.Config, suppressions core.ViolationList) silencedSeverities {
 	silenced := silencedSeverities{markers: map[silencedMarker]core.Severity{}, exceptions: map[silencedPlace]core.Severity{}}
 	for _, entry := range suppressions {
-		if entry.Suppression == core.SuppressionInline && !isAdvisory(entry) {
+		if entry.Suppression == core.SuppressionInline && !hasSizeThreshold(entry) {
 			at := silencedMarker{silencedPlace{file: entry.File, line: entry.Line}, entry.Rule}
 			silenced.markers[at] = max(silenced.markers[at], entry.Severity)
 		}
@@ -50,7 +51,7 @@ func newSilencedSeverities(cfg *core.Config, suppressions core.ViolationList) si
 	byKey := map[string]core.Severity{}
 	for _, entry := range suppressions {
 		key, ok := strings.CutPrefix(entry.Suppression, core.SuppressionExceptionPrefix)
-		if !ok || isAdvisory(entry) {
+		if !ok || hasSizeThreshold(entry) {
 			continue
 		}
 		severity := entry.Severity

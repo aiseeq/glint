@@ -969,7 +969,8 @@ func runGlintWithNoCache(bin, dir, rules, jobs, cacheDir string, noCache bool) (
 			return nil, "", fmt.Errorf("rule panic: %s", panics)
 		}
 	}
-	return report.Issues, stderr.String(), nil
+	// An advisory is a finding of the consumer as well.
+	return slices.Concat(report.Issues, report.Advisories), stderr.String(), nil
 }
 
 type slowRule struct {

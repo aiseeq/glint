@@ -19,6 +19,9 @@ type Violation struct {
 
 	// Severity
 	Severity Severity
+	// Advisory makes this finding a message, whatever its severity, when the
+	// other findings of its rule are issues (see rules.IsAdvisory).
+	Advisory bool
 
 	// Description
 	Message    string // What's wrong

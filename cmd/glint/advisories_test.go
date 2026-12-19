@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,20 +80,20 @@ func TestSizeAdvisories(t *testing.T) {
 		assert.NotContains(t, data, "long-function")
 	})
 	t.Run("ordinary issue", func(t *testing.T) {
-		writeModuleFile(t, root, "sample.go", "package main\n\nfunc Example(value interface{}) {}\n")
-		data := advisoryCheck(t, root, 1, ".", "-r", "interface-any,instruction-size", "-o", "json")
+		writeModuleFile(t, root, "sample.go", "package main\n\nimport \"net/http\"\n\nfunc Example() (*http.Response, error) { return http.Get(\"https://example.com\") }\n")
+		data := advisoryCheck(t, root, 1, ".", "-r", "http-default-client,instruction-size", "-o", "json")
 		var report output.JSONReport
 		require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
 		assert.Equal(t, 1, report.Summary.Total)
 		require.Len(t, report.Issues, 1)
-		assert.Equal(t, "interface-any", report.Issues[0].Rule)
+		assert.Equal(t, "http-default-client", report.Issues[0].Rule)
 		require.Len(t, report.Advisories, 1)
 		assert.Equal(t, "instruction-size", report.Advisories[0].Rule)
 
-		data = advisoryCheck(t, root, 1, ".", "-r", "interface-any,instruction-size")
+		data = advisoryCheck(t, root, 1, ".", "-r", "http-default-client,instruction-size")
 		issues, advisories, ok := strings.Cut(data, "ADVISORIES (do not affect exit status)")
 		require.True(t, ok, "%s", data)
-		assert.Contains(t, issues, "(interface-any)")
+		assert.Contains(t, issues, "(http-default-client)")
 		assert.NotContains(t, issues, "(instruction-size)")
 		assert.Contains(t, advisories, "(instruction-size)")
 	})
@@ -163,20 +167,25 @@ func TestAdvisorySuppressions(t *testing.T) {
 					var report output.JSONReport
 					require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
 					t.Logf("%s %d -s %s %v: total=%d bySeverity=%v byRule=%v", tc.rule, n, severity, flags, report.Summary.Total, report.BySeverity, report.ByRule)
-					assert.Empty(t, report.Advisories)
+					for _, v := range report.Advisories {
+						assert.NotEqual(t, tc.rule, v.Rule)
+					}
 					return report
 				}
 				flags := []string{"--no-cache"}
 				if tc.rule != "instruction-size" {
 					flags = append(flags, "-r", tc.rule+","+oversight)
 				}
-				assert.Zero(t, check("medium", flags...).Summary.Total)
+				assert.Empty(t, check("medium", flags...).Advisories)
 
 				withStale := tc.rule + "," + oversight + ",stale-suppression,dead-config-exception"
 				low := check("low", "-r", withStale)
-				assert.Equal(t, output.JSONSummary{Total: 1, Low: 1}, low.Summary)
-				assert.Equal(t, map[string]int{oversight: 1}, low.ByRule)
-				assert.Zero(t, check("medium", "-r", withStale).Summary.Total)
+				assert.Zero(t, low.Summary.Total)
+				if assert.Len(t, low.Advisories, 1) {
+					assert.Equal(t, oversight, low.Advisories[0].Rule)
+					assert.Equal(t, "low", strings.ToLower(low.Advisories[0].Severity))
+				}
+				assert.Empty(t, check("medium", "-r", withStale).Advisories)
 			}
 		})
 	}
@@ -211,4 +220,74 @@ func TestAdvisorySharedException(t *testing.T) {
 			assert.Contains(t, messages[0], "interface-any")
 		}
 	}
+}
+
+// The rules of form, style and process report at any severity and never fail a
+// check, at the strictest fail_on too; a defect beside them still does.
+func TestMessageRulesNeverFail(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
+	writeModuleFile(t, root, "go.mod", "module example.com/sample\n\ngo 1.24\n")
+	writeModuleFile(t, root, ".glint.yaml", `settings:
+  fail_on: low
+categories:
+  security:
+    rules:
+      sql-injection:
+        exceptions:
+          - file: gone.go
+            reason: the file is deleted
+`)
+	writeModuleFile(t, root, "main.go", "package main\n\n// ignore errors\nfunc main() {\n\tvar value interface{} = 1\n\tprintln(value) //nolint:python-file\n}\n")
+	writeModuleFile(t, root, "tool.py", "print(1)\n")
+	writeModuleFile(t, root, "migrations/0001_init.up.sql", "CREATE TABLE orders (id bigint PRIMARY KEY);\n")
+
+	names := "python-file,interface-any,tech-debt,stale-suppression,suppression-without-reason,dead-config-exception,migration-duplicate-version"
+	for _, flags := range [][]string{{"--no-cache"}, nil, nil} {
+		data := advisoryCheck(t, root, 0, append([]string{".", "-s", "low", "-o", "json", "-r", names}, flags...)...)
+		var report output.JSONReport
+		require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
+		assert.Empty(t, report.Issues)
+		assert.Zero(t, report.Summary.Total)
+		found := map[string]string{}
+		for _, v := range report.Advisories {
+			found[v.Rule] = v.Severity
+		}
+		for name := range strings.SplitSeq(names, ",") {
+			assert.Contains(t, found, name)
+		}
+		assert.Equal(t, "high", strings.ToLower(found["python-file"]))
+		assert.Equal(t, "high", strings.ToLower(found["migration-duplicate-version"]), "a migration without its pair")
+	}
+
+	writeModuleFile(t, root, "migrations/0001_other.up.sql", "CREATE TABLE payments (id bigint PRIMARY KEY);\n")
+	data := advisoryCheck(t, root, 1, ".", "-s", "low", "-o", "json", "-r", names)
+	var report output.JSONReport
+	require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
+	require.Len(t, report.Issues, 1)
+	assert.Contains(t, report.Issues[0].Message, "Duplicate migration version")
+}
+
+// A renamed rule must not slip out of the lists of message-only rules and
+// start failing the gates of every consumer.
+func TestAdvisoryListsNameRegisteredRules(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "../../pkg/rules/advisory.go", nil, 0)
+	require.NoError(t, err)
+	names := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		lit, ok := node.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		name, err := strconv.Unquote(lit.Value)
+		require.NoError(t, err)
+		rule, registered := rules.Get(name)
+		if assert.True(t, registered, "%s is no rule", name) {
+			assert.True(t, rules.IsAdvisory(rule), name)
+		}
+		names++
+		return true
+	})
+	assert.Positive(t, names)
 }

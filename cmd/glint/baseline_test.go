@@ -23,14 +23,14 @@ func baselineProject(t *testing.T) string {
 	root := t.TempDir()
 	writeModuleFile(t, root, "go.mod", "module example.com/sample\n\ngo 1.24\n")
 	writeModuleFile(t, root, ".glint.yaml", "settings:\n  fail_on: medium\n")
-	writeModuleFile(t, root, "a.go", "package sample\n\nfunc One(value interface{}) {}\n\ntype (\n\tFirst  struct{ v interface{} }\n\tSecond struct{ v interface{} }\n)\n")
+	writeModuleFile(t, root, "a.go", "package sample; import \"net/http\"\n\nfunc One() { http.Get(\"a\") }\n\nvar (\n\tFirst, _  = http.Get(\"b\")\n\tSecond, _ = http.Get(\"b\")\n)\n")
 	return root
 }
 
 // baselineCheck returns the places check reports, its exit code and stderr.
 func baselineCheck(t *testing.T, root string, args ...string) (places []string, exit int, stderr string) {
 	t.Helper()
-	cmd := mainSubprocess(t, append([]string{"check", "-r", "interface-any", "-o", "json"}, args...))
+	cmd := mainSubprocess(t, append([]string{"check", "-r", "http-default-client", "-o", "json"}, args...))
 	cmd.Dir = root
 	var errText bytes.Buffer
 	cmd.Stderr = &errText
@@ -67,8 +67,8 @@ func TestBaselineReportsOnlyNewFindings(t *testing.T) {
 		{"unchanged", "a.go", source, nil, 0, "0 new, 3 accepted, 0 of the list not met"},
 		{"lines moved", "a.go", strings.Replace(source, "\n\n", "\n\n// Moved.\n\n", 1), nil, 0, "0 new, 3 accepted, 0 of the list not met"},
 		{"one gone, another in its place", "a.go", strings.Replace(source, "func One(", "func Other(x int, ", 1), []string{"a.go:3"}, 1, "1 new, 2 accepted, 1 of the list not met"},
-		{"a second one like the accepted", "a.go", source + "\nfunc init() {\n\tfunc() {\n\t\ttype (\n\t\t\tFirst  struct{ v interface{} }\n\t\t)\n\t}()\n}\n", []string{"a.go:13"}, 1, "1 new, 3 accepted, 0 of the list not met"},
-		{"the same code in another file", "b/b.go", "package b\n\nfunc One(value interface{}) {}\n", []string{"b/b.go:3"}, 1, "1 new, 3 accepted, 0 of the list not met"},
+		{"a second one like the accepted", "a.go", source + "\nfunc init() {\n\tfunc() {\n\t\tvar (\n\t\t\tFirst, _  = http.Get(\"b\")\n\t\t)\n\t\t_ = First\n\t}()\n}\n", []string{"a.go:13"}, 1, "1 new, 3 accepted, 0 of the list not met"},
+		{"the same code in another file", "b/b.go", "package b; import \"net/http\"\n\nfunc One() { http.Get(\"a\") }\n", []string{"b/b.go:3"}, 1, "1 new, 3 accepted, 0 of the list not met"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeModuleFile(t, root, tc.file, tc.text)
@@ -101,8 +101,8 @@ func TestBaselineFileErrors(t *testing.T) {
 	root := baselineProject(t)
 	for name, text := range map[string]string{
 		"not a baseline": "{}\n",
-		"a short line":   baselineHeader + "\na.go\tinterface-any\n",
-		"a wrong count":  baselineHeader + "\na.go\tinterface-any\tabc\t0\tmessage\n",
+		"a short line":   baselineHeader + "\na.go\thttp-default-client\n",
+		"a wrong count":  baselineHeader + "\na.go\thttp-default-client\tabc\t0\tmessage\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "baseline.txt")

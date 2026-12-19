@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,9 +34,7 @@ func TestRuleSettingsDoNotPassToNextRoot(t *testing.T) {
 				settings[spec.Key] = spec.Example
 			}
 		}
-		for key, value := range moreSettings[rule.Name()] {
-			settings[key] = value
-		}
+		maps.Copy(settings, moreSettings[rule.Name()])
 		if len(settings) == 0 {
 			continue
 		}

@@ -132,11 +132,12 @@ func checkPlaces(t *testing.T, args ...string) map[string][]string {
 	// A finding at fail_on exits non-zero; the report on stdout is what counts.
 	output, _ := cmd.Output()
 	var report struct {
-		Issues []shownFinding `json:"issues"`
+		Issues     []shownFinding `json:"issues"`
+		Advisories []shownFinding `json:"advisories"`
 	}
 	require.NoError(t, json.NewDecoder(bytes.NewReader(output)).Decode(&report), "report:\n%s\n%s", output, stderr.String())
 	places := map[string][]string{}
-	for _, finding := range report.Issues {
+	for _, finding := range slices.Concat(report.Issues, report.Advisories) {
 		places[finding.Rule] = append(places[finding.Rule], fmt.Sprintf("%s:%d", finding.File, finding.Line))
 	}
 	return places

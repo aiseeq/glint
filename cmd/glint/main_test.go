@@ -472,19 +472,19 @@ func TestMainChangesDirectoryBeforeLoadingConfigAndPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module projectA\n\ngo 1.24\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(project, "sample.go"), []byte("package projectA\n\nfunc Example(value interface{}) {}\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(project, "sample.go"), []byte("package projectA\n\nimport \"net/http\"\n\nfunc Example() (*http.Response, error) { return http.Get(\"https://example.com\") }\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(base)
 
 	// The medium finding fails the run only under the fail_on of the -C
 	// project's config: the default fail_on (high) would exit 0.
-	output, err := mainSubprocess(t, []string{"-C", "first", "-C", "project", "check", "-r", "interface-any", "-s", "low", "sample.go"}).CombinedOutput()
+	output, err := mainSubprocess(t, []string{"-C", "first", "-C", "project", "check", "-r", "http-default-client", "-s", "low", "sample.go"}).CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		t.Fatalf("got exit error %v, want 1 from fail_on: medium of the -C project (output: %s)", err, output)
 	}
-	if !strings.Contains(string(output), "interface-any") || !strings.Contains(string(output), "sample.go") {
+	if !strings.Contains(string(output), "http-default-client") || !strings.Contains(string(output), "sample.go") {
 		t.Fatalf("expected finding from -C project, got:\n%s", output)
 	}
 }
@@ -894,10 +894,9 @@ func TestScopedGoRunKeepsDeadConfigExceptionFinding(t *testing.T) {
 	}
 }
 
-// A dead exception is a finding like any other: it fails the run when its
-// severity reaches the fail_on of the configuration that declares it.
-func TestDeadConfigExceptionFailsRunByFailOn(t *testing.T) {
-	for failOn, failing := range map[string]bool{"medium": true, "high": false} {
+// A dead exception is reported and fails no run, at the strictest fail_on too.
+func TestDeadConfigExceptionFailsNoRun(t *testing.T) {
+	for _, failOn := range []string{"low", "high"} {
 		root := t.TempDir()
 		for path, contents := range map[string]string{
 			"go.mod":      "module example.com/check\n\ngo 1.24\n",
@@ -913,8 +912,8 @@ func TestDeadConfigExceptionFailsRunByFailOn(t *testing.T) {
 		if !strings.Contains(string(output), "dead-config-exception") {
 			t.Fatalf("fail_on %s: no dead-config-exception in the report:\n%s", failOn, output)
 		}
-		if got := cmd.ProcessState.ExitCode(); (got == 1) != failing || got > 1 {
-			t.Errorf("fail_on %s: exit %d, want failure %v\n%s", failOn, got, failing, output)
+		if got := cmd.ProcessState.ExitCode(); got != 0 {
+			t.Errorf("fail_on %s: exit %d, want 0\n%s", failOn, got, output)
 		}
 	}
 }
