@@ -453,7 +453,7 @@ func dataAccessCall(call *ast.CallExpr, info *types.Info, reach storageReach) (s
 
 // pureRepositoryFunc reports a package-level function of a repository
 // package that takes neither a context nor a database handle - an error
-// classifier, a key builder: it has nothing to query with.
+// classifier, a key builder, a constructor: it has nothing to query with.
 func pureRepositoryFunc(sel *ast.SelectorExpr, info *types.Info) bool {
 	if info == nil {
 		return false
@@ -476,11 +476,87 @@ func pureRepositoryFunc(sel *ast.SelectorExpr, info *types.Info) bool {
 			if name := t.Obj().Name(); name == "Context" || strings.HasSuffix(name, "DB") || strings.HasSuffix(name, "Tx") || name == "Conn" || name == "Pool" {
 				return false
 			}
-		case *types.Pointer, *types.Interface:
+			if iface, ok := t.Underlying().(*types.Interface); ok && connectionInterface(iface) {
+				return false
+			}
+		case *types.Pointer:
+			if !plainData(t.Elem(), map[types.Type]bool{}) {
+				return false
+			}
+		case *types.Interface:
 			return false
 		}
 	}
 	return true
+}
+
+// plainData reports a type that holds values only: no interface, function or
+// channel anywhere inside it, so nothing to reach a database through. Every
+// handle has one of them - sql.DB its connector, a client its transport.
+func plainData(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return true // judged where it was first met
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return true
+	case *types.Pointer:
+		return plainData(u.Elem(), seen)
+	case *types.Slice:
+		return plainData(u.Elem(), seen)
+	case *types.Array:
+		return plainData(u.Elem(), seen)
+	case *types.Map:
+		return plainData(u.Key(), seen) && plainData(u.Elem(), seen)
+	case *types.Struct:
+		for field := range u.Fields() {
+			if !plainData(field.Type(), seen) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// connectionInterface reports an interface with a method that takes a context
+// or speaks in the types of a database client: ExecContext(ctx, ...),
+// Exec(...) (sql.Result, error).
+func connectionInterface(iface *types.Interface) bool {
+	for method := range iface.Methods() {
+		sig := method.Signature()
+		for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+			for v := range tuple.Variables() {
+				if connectionType(v.Type()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// connectionType reports context.Context and a type of a database client that
+// can do something, also behind a pointer. Plain data of such a package
+// (http.Header) and its name for any value (driver.Value) are no connection.
+func connectionType(t types.Type) bool {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	path := named.Obj().Pkg().Path()
+	if path == "context" {
+		return named.Obj().Name() == "Context"
+	}
+	if iface, ok := named.Underlying().(*types.Interface); ok && iface.Empty() {
+		return false
+	}
+	return isStoragePackage(path) && !plainData(named, map[types.Type]bool{})
 }
 
 // concreteReceiverPackage returns the package whose code runs for a call on

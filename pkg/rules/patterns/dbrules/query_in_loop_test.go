@@ -454,3 +454,156 @@ func Shared(db *sql.DB, ids []string) error {
 	violations := rulestest.RunRuleOnFiles(t, NewQueryInLoopRule(), map[string]string{"stats/stats.go": source})
 	assert.Equal(t, []int{63, 72, 81}, rulestest.ViolationLines(violations))
 }
+
+// A package function can query only through what it is given. A pointer to plain
+// data gives it nothing to query with; a pointer to a handle does, and so does an
+// interface whose methods are those of a connection, whatever its name.
+func TestQueryInLoopRule_PackageFunctionParameters(t *testing.T) {
+	project := rulestest.Project(t, map[string]string{
+		"repository/repository.go": `package repository
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+type Kind string
+
+type Mark struct {
+	ID    string
+	Kind  *Kind
+	Seen  time.Time
+	Tags  map[string][]string
+	Next  *Mark
+	Owner struct{ Name sql.NullString }
+}
+
+type Marks struct{ db *sql.DB }
+
+type Loader struct{ marks *Marks }
+
+type Hooks struct{ Load func(id string) error }
+
+type Source struct{ From fmt.Stringer }
+
+type Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+type Execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+type Wrapped interface{ Querier }
+
+func ByString(id string, kind *string) Mark      { return Mark{ID: id} }
+func ByInt(id string, n *int64) Mark             { return Mark{ID: id} }
+func ByBool(id string, b *bool) Mark             { return Mark{ID: id} }
+func ByKind(id string, kind *Kind) Mark          { return Mark{ID: id, Kind: kind} }
+func ByTime(id string, at *time.Time) Mark       { return Mark{ID: id} }
+func ByNull(id string, name *sql.NullString) Mark { return Mark{ID: id} }
+func ByMark(id string, mark *Mark) Mark          { return *mark }
+func ByPointer(id string, kind **string) Mark    { return Mark{ID: id} }
+func ByStringer(id string, s fmt.Stringer) Mark  { return Mark{ID: id} }
+func ByValuer(id string, v driver.Valuer) Mark { return Mark{ID: id} }
+func ByWriter(id string, w http.ResponseWriter) Mark { return Mark{ID: id} }
+
+func FromDB(db *sql.DB, id string) error            { return db.Ping() }
+func FromTx(tx *sql.Tx, id string) error            { return tx.Commit() }
+func FromContext(ctx context.Context, id string) error { return ctx.Err() }
+func FromQuerier(q Querier, id string) error        { _, err := q.QueryContext(context.Background(), id); return err }
+func FromExecer(e Execer, id string) error          { _, err := e.Exec(id); return err }
+func FromWrapped(w Wrapped, id string) error        { _, err := w.QueryContext(context.Background(), id); return err }
+func FromMarks(marks *Marks, id string) error       { return marks.db.Ping() }
+func FromLoader(loader *Loader, id string) error    { return loader.marks.db.Ping() }
+func FromHooks(hooks *Hooks, id string) error       { return hooks.Load(id) }
+func FromSource(source *Source, id string) error    { _ = source.From.String(); return nil }
+`,
+		"service/service.go": `package service
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"net/http"
+	"time"
+
+	"example.com/rulestest/repository"
+)
+
+type in struct {
+	s     *string
+	n     *int64
+	b     *bool
+	k     *repository.Kind
+	t     *time.Time
+	null  *sql.NullString
+	m     *repository.Mark
+	pp    **string
+	str   fmt.Stringer
+	val   driver.Valuer
+	out   http.ResponseWriter
+	db    *sql.DB
+	tx    *sql.Tx
+	q     repository.Querier
+	e     repository.Execer
+	w     repository.Wrapped
+	marks *repository.Marks
+	load  *repository.Loader
+	hooks *repository.Hooks
+	src   *repository.Source
+}
+
+func run(ctx context.Context, v in, ids []string) {
+	for _, id := range ids {
+		repository.ByString(id, v.s)
+		repository.ByInt(id, v.n)
+		repository.ByBool(id, v.b)
+		repository.ByKind(id, v.k)
+		repository.ByTime(id, v.t)
+		repository.ByNull(id, v.null)
+		repository.ByMark(id, v.m)
+		repository.ByPointer(id, v.pp)
+		repository.ByStringer(id, v.str)
+		repository.ByValuer(id, v.val)
+		repository.ByWriter(id, v.out)
+
+		repository.FromDB(v.db, id)
+		repository.FromTx(v.tx, id)
+		repository.FromContext(ctx, id)
+		repository.FromQuerier(v.q, id)
+		repository.FromExecer(v.e, id)
+		repository.FromWrapped(v.w, id)
+		repository.FromMarks(v.marks, id)
+		repository.FromLoader(v.load, id)
+		repository.FromHooks(v.hooks, id)
+		repository.FromSource(v.src, id)
+	}
+}
+`,
+	})
+
+	violations, err := NewQueryInLoopRule().AnalyzeGoProject(project)
+	require.NoError(t, err)
+
+	var reported []string
+	for _, v := range violations {
+		reported = append(reported, v.Message)
+	}
+	var want []string
+	for _, name := range []string{
+		"FromDB", "FromTx", "FromContext", "FromQuerier", "FromExecer", "FromWrapped",
+		"FromMarks", "FromLoader", "FromHooks", "FromSource",
+	} {
+		want = append(want, "repository."+name)
+	}
+	require.Len(t, reported, len(want))
+	for i, call := range want {
+		assert.Contains(t, reported[i], call)
+	}
+}
