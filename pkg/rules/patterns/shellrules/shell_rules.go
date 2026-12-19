@@ -162,6 +162,7 @@ func shellsOf(src *patternkit.ShellSource) []*patternkit.ShellSource {
 type textSpan struct{ start, end int }
 type shellFacts struct {
 	conditions, heredocs, declarations []textSpan
+	heredocLines                       []textSpan
 	captures                           []*syntax.Assign
 	tree                               *syntax.File
 	options                            *shellOptions
@@ -245,6 +246,18 @@ func indexShellFacts(file *syntax.File, src shellText, options *shellOptions) *s
 			if x.Hdoc != nil {
 				f.heredocs = append(f.heredocs, textSpan{int(x.Hdoc.Pos().Offset()), int(x.Hdoc.End().Offset())})
 			}
+			if (x.Op == syntax.Hdoc || x.Op == syntax.DashHdoc) && x.ClosePos.IsValid() {
+				start, end := int(x.ClosePos.Offset()), int(x.ClosePos.Offset())
+				if x.Hdoc != nil && x.Hdoc.Pos().IsValid() {
+					start = int(x.Hdoc.Pos().Offset())
+				}
+				if n := strings.IndexByte(src.text[end:], '\n'); n >= 0 {
+					end += n
+				} else {
+					end = len(src.text)
+				}
+				f.heredocLines = append(f.heredocLines, textSpan{start, end})
+			}
 		case *syntax.Assign:
 			f.captures = append(f.captures, x)
 		case *syntax.DeclClause:
@@ -253,6 +266,7 @@ func indexShellFacts(file *syntax.File, src shellText, options *shellOptions) *s
 	})
 	f.conditions = mergeSpans(f.conditions)
 	f.heredocs = mergeSpans(f.heredocs)
+	f.heredocLines = mergeSpans(f.heredocLines)
 	f.declarations = mergeSpans(f.declarations)
 	return f
 }
@@ -347,9 +361,10 @@ func producerPipeFindingsFromTree(r *shellRule, src *patternkit.ShellSource, uni
 		}
 		rest := strings.TrimLeft(rawRest, ";} \t\n")
 		later := laterShellCommand(rest) && !strings.HasPrefix(rest, ">")
-		if len(withoutComment) != len(rawHead) {
-			// The comment hides the text after the pipeline: the tree tells
-			// what runs after it.
+		headEnd := len(unit.Text) - len(restText) + len(rawHead)
+		inHeredoc := len(rawHead) > 0 && facts.hasSpan(facts.heredocLines, headEnd-1)
+		if len(withoutComment) != len(rawHead) || inHeredoc && !deferred {
+			// A comment or heredoc body hides what runs after the pipeline.
 			if deferred {
 				later = commandAfterPipelineComment(facts.tree, p.start, facts.lists)
 			} else {
