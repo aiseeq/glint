@@ -399,9 +399,10 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 	diffs, errs := 0, 0
 	var slowerByProject []projectTimings
 	var newestRule slowRule
+	unreadable := unreadableCache(oldAbs, newAbs, cacheBase, stderr)
 	for _, p := range targets {
 		name := filepath.Base(p)
-		oldIssues, oldTimes, newIssues, newTimes, cacheErrs, err := compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase, noCache, stdout, stderr)
+		oldIssues, oldTimes, newIssues, newTimes, cacheErrs, err := compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase, unreadable, noCache, stdout, stderr)
 		errs += cacheErrs
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "%s: %s\n", name, err)
@@ -470,7 +471,7 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 // cache, so its findings are those of a run without one; the cache is made
 // here, so the cached run never depends on what this machine's own cache
 // holds. cacheErrs counts the cached run's failures.
-func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, noCache bool, stdout, stderr io.Writer) (oldIssues []output.JSONIssue, oldTimes map[string]time.Duration, newIssues []output.JSONIssue, newTimes map[string]time.Duration, cacheErrs int, err error) {
+func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase, unreadable string, noCache bool, stdout, stderr io.Writer) (oldIssues []output.JSONIssue, oldTimes map[string]time.Duration, newIssues []output.JSONIssue, newTimes map[string]time.Duration, cacheErrs int, err error) {
 	name := filepath.Base(p)
 	if err := os.MkdirAll(cacheBase, 0o700); err != nil {
 		return nil, nil, nil, nil, 0, fmt.Errorf("create result cache directory: %w", err)
@@ -517,6 +518,10 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped (the old glint does not know the rules)\n", name)
 		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
 	}
+	if unreadable != "" {
+		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped: %s\n", name, unreadable)
+		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
+	}
 	cacheFiles, err := countFiles(oldCache)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s (cached new): %s\n", name, err)
@@ -549,6 +554,65 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 		cacheErrs++
 	}
 	return oldIssues, oldTimes, newIssues, newTimes, cacheErrs, nil
+}
+
+// cacheKeyPrefix starts the line in which glint --timing names the key of its
+// result cache. The key is in the names of the cache files.
+const cacheKeyPrefix = "result cache key: "
+
+// unreadableCache says why the new glint cannot read a result cache of the old
+// one: their keys differ, so a run of the new one on that cache would reuse
+// nothing in any project. It is empty when the keys are equal or one of them is
+// not known; the cached run then tells by itself what it reused.
+func unreadableCache(oldBin, newBin, cacheBase string, stderr io.Writer) string {
+	var keys [2]string
+	for i, bin := range []string{oldBin, newBin} {
+		key, err := cacheKey(bin, cacheBase)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "consumers: the result cache key of %s is not known, the cached runs go on: %v\n", bin, err)
+			return ""
+		}
+		keys[i] = key
+	}
+	if keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
+		return ""
+	}
+	return fmt.Sprintf("the new glint cannot read the old one's result cache (%s against %s)", keys[0], keys[1])
+}
+
+// cacheKey is the result cache key bin reports for an empty module; the runs
+// over the consumers do not always say it, as --no-cache leaves it out. It is
+// empty when bin names none.
+func cacheKey(bin, cacheBase string) (key string, err error) {
+	if err := os.MkdirAll(cacheBase, 0o700); err != nil {
+		return "", fmt.Errorf("create result cache directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(cacheBase, "consumers-key-")
+	if err != nil {
+		return "", fmt.Errorf("create a module to ask for the key: %w", err)
+	}
+	defer func() {
+		if removeErr := os.RemoveAll(dir); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the module asked for the key: %w", removeErr))
+		}
+	}()
+	module := filepath.Join(dir, "module")
+	if err := os.Mkdir(module, 0o700); err != nil {
+		return "", fmt.Errorf("create a module to ask for the key: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module probe\n"), 0o600); err != nil {
+		return "", fmt.Errorf("create a module to ask for the key: %w", err)
+	}
+	_, report, err := runGlint(bin, module, "", "", filepath.Join(dir, "cache"), true)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(report, "\n") {
+		if key, ok := strings.CutPrefix(strings.TrimSpace(line), cacheKeyPrefix); ok {
+			return key, nil
+		}
+	}
+	return "", nil
 }
 
 // cacheReuse is what a run took from the result cache, summed over the roots
