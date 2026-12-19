@@ -333,6 +333,10 @@ func TestQuadraticLoopFrontendScanNamesItsCollection(t *testing.T) {
 		"after a close":     {"}).sort(byName); items.map((a) => {", "items"},
 		"stray close":       {"})); items.map((a) => {", "items"},
 		"sorted":            {"return items.filter((s) => s.ok).sort((x, y) => x.n - y.n).map((a) => {", "items"},
+		"sorted copy":       {"return items.toSorted(byName).map((a) => {", "items"},
+		"reversed":          {"return items.reverse().map((a) => {", "items"},
+		"reversed copy":     {"return items.toReversed().map((a) => {", "items"},
+		"joined":            {"return items.concat(rest).map((a) => {", "items"},
 		"part":              {"return items.slice(1).map((a) => {", "items"},
 		"flat map":          {"return items.flatMap((a) => {", "items"},
 		"after flat map":    {"return items.flatMap(f).map((a) => {", "items"},
@@ -345,6 +349,12 @@ func TestQuadraticLoopFrontendScanNamesItsCollection(t *testing.T) {
 	}
 }
 
+// flatMap walks the collection again as the inner scan too.
+func TestQuadraticLoopReportsInnerFlatMap(t *testing.T) {
+	ctx := rulestest.TextFile(t, "pairs.ts", "items.forEach((a) => {\n  pair(items.flatMap((b) => b.id === a.twin ? [b] : []))\n})\n")
+	assert.Equal(t, []int{1}, rulestest.ViolationLines(NewQuadraticLoopRule().AnalyzeFile(ctx)))
+}
+
 // What a call picks out of the collection is another collection.
 func TestQuadraticLoopFrontendIgnoresPickedElement(t *testing.T) {
 	for _, header := range []string{
@@ -352,7 +362,8 @@ func TestQuadraticLoopFrontendIgnoresPickedElement(t *testing.T) {
 		"return items.find((s) => s.ok)?.children.map((a) => {",
 		"return items.filter((s) => s.ok)[0].children.map((a) => {",
 		"return items.reduce(longest).map((a) => {",
-		"items.sort(compare((a) => {",
+		"items.filter((s) => s.ok).sort(compare((a) => {",
+		"return items.slice(0, 3).map((a) => {",
 	} {
 		ctx := rulestest.TextFile(t, "pairs.ts", header+"\n  pair(items.find((b) => b.id === a.twin))\n})\n")
 		assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx), header)

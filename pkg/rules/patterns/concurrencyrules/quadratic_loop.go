@@ -389,7 +389,9 @@ func frontendBlockScan(line, code string) (string, bool) {
 		if _, unclosed := slices.BinarySearch(open, paren); unclosed && keeps != keepsOrder {
 			return collection, true
 		}
-		if keeps != 0 {
+		// slice(0, 3) leaves a head of a fixed length, not the collection.
+		head := method == "slice" && strings.HasPrefix(strings.TrimLeft(code[paren+1:], " "), "0,")
+		if keeps != 0 && !head {
 			kept[paren] = collection
 		}
 	}
