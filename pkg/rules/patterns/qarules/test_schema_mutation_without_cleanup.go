@@ -33,8 +33,8 @@ type TestSchemaMutationWithoutCleanupRule struct {
 	*rules.BaseRule
 
 	// disposable are the functions (package.Name) that hand a test a database
-	// of its own: they create it and drop it with t.Cleanup, or call one that
-	// does.
+	// of its own: they create it and drop it with t.Cleanup, open a sqlite
+	// file under t.TempDir(), or call one that does.
 	disposable map[string]bool
 
 	ddl           *regexp.Regexp
@@ -88,8 +88,8 @@ func (r *TestSchemaMutationWithoutCleanupRule) addDisposableLibraries(file *ast.
 }
 
 // UseProjectFiles finds the helpers that give each test a database of its
-// own: a function that runs CREATE DATABASE and registers t.Cleanup, a
-// function of a known library that does (disposableDatabaseLibraries), and
+// own: a function that runs CREATE DATABASE and registers t.Cleanup, one that
+// opens a sqlite database of the test (opensTemporarySQLite), a function of a known library that does (disposableDatabaseLibraries), and
 // the functions that reach one through calls by name.
 func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.FileContext) {
 	r.ResetState()
@@ -106,7 +106,7 @@ func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.Fil
 				continue
 			}
 			key := pkg + "." + fn.Name.Name
-			if createsDatabase(fn.Body) && registersTestCleanup(fn.Body) {
+			if createsDatabase(fn.Body) && registersTestCleanup(fn.Body) || opensTemporarySQLite(fn.Body) {
 				r.disposable[key] = true
 			}
 			calls[key] = calledFuncKeys(fn.Body, pkg)
@@ -147,6 +147,60 @@ func createsDatabase(body *ast.BlockStmt) bool {
 	return found
 }
 
+// opensTemporarySQLite reports an open of a sqlite database that ends with the
+// test: in memory, or a file whose path is built from t.TempDir().
+func opensTemporarySQLite(body *ast.BlockStmt) bool {
+	temporary := make(map[string]bool)
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for i, rhs := range node.Rhs {
+				if len(node.Lhs) != len(node.Rhs) || !inTemporaryDir(rhs, temporary) {
+					continue
+				}
+				if name, ok := node.Lhs[i].(*ast.Ident); ok {
+					temporary[name.Name] = true
+				}
+			}
+		case *ast.CallExpr:
+			sel, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok || len(node.Args) != 2 || !sqlOpeners[sel.Sel.Name] {
+				break
+			}
+			driver, ok := patternkit.LiteralText(node.Args[0])
+			found = found || ok && strings.HasPrefix(driver, "sqlite") && (inMemory(node.Args[1]) || inTemporaryDir(node.Args[1], temporary))
+		}
+		return !found
+	})
+	return found
+}
+
+// sqlOpeners are the functions of database/sql and sqlx that take a driver
+// name and a data source.
+var sqlOpeners = map[string]bool{"Open": true, "MustOpen": true, "Connect": true, "MustConnect": true}
+
+// inTemporaryDir reports an expression that calls t.TempDir() or reads a name
+// built from it.
+func inTemporaryDir(expr ast.Expr, temporary map[string]bool) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.Ident:
+			found = found || temporary[node.Name]
+		case *ast.SelectorExpr:
+			found = found || node.Sel.Name == "TempDir" && isTestingHandle(node.X)
+		}
+		return !found
+	})
+	return found
+}
+
+func inMemory(dsn ast.Expr) bool {
+	text, ok := patternkit.LiteralText(dsn)
+	return ok && (strings.Contains(text, ":memory:") || strings.Contains(text, "mode=memory"))
+}
+
 // registersTestCleanup reports t.Cleanup(...) on a testing handle.
 func registersTestCleanup(body *ast.BlockStmt) bool {
 	found := false
@@ -182,9 +236,12 @@ func calledFuncKeys(body *ast.BlockStmt, pkg string) []string {
 	return keys
 }
 
-// usesDisposableDatabase reports a test that gets its database from a helper
-// that creates one for it.
+// usesDisposableDatabase reports a test that opens a database of its own or
+// gets one from a helper that creates it.
 func (r *TestSchemaMutationWithoutCleanupRule) usesDisposableDatabase(fn *ast.FuncDecl, pkg string) bool {
+	if opensTemporarySQLite(fn.Body) {
+		return true
+	}
 	for _, key := range calledFuncKeys(fn.Body, pkg) {
 		if r.disposable[key] {
 			return true

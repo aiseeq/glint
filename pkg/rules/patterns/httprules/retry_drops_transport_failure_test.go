@@ -55,6 +55,33 @@ func TestRetryDropsTransportFailureRule_Detection(t *testing.T) {
 		expectMatch bool
 	}{
 		{
+			// Repro (projectA, 2026-12): the integer the send returns is the
+			// pause before the next attempt, 0 for a broken connection.
+			name: "pause returned by the send is not a status",
+			code: `package client
+
+import (
+	"context"
+	"time"
+)
+
+func (c *Client) once(ctx context.Context, url string) ([]byte, time.Duration, error) { return nil, 0, nil }
+
+func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
+	for {
+		body, wait, err := c.once(ctx, url)
+		if err == nil {
+			return body, nil
+		}
+		if wait < 0 {
+			return nil, err
+		}
+		sleep(max(wait, time.Second))
+	}
+}
+`,
+		},
+		{
 			// Repro (projectA, 2026-09): the loop retried a "slow down" answer
 			// and returned on a TLS handshake timeout, where statusCode is 0.
 			name: "loop returns on every status but the one it retries",
