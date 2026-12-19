@@ -11,9 +11,7 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// The project names every JSON key in lowerCamel; one handler decodes its
-// request into fields tagged "StrategyID" and "Amount", the client posts
-// strategyId and amount, and every request arrives empty.
+// encoding/json matches lowerCamel client keys to capitalized names by case folding.
 func TestRequestJSONTagCase(t *testing.T) {
 	violations, err := NewRequestJSONTagCaseRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
 		"api/models.go": `package api
@@ -106,7 +104,31 @@ func fetchQuote(client *http.Client) (*ProviderQuote, error) {
 `,
 	}))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"api/handlers.go:11", "api/handlers.go:12"}, patterntest.FoundLines(violations))
+	assert.Empty(t, violations)
+}
+
+func TestRequestJSONTagCase_SnakeCase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{name: "UserID", want: true},
+		{name: "Amount", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			violations, err := NewRequestJSONTagCaseRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+				"api.go": "package api\nimport (\"encoding/json\"; \"net/http\")\n" +
+					"type Style struct { A string `json:\"user_id\"`; B string `json:\"created_at\"`; C string `json:\"updated_at\"`; D string `json:\"account_id\"`; E string `json:\"first_name\"`; F string `json:\"last_name\"`; G string `json:\"postalCode\"`; H string `json:\"countryCode\"`; I string `json:\"orderId\"`; J string `json:\"totalAmount\"`; K string `json:\"one\"`; L string `json:\"two\"`; M string `json:\"three\"`; N string `json:\"four\"`; O string `json:\"five\"`; P string `json:\"six\"`; Q string `json:\"seven\"`; R string `json:\"eight\"`; S string `json:\"nine\"`; T string `json:\"ten\"` }\n" +
+					"func handle(r *http.Request) { var req struct { Value string `json:\"" + tc.name + "\"` }; _ = json.NewDecoder(r.Body).Decode(&req) }\n",
+			}))
+			require.NoError(t, err)
+			if tc.want {
+				assert.Equal(t, []string{"api.go:4"}, patterntest.FoundLines(violations))
+			} else {
+				assert.Empty(t, violations)
+			}
+		})
+	}
 }
 
 func TestRequestJSONTagCase_TrimpathNestedReplaceModule(t *testing.T) {
@@ -115,8 +137,8 @@ func TestRequestJSONTagCase_TrimpathNestedReplaceModule(t *testing.T) {
 		"shared/go.mod": "module example.com/shared\n\ngo 1.24\n",
 		"shared/request.go": "package shared\n\ntype ID string\n\ntype Input struct {\n" +
 			"StrategyID ID `json:\"StrategyID\"`\n" +
-			"A string `json:\"a\"`\nB string `json:\"b\"`\nC string `json:\"c\"`\nD string `json:\"d\"`\n" +
-			"E string `json:\"e\"`\nF string `json:\"f\"`\nG string `json:\"g\"`\nH string `json:\"h\"`\nI string `json:\"i\"`\n}\n",
+			"A string `json:\"a_value\"`\nB string `json:\"b_value\"`\nC string `json:\"c_value\"`\nD string `json:\"d_value\"`\n" +
+			"E string `json:\"e_value\"`\nF string `json:\"f_value\"`\nG string `json:\"g_value\"`\nH string `json:\"h_value\"`\nI string `json:\"i_value\"`\n}\n",
 		"handler.go": "package app\n\nimport (\"encoding/json\"; \"net/http\"; \"example.com/shared\")\n\n" +
 			"func Handle(w http.ResponseWriter, r *http.Request) { var input shared.Input; _ = json.NewDecoder(r.Body).Decode(&input) }\n",
 	})
@@ -143,8 +165,8 @@ func TestRequestJSONTagCase_CgoNestedReplaceModule(t *testing.T) {
 		"shared/request.go": "package shared\n\n/*\nstatic int seven(void) { return 7; }\n*/\nimport \"C\"\n\n" +
 			"type Input struct {\n\tStrategyID string `json:\"StrategyID\"`\n}\n\nfunc Seven() int { return int(C.seven()) }\n",
 		"shared/style.go": "package shared\n\ntype Style struct {\n" +
-			"A string `json:\"a\"`\nB string `json:\"b\"`\nC string `json:\"c\"`\nD string `json:\"d\"`\nE string `json:\"e\"`\n" +
-			"F string `json:\"f\"`\nG string `json:\"g\"`\nH string `json:\"h\"`\nI string `json:\"i\"`\nJ string `json:\"j\"`\n}\n",
+			"A string `json:\"a_value\"`\nB string `json:\"b_value\"`\nC string `json:\"c_value\"`\nD string `json:\"d_value\"`\nE string `json:\"e_value\"`\n" +
+			"F string `json:\"f_value\"`\nG string `json:\"g_value\"`\nH string `json:\"h_value\"`\nI string `json:\"i_value\"`\nJ string `json:\"j_value\"`\n}\n",
 		"handler.go": "package app\n\nimport (\"encoding/json\"; \"net/http\"; \"example.com/shared\")\n\n" +
 			"func Handle(w http.ResponseWriter, r *http.Request) { var input shared.Input; _ = json.NewDecoder(r.Body).Decode(&input) }\n",
 	})
@@ -163,9 +185,9 @@ func TestRequestJSONTagCase_NamesakeFieldsOnOneLine(t *testing.T) {
 		"go.mod":        "module example.com/app\n\ngo 1.24\n\nrequire example.com/shared v0.0.0\nreplace example.com/shared => ./shared\n",
 		"shared/go.mod": "module example.com/shared\n\ngo 1.24\n",
 		"shared/request.go": "package shared\n\ntype Input struct {\n" +
-			"\tMeta struct{ Name string `json:\"name\"` } `json:\"meta\"`; Name string `json:\"Name\"`\n}\n\ntype Style struct {\n" +
-			"A string `json:\"a\"`\nB string `json:\"b\"`\nC string `json:\"c\"`\nD string `json:\"d\"`\nE string `json:\"e\"`\n" +
-			"F string `json:\"f\"`\nG string `json:\"g\"`\nH string `json:\"h\"`\nI string `json:\"i\"`\nJ string `json:\"j\"`\n}\n",
+			"\tMeta struct{ UserID string `json:\"user_id\"` } `json:\"meta\"`; UserID string `json:\"UserID\"`\n}\n\ntype Style struct {\n" +
+			"A string `json:\"a_value\"`\nB string `json:\"b_value\"`\nC string `json:\"c_value\"`\nD string `json:\"d_value\"`\nE string `json:\"e_value\"`\n" +
+			"F string `json:\"f_value\"`\nG string `json:\"g_value\"`\nH string `json:\"h_value\"`\nI string `json:\"i_value\"`\nJ string `json:\"j_value\"`\n}\n",
 		"handler.go": "package app\n\nimport (\"encoding/json\"; \"net/http\"; \"example.com/shared\")\n\n" +
 			"func Handle(w http.ResponseWriter, r *http.Request) { var input shared.Input; _ = json.NewDecoder(r.Body).Decode(&input) }\n",
 	})

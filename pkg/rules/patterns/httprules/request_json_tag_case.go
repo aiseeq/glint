@@ -19,19 +19,17 @@ func init() {
 }
 
 // RequestJSONTagCaseRule detects a request body decoded into fields whose JSON
-// names start with a capital letter in a project that names its JSON keys
-// in lowerCamel or snake_case:
+// names start with a capital letter and differ from the snake_case keys used
+// by the project:
 //
 //	var req struct {
-//		StrategyID string `json:"StrategyID"`
-//		Amount     string `json:"Amount"`
+//		UserID string `json:"UserID"`
 //	}
 //	json.NewDecoder(r.Body).Decode(&req)
 //
-// The project's own client follows the project's style and posts strategyId
-// and amount; encoding/json matches keys without regard to case, but not
-// names that differ in more than case, so StrategyID stays empty and the
-// request fails or, worse, goes through with empty values. Only structs
+// The project's client posts user_id; encoding/json matches keys without
+// regard to case, but not names with an extra underscore, so UserID stays
+// empty and the request fails or, worse, goes through with empty values. Only structs
 // decoded from an incoming request are judged: a provider's response keeps
 // the provider's names.
 type RequestJSONTagCaseRule struct {
@@ -44,7 +42,7 @@ func NewRequestJSONTagCaseRule() *RequestJSONTagCaseRule {
 	return &RequestJSONTagCaseRule{BaseRule: rules.NewBaseRule(
 		"request-json-tag-case",
 		"patterns",
-		"Detects a request body decoded into capitalized JSON names in a project whose JSON keys are lowerCamel or snake_case — the client's keys do not match",
+		"Detects request JSON names that do not match the project's snake_case keys even ignoring case",
 		core.SeverityMedium,
 	)}
 }
@@ -67,9 +65,9 @@ const (
 // AnalyzeGoProject reports the capitalized JSON names of the structs request
 // bodies are decoded into.
 func (r *RequestJSONTagCaseRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
-	lower, upper := jsonTagCases(ctx)
+	lower, upper, multiword, snake := jsonTagCases(ctx)
 	total := lower + upper
-	if total < jsonStyleMinTags || float64(lower) < jsonStyleLowerShare*float64(total) {
+	if total < jsonStyleMinTags || float64(lower) < jsonStyleLowerShare*float64(total) || snake*2 <= multiword {
 		return nil, nil
 	}
 	reported := make(map[token.Pos]bool)
@@ -83,7 +81,8 @@ func (r *RequestJSONTagCaseRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			for i := range st.NumFields() {
 				field := st.Field(i)
 				name, ok := capitalizedJSONName(st.Tag(i))
-				if !ok || reported[field.Pos()] {
+				snakeName := patternkit.SnakeCase(name)
+				if !ok || strings.EqualFold(name, snakeName) || reported[field.Pos()] {
 					continue
 				}
 				reported[field.Pos()] = true
@@ -96,10 +95,10 @@ func (r *RequestJSONTagCaseRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 					continue
 				}
 				v := r.CreateViolation(file.RelPath, line, fmt.Sprintf(
-					"Request field %s is read from JSON key %q while %d of %d JSON names in the project start in lowercase — a client posting the project's style sends a different key",
-					field.Name(), name, lower, total))
+					"Request field %s uses JSON key %q, which does not match the project's snake_case key %q even ignoring case",
+					field.Name(), name, snakeName))
 				v.WithCode(strings.TrimSpace(file.GetLine(line)))
-				v.WithSuggestion("Name the key the way the project's clients send it (lowerCamel or snake_case, as the other tags)")
+				v.WithSuggestion(fmt.Sprintf("Use the snake_case JSON key %q if that is what clients send", snakeName))
 				violations = append(violations, v)
 			}
 		}
@@ -108,8 +107,9 @@ func (r *RequestJSONTagCaseRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 }
 
 // jsonTagCases counts the JSON names of the project's struct fields that
-// start with a lowercase and with an uppercase letter.
-func jsonTagCases(ctx *core.GoProjectContext) (lower, upper int) {
+// start with a lowercase and with an uppercase letter, and counts the
+// lowercase multiword names and those containing an underscore.
+func jsonTagCases(ctx *core.GoProjectContext) (lower, upper, multiword, snake int) {
 	for _, pkg := range ctx.Packages {
 		if pkg == nil {
 			continue
@@ -131,6 +131,12 @@ func jsonTagCases(ctx *core.GoProjectContext) (lower, upper int) {
 				switch {
 				case unicode.IsLower(first):
 					lower++
+					if strings.Contains(patternkit.SnakeCase(name), "_") {
+						multiword++
+						if strings.Contains(name, "_") {
+							snake++
+						}
+					}
 				case unicode.IsUpper(first):
 					upper++
 				}
@@ -138,7 +144,7 @@ func jsonTagCases(ctx *core.GoProjectContext) (lower, upper int) {
 			})
 		}
 	}
-	return lower, upper
+	return lower, upper, multiword, snake
 }
 
 // capitalizedJSONName returns a JSON name that starts with a capital letter.
