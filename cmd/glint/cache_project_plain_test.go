@@ -251,6 +251,42 @@ func Names(db *sql.DB) ([]string, error) {
 	}
 }
 
+// Both modes report the same on a tree whose every package loads, whichever of
+// them filled the cache: rules that need types run with them.
+func TestCacheOfTheOtherModeKeepsTypedFindings(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	for _, modes := range [][2]string{{"--tolerate-broken-packages", ""}, {"", "--tolerate-broken-packages"}} {
+		root := t.TempDir()
+		for path, contents := range map[string]string{
+			"go.mod": "module example.com/projecta\n\ngo 1.24\n",
+			"port/port.go": `package port
+
+import "strconv"
+
+// Port parses a port.
+func Port(text string) int {
+	port, err := strconv.Atoi(text)
+	if err != nil {
+		return 8080
+	}
+	return port
+}
+`,
+		} {
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(contents), 0o644))
+		}
+		for _, mode := range modes {
+			args := []string{"-C", root, "check"}
+			if mode != "" {
+				args = append(args, mode)
+			}
+			output, _ := mainSubprocess(t, args).CombinedOutput()
+			assert.Contains(t, string(output), "returns a fallback value instead", "modes %q, run %q", modes, mode)
+		}
+	}
+}
+
 func TestPruneCacheEvictsOldForeignFilesBeforeRecentCache(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()

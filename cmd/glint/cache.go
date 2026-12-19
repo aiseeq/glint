@@ -331,11 +331,6 @@ func (c *resultCache) loadProject(path string) {
 		c.previousProject = nil
 	} else if c.previousProject == nil {
 		c.projectMiss = "inputs"
-	} else if len(c.previousProject.Skipped) > 0 && !flagTolerant {
-		// A tolerant run left packages out: a strict one must fail on them, or
-		// analyze them if what they lacked, an embedded file, has appeared.
-		c.projectMiss = "skipped-packages"
-		c.previousProject = nil
 	}
 }
 
