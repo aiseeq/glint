@@ -22,8 +22,11 @@ func (idx *nearIndex) empty() bool { return idx == nil || len(idx.groups) == 0 }
 // tsLibrary is the TypeScript functions a file is compared with: those long
 // enough for a near copy, and those of one return by their key.
 type tsLibrary struct {
-	near *nearIndex
-	one  map[string]libraryMatch
+	near      *nearIndex
+	one       map[string]libraryMatch
+	inlineOne map[string]libraryMatch
+	dates     map[string]bool
+	project   map[string]*core.FileContext
 }
 
 // tsOneReturn is a library function of one return (oneReturnKey).
@@ -106,13 +109,30 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 	byModule := make(map[string]*tsLibrary, len(libraries))
 	var all []*nearCandidate
 	var allOne []tsOneReturn
+	var allInlineOne []tsOneReturn
+	var allDate []libraryMatch
+	var allPackages []libraryMatch
+	projectFiles := make(map[string]*core.FileContext, len(tsFiles))
+	for _, file := range tsFiles {
+		projectFiles[filepath.Clean(file.Path)] = file
+	}
 	for _, id := range slices.Sorted(maps.Keys(libraries)) {
 		lib := libraries[id]
 		byModule[id] = newTSLibrary(lib.tsNear, lib.tsOne)
+		ambiguous := tsAmbiguousPackages(lib.tsPackages)
+		byModule[id].inlineOne = tsUnambiguousOne(lib.tsInlineOne, ambiguous)
+		byModule[id].dates = tsDateFunctions(lib.tsDate, ambiguous)
+		byModule[id].project = projectFiles
 		all = append(all, lib.tsNear...)
 		allOne = append(allOne, lib.tsOne...)
+		allInlineOne = append(allInlineOne, lib.tsInlineOne...)
+		allDate = append(allDate, lib.tsDate...)
+		allPackages = append(allPackages, lib.tsPackages...)
 	}
 	union := newTSLibrary(uniqueNearCandidates(all), allOne)
+	ambiguous := tsAmbiguousPackages(allPackages)
+	union.inlineOne = tsUnambiguousOne(allInlineOne, ambiguous)
+	union.dates, union.project = tsDateFunctions(allDate, ambiguous), projectFiles
 	index := make(map[string]*tsLibrary, len(tsFiles))
 	for _, file := range tsFiles {
 		if id, ok := fileModule[file.Path]; ok {
@@ -124,6 +144,32 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 	r.mu.Lock()
 	r.tsFiles = index
 	r.mu.Unlock()
+}
+
+// A package name supplied by different dependency sources cannot identify
+// which root an npm import resolves to.
+func tsAmbiguousPackages(packages []libraryMatch) map[string]bool {
+	seen := make(map[string]string)
+	ambiguous := make(map[string]bool)
+	for _, pkg := range packages {
+		identity := pkg.module + "\x00" + pkg.importPath
+		if previous, ok := seen[pkg.packageName]; ok && previous != identity {
+			ambiguous[pkg.packageName] = true
+		} else if !ok {
+			seen[pkg.packageName] = identity
+		}
+	}
+	return ambiguous
+}
+
+func tsUnambiguousOne(functions []tsOneReturn, ambiguous map[string]bool) map[string]libraryMatch {
+	filtered := make([]tsOneReturn, 0, len(functions))
+	for _, fn := range functions {
+		if !ambiguous[fn.fn.packageName] {
+			filtered = append(filtered, fn)
+		}
+	}
+	return newTSLibrary(nil, filtered).one
 }
 
 func uniqueNearCandidates(list []*nearCandidate) []*nearCandidate {
@@ -184,16 +230,41 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 	}
 	src := parseTSSource(ctx.Lines)
 	var out []*core.Violation
+	var covered []tsFunc
 	for _, f := range src.funcs {
-		match, copies, found := lib.match(src, f)
-		if !found || ctx.IsSuppressed(f.line, r.Name()) {
+		if ctx.IsSuppressed(f.line, r.Name()) {
+			covered = append(covered, f)
 			continue
+		}
+		match, copies, found := lib.match(src, f)
+		if !found {
+			continue
+		}
+		if key := src.oneReturnKey(f); tsCalendarKey(key) {
+			root, ok := lib.inlineOne[key]
+			if !ok || root.peer {
+				continue
+			}
+			match = root
 		}
 		message := fmt.Sprintf("%s %s function %s of library %s (%s) — import %s from %s instead", src.displayName(f), copies, match.name, match.module, match.importPath, match.name, match.packageName)
 		v := r.CreateViolation(ctx.RelPath, f.line, message)
 		v.WithCode(strings.TrimSpace(ctx.GetLine(f.line)))
 		v.WithSuggestion(fmt.Sprintf("Import %s from %s instead of keeping a copy", match.name, match.packageName))
 		out = append(out, v)
+		covered = append(covered, f)
+	}
+	if match, ok := lib.calendarExport(); ok {
+		for _, line := range lib.inlineCalendarLines(src, ctx.Path, covered) {
+			if ctx.IsSuppressed(line, r.Name()) {
+				continue
+			}
+			message := fmt.Sprintf("Expression duplicates function %s of library %s (%s) — import %s from %s instead", match.name, match.module, match.importPath, match.name, match.packageName)
+			v := r.CreateViolation(ctx.RelPath, line, message)
+			v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
+			v.WithSuggestion(fmt.Sprintf("Import %s from %s instead of keeping this expression", match.name, match.packageName))
+			out = append(out, v)
+		}
 	}
 	return out
 }
@@ -239,41 +310,50 @@ func libraryTSFiles(dir string) ([]string, error) {
 // libraryTSFunctions reads the exported TypeScript functions of a library
 // module; the package name is the one of its package.json, which a project
 // imports, or the module path without one.
-func libraryTSFunctions(dir string) ([]libraryNearFunction, error) {
+func libraryTSFunctions(dir string) ([]libraryNearFunction, string, error) {
 	files, err := libraryTSFiles(dir)
 	if err != nil || len(files) == 0 {
-		return nil, err
+		return nil, "", err
 	}
 	packageName, err := libraryPackageName(dir)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	var out []libraryNearFunction
+	sources := make(map[string]*tsSource, len(files))
 	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read library TypeScript %s: %w", path, err)
+			return nil, "", fmt.Errorf("read library TypeScript %s: %w", path, err)
 		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
-			return nil, fmt.Errorf("locate library TypeScript %s: %w", path, err)
+			return nil, "", fmt.Errorf("locate library TypeScript %s: %w", path, err)
 		}
 		rel = filepath.ToSlash(rel)
-		src := parseTSSource(strings.Split(string(data), "\n"))
+		sources[rel] = parseTSSource(strings.Split(string(data), "\n"))
+	}
+	root, err := libraryTSRootExports(dir, sources)
+	if err != nil {
+		return nil, "", err
+	}
+	var out []libraryNearFunction
+	for _, rel := range slices.Sorted(maps.Keys(sources)) {
+		src := sources[rel]
 		for _, f := range src.funcs {
 			if !f.exported {
 				continue
 			}
 			body := src.tsNearBody(f, true)
 			one := src.oneReturnKey(f)
-			if len(body.Tokens) < minTSNearCopyTokens && one == "" {
+			dateResult := src.exportedDateFunction(f)
+			if len(body.Tokens) < minTSNearCopyTokens && one == "" && !dateResult {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}
-			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one})
+			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one, DateResult: dateResult, RootNames: root[rel+"\x00"+f.name]})
 		}
 	}
-	return out, nil
+	return out, packageName, nil
 }
 
 func libraryPackageName(dir string) (string, error) {
@@ -321,4 +401,208 @@ func hashLibraryTSFiles(dir string) (string, error) {
 		_, _ = sum.Write([]byte(digest + "\x00"))
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// libraryTSRootExports maps an original file and function to the names by
+// which the package root exports it. Ambiguous or unresolvable paths are
+// omitted: a name in an internal file alone is not a package export.
+func libraryTSRootExports(dir string, sources map[string]*tsSource) (map[string][]string, error) {
+	manifestPath := filepath.Join(dir, "package.json")
+	data, err := os.ReadFile(manifestPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A library without a package manifest supplies no proven root.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read library package root %s: %w", manifestPath, err)
+	}
+	entry, err := libraryTSRootEntry(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse library package root %s: %w", manifestPath, err)
+	}
+	root := libraryTSResolveSource("", entry, sources)
+	if root == "" {
+		return nil, nil
+	}
+	exports := libraryTSReadExports(root, sources, make(map[string]bool), make(map[string]map[string]string))
+	byOrigin := make(map[string][]string)
+	for name, origin := range exports {
+		if origin != "" {
+			byOrigin[origin] = append(byOrigin[origin], name)
+		}
+	}
+	for _, names := range byOrigin {
+		slices.Sort(names)
+	}
+	return byOrigin, nil
+}
+
+func libraryTSRootEntry(data []byte) (string, error) {
+	var manifest struct {
+		Exports json.RawMessage `json:"exports"`
+		Source  string          `json:"source"`
+		Types   string          `json:"types"`
+		Main    string          `json:"main"`
+		Module  string          `json:"module"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", fmt.Errorf("parse manifest: %w", err)
+	}
+	if len(manifest.Exports) != 0 {
+		return libraryTSExportEntry(manifest.Exports)
+	}
+	entry := manifest.Main
+	if entry == "" {
+		entry = "index.ts"
+	}
+	// Different entry fields can be chosen by different consumers. A source
+	// or type declaration identifying another file does not prove the root.
+	for _, alternative := range []string{manifest.Source, manifest.Types, manifest.Module} {
+		if alternative != "" && filepath.Clean(alternative) != filepath.Clean(entry) {
+			return "", nil
+		}
+	}
+	return entry, nil
+}
+
+func libraryTSExportEntry(raw json.RawMessage) (string, error) {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("parse exports: %w", err)
+	}
+	if obj, ok := value.(map[string]any); ok {
+		if root, exists := obj["."]; exists {
+			value = root
+		} else if slices.ContainsFunc(slices.Collect(maps.Keys(obj)), func(k string) bool { return strings.HasPrefix(k, ".") }) {
+			return "", nil
+		}
+	}
+	return libraryTSSingleEntry(value), nil
+}
+
+func libraryTSReadExports(file string, sources map[string]*tsSource, visiting map[string]bool, memo map[string]map[string]string) map[string]string {
+	if visiting[file] {
+		return nil
+	}
+	if cached, ok := memo[file]; ok {
+		return cached
+	}
+	visiting[file] = true
+	s := sources[file]
+	out := make(map[string]string)
+	for _, f := range s.funcs {
+		if f.exported && s.fileFacts().top[f.paramsOpen] {
+			libraryTSAddExport(out, f.name, file+"\x00"+f.name)
+		}
+	}
+	libraryTSReadReexports(s, file, sources, visiting, memo, out)
+	delete(visiting, file)
+	memo[file] = out
+	return out
+}
+
+func libraryTSAddExport(out map[string]string, name, origin string) {
+	if previous, exists := out[name]; exists && previous != origin {
+		out[name] = ""
+	} else if !exists {
+		out[name] = origin
+	}
+}
+
+func libraryTSReadReexports(s *tsSource, file string, sources map[string]*tsSource, visiting map[string]bool, memo map[string]map[string]string, out map[string]string) {
+	for i := 0; i < len(s.toks); i++ {
+		if s.text(i) != "export" || !s.fileFacts().top[i] {
+			continue
+		}
+		if s.text(i+1) == "*" && s.text(i+2) == "from" {
+			libraryTSReadStarExport(s, i, file, sources, visiting, memo, out)
+			continue
+		}
+		if s.text(i+1) != "{" || s.match[i+1] < 0 {
+			continue
+		}
+		close := s.match[i+1]
+		if s.text(close+1) != "from" {
+			continue
+		}
+		target := libraryTSResolveSource(file, libraryTSString(s.text(close+2)), sources)
+		if target != "" {
+			libraryTSReadNamedExports(s, i+2, close, libraryTSReadExports(target, sources, visiting, memo), out)
+		}
+	}
+}
+
+func libraryTSReadStarExport(s *tsSource, at int, file string, sources map[string]*tsSource, visiting map[string]bool, memo map[string]map[string]string, out map[string]string) {
+	target := libraryTSResolveSource(file, libraryTSString(s.text(at+3)), sources)
+	if target == "" {
+		return
+	}
+	for name, origin := range libraryTSReadExports(target, sources, visiting, memo) {
+		if origin != "" && name != "default" {
+			libraryTSAddExport(out, name, origin)
+		}
+	}
+}
+
+func libraryTSReadNamedExports(s *tsSource, start, close int, names, out map[string]string) {
+	for j := start; j < close; j++ {
+		if s.text(j) == "type" {
+			for j < close && s.text(j) != "," {
+				j++
+			}
+			continue
+		}
+		if !s.isIdent(j) {
+			continue
+		}
+		original, public := s.text(j), s.text(j)
+		if s.text(j+1) == "as" && s.isIdent(j+2) {
+			public = s.text(j + 2)
+			j += 2
+		}
+		if origin := names[original]; origin != "" {
+			libraryTSAddExport(out, public, origin)
+		}
+	}
+}
+
+func libraryTSSingleEntry(value any) string {
+	switch x := value.(type) {
+	case string:
+		return x
+	case map[string]any:
+		entry := ""
+		for _, v := range x {
+			part := libraryTSSingleEntry(v)
+			if part == "" || entry != "" && entry != part {
+				return ""
+			}
+			entry = part
+		}
+		return entry
+	}
+	return ""
+}
+
+func libraryTSString(value string) string {
+	if len(value) < 2 || value[0] != '\'' && value[0] != '"' || value[len(value)-1] != value[0] || strings.Contains(value, `\`) {
+		return ""
+	}
+	return value[1 : len(value)-1]
+}
+
+func libraryTSResolveSource(from, target string, sources map[string]*tsSource) string {
+	if target == "" || from != "" && !strings.HasPrefix(target, ".") {
+		return ""
+	}
+	base := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(from), target)))
+	if base == ".." || strings.HasPrefix(base, "../") {
+		return ""
+	}
+	for _, candidate := range []string{base, base + ".ts", base + ".tsx", base + "/index.ts", base + "/index.tsx"} {
+		if sources[candidate] != nil {
+			return candidate
+		}
+	}
+	return ""
 }

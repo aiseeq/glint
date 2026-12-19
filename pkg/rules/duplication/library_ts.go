@@ -223,8 +223,15 @@ type tsSource struct {
 	shorthand map[int]bool
 	// oddSpace is set when the file holds blanks or line ends the scanner
 	// reads otherwise than TypeScript does.
-	oddSpace bool
-	facts    *tsFileFacts
+	oddSpace         bool
+	facts            *tsFileFacts
+	calendarParents  []int
+	calendarOwners   []int
+	calendarBraces   []int
+	calendarBindings []map[string]int
+	calendarWrites   []map[string]bool
+	calendarUnknown  []bool
+	calendarGuards   map[int]map[string]int
 }
 
 func parseTSSource(lines []string) *tsSource {

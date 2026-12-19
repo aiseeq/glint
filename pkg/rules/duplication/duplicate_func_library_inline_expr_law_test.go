@@ -189,8 +189,11 @@ func payprovInsideClosure(ts []time.Time) []time.Time {
 }
 `)
 	assert.Equal(t, []string{
+		"payprovCaseInIf: lib.StartDay(u)",
 		"payprovInsideClosure: lib.StartDay(t)",
 		"payprovPlainLocal: lib.StartDay(t)",
+		"payprovRangeInIf: lib.StartDay(u)",
+		"payprovTypeSwitch: lib.StartDay(u)",
 	}, calls)
 }
 

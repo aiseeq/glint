@@ -28,6 +28,8 @@ type inlineExprPendingSite struct {
 	expr    ast.Expr
 	lit     *ast.FuncLit
 	indices []int
+	utcObj  types.Object
+	utcRHS  ast.Expr
 }
 
 // inlineExprLocal is a local variable declared by x := rhs inside the
@@ -68,7 +70,7 @@ func (r *DuplicateFuncOfLibraryRule) inlineExprDuplicates(ctx *core.GoProjectCon
 			locals = scan.availableLocals(info, p.lit)
 			available[p.lit] = locals
 		}
-		m := inlineExprSiteMatcher{info: info, scan: scan, at: scope.Innermost(p.expr.Pos()), pos: p.expr.Pos(), locals: locals}
+		m := inlineExprSiteMatcher{info: info, scan: scan, at: scope.Innermost(p.expr.Pos()), pos: p.expr.Pos(), locals: locals, utcObj: p.utcObj, utcRHS: p.utcRHS}
 		if site, ok := m.site(p, file, lib); ok {
 			sites = append(sites, site)
 		}
@@ -105,12 +107,65 @@ func inlineExprScanFunction(fd *ast.FuncDecl, info *types.Info, lib *moduleLibra
 			}
 		case ast.Expr:
 			if indices := inlineExprCandidates(info, x, lib); len(indices) > 0 && inlineExprPlace(info, path) {
-				scan.pending = append(scan.pending, inlineExprPendingSite{expr: x, lit: innermostFuncLit(path), indices: indices})
+				obj, rhs := inlineExprPreviousUTC(fd, info, path)
+				scan.pending = append(scan.pending, inlineExprPendingSite{expr: x, lit: innermostFuncLit(path), indices: indices, utcObj: obj, utcRHS: rhs})
 			}
 		}
 		return true
 	})
 	return scan
+}
+
+// A single assignment immediately before the whole RHS proves its value at
+// the site. Reject every other write or address-taking in the function.
+func inlineExprPreviousUTC(fd *ast.FuncDecl, info *types.Info, path []ast.Node) (types.Object, ast.Expr) {
+	if len(path) < 3 {
+		return nil, nil
+	}
+	stmt, ok := path[len(path)-2].(*ast.AssignStmt)
+	if !ok || len(stmt.Rhs) != 1 || stmt.Rhs[0] != path[len(path)-1] || len(stmt.Lhs) != 1 {
+		return nil, nil
+	}
+	block, ok := path[len(path)-3].(*ast.BlockStmt)
+	if !ok {
+		return nil, nil
+	}
+	i := slices.Index(block.List, ast.Stmt(stmt))
+	if i <= 0 {
+		return nil, nil
+	}
+	prev, ok := block.List[i-1].(*ast.AssignStmt)
+	if !ok || prev.Tok != token.ASSIGN || len(prev.Lhs) != 1 || len(prev.Rhs) != 1 {
+		return nil, nil
+	}
+	id, ok := prev.Lhs[0].(*ast.Ident)
+	if !ok || info.Uses[id] == nil {
+		return nil, nil
+	}
+	call, ok := ast.Unparen(prev.Rhs[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, nil
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || info.Selections[sel] == nil || !inlineExprTimeMethod(info.Selections[sel]) || objectText(info.Selections[sel].Obj()) != "(time.Time).UTC" {
+		return nil, nil
+	}
+	recv, ok := ast.Unparen(sel.X).(*ast.Ident)
+	if !ok || info.Uses[recv] != info.Uses[id] {
+		return nil, nil
+	}
+	writes := make(map[types.Object]bool)
+	w := writeScan{info: info, written: writes}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if n != prev {
+			w.visit(n)
+		}
+		return true
+	})
+	if writes[info.Uses[id]] {
+		return nil, nil
+	}
+	return info.Uses[id], prev.Rhs[0]
 }
 
 func (s *inlineExprFunctionScan) namedResults(info *types.Info, lit *ast.FuncLit, ft *ast.FuncType) {
@@ -201,7 +256,7 @@ func innermostFuncLit(path []ast.Node) *ast.FuncLit {
 // of the grammar: after the parentheses and the operands of &&, || and ! it
 // stands in, the whole right side of := or of = to a local, a whole value of
 // var, a whole result of return, a whole condition of if or for, a whole
-// argument of a call, the base of a selector; and in no function literal of
+// argument of a call, a value of a keyed literal, the base of a selector; and in no function literal of
 // a defer statement, which runs when the function returns. The expression has one value, of no function type: it is no
 // left side, no function of a call, no part of a statement of if or for.
 func inlineExprPlace(info *types.Info, path []ast.Node) bool {
@@ -236,6 +291,8 @@ func inlineExprPlace(info *types.Info, path []ast.Node) bool {
 		return ok && inlineExprLocalVar(v)
 	case *ast.ValueSpec, *ast.ReturnStmt, *ast.IfStmt, *ast.ForStmt, *ast.SelectorExpr:
 		return true
+	case *ast.KeyValueExpr:
+		return parent.Value == path[i]
 	case *ast.CallExpr:
 		return !info.Types[parent.Fun].IsType()
 	}
@@ -266,6 +323,8 @@ type inlineExprSiteMatcher struct {
 	pos    token.Pos
 	locals map[types.Object]ast.Expr
 	args   []ast.Expr
+	utcObj types.Object
+	utcRHS ast.Expr
 }
 
 func (m *inlineExprSiteMatcher) site(p inlineExprPendingSite, file *core.FileContext, lib *moduleLibrary) (inlineExprSite, bool) {
@@ -307,7 +366,17 @@ func (m *inlineExprSiteMatcher) match(pattern *inlineExprNode, e ast.Expr) bool 
 		return inlineExprSameArgument(m.info, m.args[pattern.Param], e)
 	}
 	if id, ok := e.(*ast.Ident); ok {
+		if m.utcObj != nil && m.info.Uses[id] == m.utcObj {
+			if _, ok := inlineExprSavedUTC(m.info, pattern, m.utcRHS); ok {
+				return m.match(pattern.Args[0].Args[0], e)
+			}
+		}
 		if rhs, ok := m.locals[m.info.Uses[id]]; ok {
+			// A saved UTC value is already the result of UTC. Pass that
+			// value to the library instead of re-reading its original source.
+			if recv, ok := inlineExprSavedUTC(m.info, pattern, rhs); ok && !m.argument(recv) {
+				return m.match(pattern.Args[0].Args[0], e)
+			}
 			return m.match(pattern, rhs)
 		}
 	}
@@ -321,6 +390,26 @@ func (m *inlineExprSiteMatcher) match(pattern *inlineExprNode, e ast.Expr) bool 
 		}
 	}
 	return true
+}
+
+func inlineExprSavedUTC(info *types.Info, pattern *inlineExprNode, rhs ast.Expr) (ast.Expr, bool) {
+	if pattern.Kind != "call" || len(pattern.Args) != 1 {
+		return nil, false
+	}
+	head := pattern.Args[0]
+	if head.Kind != "selector" || head.Text != "(time.Time).UTC" || len(head.Args) != 1 || head.Args[0].Kind != "param" {
+		return nil, false
+	}
+	call, ok := ast.Unparen(rhs).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	selection := info.Selections[sel]
+	return sel.X, selection != nil && inlineExprTimeMethod(selection) && objectText(selection.Obj()) == "(time.Time).UTC"
 }
 
 // head reports whether e has the head of the pattern node and lists its
@@ -385,7 +474,7 @@ func (m *inlineExprSiteMatcher) argument(e ast.Expr) bool {
 		switch x := ast.Unparen(e).(type) {
 		case *ast.Ident:
 			v, ok := m.info.Uses[x].(*types.Var)
-			if !ok || !inlineExprLocalVar(v) || m.scan.writes[v] {
+			if !ok || !inlineExprLocalVar(v) || m.scan.writes[v] && v != m.utcObj {
 				return false
 			}
 			_, found := m.at.LookupParent(x.Name, m.pos)

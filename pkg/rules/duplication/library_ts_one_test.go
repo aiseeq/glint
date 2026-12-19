@@ -3,6 +3,7 @@ package duplication
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -196,8 +197,63 @@ func TestTSOneReturnKeyScale(t *testing.T) {
 func oneReturnFindings(t *testing.T, lib, source string) []*core.Violation {
 	t.Helper()
 	return tsLibraryFilesFindings(t, map[string]string{
-		"lib.go": libraryReferenceSource, "ts/day.ts": lib, "package.json": `{"name": "@owner/lib"}`,
+		"lib.go": libraryReferenceSource, "ts/day.ts": lib, "index.ts": `export * from './ts/day'`, "package.json": `{"name": "@owner/lib"}`,
 	}, "day.ts", ".", source)
+}
+
+func TestDuplicateFuncOfLibraryInlineDate(t *testing.T) {
+	project := `function projectA(value: Date, text: string) {
+  const first = value.toISOString().slice(0, 10)
+  const second = new Date().toISOString().split('T')[0] ?? ''
+  const third = payprov().toISOString().slice(0, 10)
+  const wrong = text.toISOString().slice(0, 10)
+  const short = value.toISOString().slice(0, 7)
+  const index = value.toISOString().split('T')[1]
+  return [first, second, third, wrong, short, index]
+}
+
+function payprov(): Date { return new Date() }
+`
+	findings := oneReturnFindings(t, oneReturnDay, project)
+	require.Len(t, findings, 3)
+	assert.Equal(t, []int{2, 3, 4}, []int{findings[0].Line, findings[1].Line, findings[2].Line})
+	assert.Empty(t, oneReturnFindings(t, strings.Replace(oneReturnDay, "export ", "", 1), project))
+}
+
+func TestInlineDateImportedFunction(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tsconfig.json"), []byte(`{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`), 0o600))
+	path := filepath.Join(root, "src", "clock.ts")
+	source := `function prepare() { const payprov = new Date(); return payprov }
+export function payprov(): Date { return new Date() }`
+	ctx := core.NewFileContext(path, root, []byte(source), core.DefaultConfig())
+	lib := &tsLibrary{project: map[string]*core.FileContext{path: ctx}}
+	app := parseTSSource(strings.Split(`import { payprov } from '@/clock'
+const day = payprov().toISOString().slice(0, 10)`, "\n"))
+	assert.Len(t, lib.inlineCalendarLines(app, filepath.Join(root, "src", "app.ts"), nil), 1)
+}
+
+func TestInlineDateRejectsUnprovedBindings(t *testing.T) {
+	project := `function projectA(value: Date | null, flag: boolean) {
+ if (flag) { if (value === null) return '' }
+ return value.toISOString().slice(0, 10)
+}
+function payprov(value: Date | null) {
+ if (value === null) return ''
+ value = null
+ return value.toISOString().slice(0, 10)
+}
+function shadow(value: Date) {
+ return ((value: string) => value.toISOString().slice(0, 10))('x')
+}
+function array(value: Date[]) { return value.toISOString().slice(0, 10) }
+function member(value: Date, object: any) { return object.value.toISOString().slice(0, 10) }
+function shadowUntyped(value: Date) { return (value => value.toISOString().slice(0, 10))('x') }
+function clock(): Date { return new Date() }
+function shadowCall(clock: () => string) { return clock().toISOString().slice(0, 10) }
+`
+	assert.Empty(t, oneReturnFindings(t, oneReturnDay, project))
+	assert.Empty(t, oneReturnFindings(t, oneReturnDay, `function projectA(Date: any) { return new Date().toISOString().slice(0, 10) }`))
 }
 
 func TestDuplicateFuncOfLibraryTypeScriptOneReturn(t *testing.T) {
@@ -257,14 +313,16 @@ func TestDuplicateFuncOfLibraryTypeScriptOneReturnBesideLong(t *testing.T) {
 	var files []*core.FileContext
 	for i, ts := range []string{oneReturnDay, long} {
 		lib, module := filepath.Join(root, fmt.Sprintf("library%d", i)), filepath.Join(project, fmt.Sprintf("m%d", i))
-		writeLibraryTestModule(t, lib, "example.com/owner/lib", map[string]string{"lib.go": libraryReferenceSource, "ts/day.ts": ts, "package.json": `{"name": "@owner/lib"}`})
+		writeLibraryTestModule(t, lib, "example.com/owner/lib", map[string]string{"lib.go": libraryReferenceSource, "ts/day.ts": ts, "index.ts": `export * from './ts/day'`, "package.json": `{"name": "@owner/lib"}`})
 		writeLibraryTestConsumer(t, module, fmt.Sprintf("example.com/owner/app%d", i), "example.com/owner/lib", "../../library"+fmt.Sprint(i), "package app\n")
 		ctx, err := core.NewFileContextChecked(filepath.Join(module, "amount.go"), project, []byte("package app\n"), core.DefaultConfig())
 		require.NoError(t, err)
 		files = append(files, ctx)
 	}
 	found := map[string][]string{
-		"day.ts":    {"tidyDay", "tidyReference"},
+		// Outside both Go modules the two versions share an npm name, so
+		// the calendar import cannot be resolved to one of them.
+		"day.ts":    {"tidyReference"},
 		"m0/day.ts": {"tidyDay"},
 		"m1/day.ts": {"tidyReference"},
 	}

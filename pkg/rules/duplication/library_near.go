@@ -2,6 +2,7 @@ package duplication
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -804,9 +805,7 @@ func (w *goNearWalker) walk(root ast.Node) {
 			w.name(x, w.n.ident(x))
 			return false
 		case *ast.BasicLit:
-			value := goLiteralValue(x)
-			w.b.emitAnchor(x.Value, value, nearLiteralMask)
-			w.b.lits[value] = true
+			w.literal(stack, x)
 			return false
 		case *ast.SelectorExpr:
 			if atom, ok := w.n.selector(x); ok {
@@ -857,6 +856,47 @@ func (w *goNearWalker) walk(root ast.Node) {
 		stack = append(stack, node)
 		return true
 	})
+}
+
+func (w *goNearWalker) literal(stack []ast.Node, lit *ast.BasicLit) {
+	value := goLiteralValue(lit)
+	tok := lit.Value
+	if wrapped, ok := w.returnedWrappedFormat(stack, lit); ok {
+		value, tok = wrapped, wrapped
+	}
+	if lit.Kind == token.INT || lit.Kind == token.FLOAT || lit.Kind == token.IMAG {
+		tok = value
+	}
+	w.b.emitAnchor(tok, value, nearLiteralMask)
+	w.b.lits[value] = true
+}
+
+// returnedWrappedFormat ignores only the prose around a single, unadorned
+// wrapping verb in a directly returned fmt.Errorf. Keep the wrapped type.
+func (w *goNearWalker) returnedWrappedFormat(stack []ast.Node, lit *ast.BasicLit) (string, bool) {
+	if lit.Kind != token.STRING || len(stack) < 2 {
+		return "", false
+	}
+	call, ok := stack[len(stack)-1].(*ast.CallExpr)
+	if !ok || len(call.Args) != 2 || call.Args[0] != lit || w.callee(call) != "fmt.Errorf" {
+		return "", false
+	}
+	if _, ok := stack[len(stack)-2].(*ast.ReturnStmt); !ok {
+		return "", false
+	}
+	parsed := constant.MakeFromLiteral(lit.Value, token.STRING, 0)
+	if parsed.Kind() != constant.String {
+		return "", false
+	}
+	format := constant.StringVal(parsed)
+	if strings.Count(format, "%") != 1 || !strings.HasSuffix(format, "%w") {
+		return "", false
+	}
+	typ := w.n.info.TypeOf(call.Args[1])
+	if typ == nil {
+		return "", false
+	}
+	return "wrapped:" + typeText(typ), true
 }
 
 // leave closes the node on top of stack, which the walk is done with, and
@@ -1725,6 +1765,11 @@ func goLiteralValue(lit *ast.BasicLit) string {
 	if lit.Kind == token.STRING || lit.Kind == token.CHAR {
 		if value, err := strconv.Unquote(lit.Value); err == nil {
 			return "s:" + value
+		}
+	}
+	if lit.Kind == token.INT || lit.Kind == token.FLOAT || lit.Kind == token.IMAG {
+		if value := constant.MakeFromLiteral(lit.Value, lit.Kind, 0); value.Kind() != constant.Unknown {
+			return lit.Kind.String() + ":" + value.ExactString()
 		}
 	}
 	return lit.Value

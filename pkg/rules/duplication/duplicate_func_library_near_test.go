@@ -20,6 +20,49 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
+func TestNearNumericLiteralValues(t *testing.T) {
+	plain := goLiteralValue(&ast.BasicLit{Kind: token.INT, Value: "1000000"})
+	assert.Equal(t, plain, goLiteralValue(&ast.BasicLit{Kind: token.INT, Value: "1_000_000"}))
+	assert.NotEqual(t, plain, goLiteralValue(&ast.BasicLit{Kind: token.INT, Value: "1000001"}))
+}
+
+func TestNearWrappedErrorMessage(t *testing.T) {
+	library := `package lib
+import ("crypto/rand"; "fmt"; "math/big")
+func NewCode() (string, error) {
+ n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+ if err != nil { return "", fmt.Errorf("library random: %w", err) }
+ return fmt.Sprintf("%06d", n.Int64()), nil
+}`
+	project := `package projectA
+import ("crypto/rand"; "fmt"; "math/big")
+func payprov() (string, error) {
+ n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+ if err != nil { return "", fmt.Errorf("project random: %w", err) }
+ return fmt.Sprintf("%06d", n.Int64()), nil
+}`
+	require.Len(t, nearLibraryFindings(t, library, project), 1)
+	assert.Empty(t, nearLibraryFindings(t, library, strings.Replace(project, "1_000_000", "1_000_001", 1)))
+	assert.Empty(t, nearLibraryFindings(t, library, strings.Replace(project, "%w", "%v", 1)))
+}
+
+func TestNearWrappedErrorMustBeSame(t *testing.T) {
+	library := `package lib
+import ("fmt"; "strings")
+func Clean(s string, first, second error) (string, error) {
+ s = strings.TrimSpace(s)
+ s = strings.ReplaceAll(s, "-", "")
+ s = strings.ReplaceAll(s, " ", "")
+ if first != nil { return "", fmt.Errorf("library: %w", first) }
+ if second != nil { return "", second }
+ return s, nil
+}`
+	project := strings.Replace(library, "package lib", "package projectA", 1)
+	project = strings.Replace(project, "func Clean", "func payprov", 1)
+	project = strings.Replace(project, "library: %w\", first", "project: %w\", second", 1)
+	assert.Empty(t, nearLibraryFindings(t, library, project))
+}
+
 // The library cleans a payment reference; the copies below keep its calls,
 // operators and literals.
 const libraryReferenceSource = `package lib

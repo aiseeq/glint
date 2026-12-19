@@ -1,9 +1,15 @@
 package duplication
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
 
 // minTSOneReturnTokens keeps one-return bodies that agree by chance, like
@@ -17,6 +23,83 @@ var tsPlainTypes = map[string]bool{
 	"string": true, "number": true, "boolean": true, "bigint": true, "unknown": true, "any": true, "void": true,
 	"null": true, "undefined": true, "Date": true,
 	"|": true, "[": true, "]": true,
+}
+
+// exportedDateFunction permits unrelated local names while requiring a single
+// top-level function declaration and no reassignment of that function.
+func (s *tsSource) exportedDateFunction(f tsFunc) bool {
+	if !s.dateFunctionResult(f) || !s.fileFacts().top[f.paramsOpen] || s.text(f.paramsOpen-2) != "function" || s.text(f.paramsOpen-3) == "async" {
+		return false
+	}
+	for _, other := range s.funcs {
+		if other.name == f.name && other.paramsOpen != f.paramsOpen && s.fileFacts().top[other.paramsOpen] {
+			return false
+		}
+	}
+	declarations := 0
+	for i := range s.toks {
+		if s.text(i) != f.name || s.text(i-1) == "." {
+			continue
+		}
+		if s.text(i-1) == "function" && s.fileFacts().top[i] {
+			declarations++
+		}
+		if s.text(i+1) == "=" || s.text(i+1) == "++" || s.text(i+1) == "--" {
+			if s.text(i-1) != "const" && s.text(i-1) != "let" && s.text(i-1) != "var" {
+				return false
+			}
+			if s.fileFacts().top[i] {
+				return false
+			}
+		}
+	}
+	return declarations == 1
+}
+
+func (l *tsLibrary) resolveTSImport(path, module string) *core.FileContext {
+	base := ""
+	if strings.HasPrefix(module, ".") {
+		base = filepath.Join(filepath.Dir(path), module)
+	} else {
+		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+			data, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
+			if err == nil {
+				var config struct {
+					CompilerOptions struct {
+						BaseURL string              `json:"baseUrl"`
+						Paths   map[string][]string `json:"paths"`
+					} `json:"compilerOptions"`
+				}
+				if json.Unmarshal(data, &config) != nil {
+					return nil
+				}
+				for pattern, targets := range config.CompilerOptions.Paths {
+					prefix, ok := strings.CutSuffix(pattern, "*")
+					if !ok || !strings.HasPrefix(module, prefix) || len(targets) != 1 {
+						continue
+					}
+					target, ok := strings.CutSuffix(targets[0], "*")
+					if ok {
+						base = filepath.Join(dir, config.CompilerOptions.BaseURL, target, strings.TrimPrefix(module, prefix))
+					}
+				}
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	if base == "" {
+		return nil
+	}
+	for _, suffix := range []string{".ts", ".tsx", "/index.ts", "/index.tsx"} {
+		if file := l.project[filepath.Clean(base+suffix)]; file != nil {
+			return file
+		}
+	}
+	return nil
 }
 
 // tsExpressionTokens are the keywords and punctuators of an expression that
@@ -217,6 +300,387 @@ func (s *tsSource) texts(start, end int) []string {
 func (s *tsSource) plainType(start, end int) bool {
 	for i := start; i < end; i++ {
 		if !tsPlainTypes[s.text(i)] || s.text(i) == "Date" && s.fileFacts().ownDate {
+			return false
+		}
+	}
+	return true
+}
+
+// dateFunctionResult recognizes an explicitly typed Date result, without
+// guessing a result from an implementation or a same-named project type.
+func (s *tsSource) dateFunctionResult(f tsFunc) bool {
+	end := f.bodyOpen
+	if s.text(end-1) == "=>" {
+		end--
+	}
+	close := s.match[f.paramsOpen]
+	return !s.fileFacts().ownDate && close >= 0 && end == close+3 && s.text(close+1) == ":" && s.text(close+2) == "Date"
+}
+
+func tsDateFunctions(functions []libraryMatch, ambiguous map[string]bool) map[string]bool {
+	out := make(map[string]bool)
+	for _, fn := range functions {
+		if !fn.peer && !ambiguous[fn.packageName] {
+			out[fn.packageName+"\x00"+fn.name] = true
+		}
+	}
+	return out
+}
+
+func (l *tsLibrary) calendarExport() (libraryMatch, bool) {
+	var best libraryMatch
+	found := false
+	for key, fn := range l.inlineOne {
+		if fn.peer || !tsCalendarKey(key) {
+			continue
+		}
+		if !found || libraryMatchLess(fn, best) {
+			best, found = fn, true
+		}
+	}
+	return best, found
+}
+
+func tsCalendarKey(key string) bool {
+	body := []string{"$0", ".", "toISOString", "(", ")", ".", "slice", "(", "0", ",", "10", ")"}
+	parts := strings.Split(key, "\x00")
+	if len(parts) < len(body)+4 || !slices.Equal(parts[len(parts)-len(body):], body) {
+		return false
+	}
+	prefix := parts[:len(parts)-len(body)]
+	return slices.Equal(prefix, []string{":", "Date", "=>", ":", "string", "{"}) || slices.Equal(prefix, []string{":", "Date", "=>", "{"})
+}
+
+// inlineCalendarLines reports calls only when their receiver's Date type is
+// established from a declaration, construction, or resolved function result.
+func (l *tsLibrary) inlineCalendarLines(s *tsSource, path string, covered []tsFunc) []int {
+	if !s.inlineCalendarUsable() {
+		return nil
+	}
+	s.prepareCalendarScopes()
+	decl := s.prepareCalendarBindings()
+	s.prepareCalendarEffects(decl)
+	coverage := s.calendarCoverage(covered)
+	calls := l.calendarCalls(s, path)
+	var lines []int
+	for i := 1; i+8 < len(s.toks); i++ {
+		if coverage[i] == 0 && s.calendarExpression(i) && s.calendarReceiver(i-1, calls) {
+			lines = append(lines, s.toks[i].line)
+		}
+	}
+	return lines
+}
+
+func (s *tsSource) inlineCalendarUsable() bool {
+	if s.fileFacts().ownDate {
+		return false
+	}
+	for i := range s.toks {
+		if s.text(i) == "Date" && s.text(i+1) == ":" && (s.text(i-1) == "(" || s.text(i-1) == ",") {
+			return false
+		}
+	}
+	return true
+}
+
+// calendarEvents names each function's parameter list and body as the same
+// scope. An expression-bodied arrow remains in its enclosing function.
+func (s *tsSource) calendarEvents() [][][2]int {
+	events := make([][][2]int, len(s.toks))
+	for i, f := range s.funcs {
+		id := i + 1
+		if f.paramsOpen >= 0 && f.paramsOpen < len(s.toks) {
+			end := f.paramsOpen
+			if s.text(f.paramsOpen) == "(" && s.match[f.paramsOpen] >= f.paramsOpen {
+				end = s.match[f.paramsOpen]
+			}
+			events[f.paramsOpen] = append(events[f.paramsOpen], [2]int{id, end})
+		}
+		if f.bodyOpen >= 0 && f.bodyOpen < len(s.toks) && f.bodyClose >= f.bodyOpen {
+			events[f.bodyOpen] = append(events[f.bodyOpen], [2]int{id, f.bodyClose})
+		}
+	}
+	return events
+}
+
+func (s *tsSource) prepareCalendarScopes() {
+	events := s.calendarEvents()
+	s.calendarParents = make([]int, len(s.funcs)+1)
+	for i := range s.calendarParents {
+		s.calendarParents[i] = -1
+	}
+	s.calendarOwners = make([]int, len(s.toks))
+	s.calendarBraces = make([]int, len(s.toks))
+	stack := [][2]int{{0, len(s.toks)}}
+	braceStack := [][2]int{{-1, len(s.toks)}}
+	for i := range s.toks {
+		for len(stack) > 1 && i > stack[len(stack)-1][1] {
+			stack = stack[:len(stack)-1]
+		}
+		for _, event := range events[i] {
+			if s.calendarParents[event[0]] < 0 {
+				s.calendarParents[event[0]] = stack[len(stack)-1][0]
+			}
+			stack = append(stack, event)
+		}
+		s.calendarOwners[i] = stack[len(stack)-1][0]
+		for len(braceStack) > 1 && i > braceStack[len(braceStack)-1][1] {
+			braceStack = braceStack[:len(braceStack)-1]
+		}
+		if s.text(i) == "{" && s.match[i] > i {
+			braceStack = append(braceStack, [2]int{i, s.match[i]})
+		}
+		s.calendarBraces[i] = braceStack[len(braceStack)-1][0]
+	}
+}
+
+func (s *tsSource) prepareCalendarBindings() map[int]bool {
+	s.calendarBindings = make([]map[string]int, len(s.calendarParents))
+	s.calendarWrites = make([]map[string]bool, len(s.calendarParents))
+	s.calendarUnknown = make([]bool, len(s.calendarParents))
+	for i := range s.calendarBindings {
+		s.calendarBindings[i], s.calendarWrites[i] = make(map[string]int), make(map[string]bool)
+	}
+	decl := make(map[int]bool, len(s.decls))
+	for _, pos := range s.decls {
+		if pos < 0 || pos >= len(s.calendarOwners) {
+			continue
+		}
+		decl[pos] = true
+		owner, name := s.calendarOwners[pos], s.text(pos)
+		if _, exists := s.calendarBindings[owner][name]; exists {
+			s.calendarBindings[owner][name] = -1
+		} else {
+			s.calendarBindings[owner][name] = pos
+		}
+	}
+	return decl
+}
+
+func (s *tsSource) prepareCalendarEffects(decl map[int]bool) {
+	s.calendarGuards = make(map[int]map[string]int)
+	writeOps := map[string]bool{"=": true, "+=": true, "-=": true, "*=": true, "/=": true, "%=": true, "&&=": true, "||=": true, "??=": true, "++": true, "--": true}
+	for i := range s.toks {
+		s.calendarUnknownEffect(i)
+		s.calendarNamedWrite(i, decl, writeOps)
+		s.calendarDestructuringWrite(i)
+		s.calendarNullGuard(i)
+	}
+}
+
+func (s *tsSource) markCalendarUnknown(at int) {
+	for owner := s.calendarOwners[at]; owner >= 0; owner = s.calendarParents[owner] {
+		s.calendarUnknown[owner] = true
+	}
+}
+
+func (s *tsSource) calendarUnknownEffect(i int) {
+	if s.text(i) == "eval" && s.text(i+1) == "(" && s.text(i-1) != "." && s.text(i-1) != "?." {
+		s.markCalendarUnknown(i)
+	}
+}
+
+func (s *tsSource) calendarNamedWrite(i int, decl map[int]bool, writeOps map[string]bool) {
+	loopWrite := (s.text(i+1) == "of" || s.text(i+1) == "in") && s.text(i-1) == "(" && (s.text(i-2) == "for" || s.text(i-2) == "await" && s.text(i-3) == "for")
+	if !s.isIdent(i) || decl[i] || s.text(i-1) == "." || s.text(i-1) == "?." {
+		return
+	}
+	if !writeOps[s.text(i+1)] && s.text(i-1) != "++" && s.text(i-1) != "--" && !loopWrite {
+		return
+	}
+	for owner := s.calendarOwners[i]; owner >= 0; owner = s.calendarParents[owner] {
+		s.calendarWrites[owner][s.text(i)] = true
+	}
+}
+
+func (s *tsSource) calendarDestructuringWrite(i int) {
+	if s.text(i) != "=" || (s.text(i-1) != "}" && s.text(i-1) != "]") || s.match[i-1] < 0 {
+		return
+	}
+	before := s.text(s.match[i-1] - 1)
+	if before == "(" || before == "{" || before == ";" {
+		s.markCalendarUnknown(i)
+	}
+}
+
+func (s *tsSource) calendarNullGuard(i int) {
+	if s.text(i) != "if" || s.text(i+1) != "(" || !s.isIdent(i+2) || s.text(i+3) != "===" || s.text(i+4) != "null" || s.text(i+5) != ")" || s.text(i+6) != "return" {
+		return
+	}
+	before := s.text(i - 1)
+	if before != "{" && before != ";" && before != "}" {
+		return
+	}
+	brace, name := s.calendarBraces[i], s.text(i+2)
+	if s.calendarGuards[brace] == nil {
+		s.calendarGuards[brace] = make(map[string]int)
+	}
+	if _, exists := s.calendarGuards[brace][name]; !exists {
+		s.calendarGuards[brace][name] = i
+	}
+}
+
+func (s *tsSource) calendarDateVariable(at int) bool {
+	name := s.text(at)
+	for owner := s.calendarOwners[at]; owner >= 0; owner = s.calendarParents[owner] {
+		if s.calendarWrites[owner][name] || s.calendarUnknown[owner] {
+			return false
+		}
+		pos, exists := s.calendarBindings[owner][name]
+		if !exists {
+			continue
+		}
+		if pos < 0 || pos >= at {
+			return false
+		}
+		return s.calendarBindingIsDate(pos, at, name)
+	}
+	return false
+}
+
+func (s *tsSource) calendarBindingIsDate(pos, at int, name string) bool {
+	if s.text(pos+1) != ":" || s.text(pos+2) != "Date" {
+		return s.text(pos-1) == "const" && s.text(pos+1) == "=" && s.text(pos+2) == "new" && s.text(pos+3) == "Date" && s.text(pos+4) == "("
+	}
+	end := pos + 3
+	if s.text(end) == "|" {
+		guard, ok := s.calendarGuards[s.calendarBraces[at]][name]
+		if s.text(end+1) != "null" || !ok || guard <= pos || guard >= at {
+			return false
+		}
+		end += 2
+	}
+	return s.text(end) == "," || s.text(end) == ")" || s.text(end) == "=" || s.text(end) == ";"
+}
+
+func (s *tsSource) calendarCoverage(covered []tsFunc) []int {
+	coverage := make([]int, len(s.toks)+1)
+	for _, f := range covered {
+		if f.bodyOpen >= 0 && f.bodyClose < len(s.toks) && f.bodyClose > f.bodyOpen {
+			coverage[f.bodyOpen+1]++
+			coverage[f.bodyClose]--
+		}
+	}
+	for i := 1; i < len(coverage); i++ {
+		coverage[i] += coverage[i-1]
+	}
+	return coverage
+}
+
+// calendarCalls resolves each callable binding once, not once per expression.
+func (l *tsLibrary) calendarCalls(s *tsSource, path string) map[string]bool {
+	calls := make(map[string]bool)
+	for _, f := range s.funcs {
+		if f.name != "" && s.dateFunctionResult(f) && s.plainDeclaration(f) {
+			calls[f.name] = true
+		}
+	}
+	importedSources := make(map[string]*tsSource)
+	for i := 0; i < len(s.toks); i++ {
+		if s.text(i) != "import" || s.text(i+1) != "{" || s.match[i+1] < 0 {
+			continue
+		}
+		close := s.match[i+1]
+		if s.text(close+1) != "from" {
+			continue
+		}
+		module := libraryTSString(s.text(close + 2))
+		if module == "" {
+			continue
+		}
+		l.calendarImportNames(s, i+2, close, path, module, importedSources, calls)
+		i = close + 2
+	}
+	return calls
+}
+
+func (l *tsLibrary) calendarImportNames(s *tsSource, start, close int, path, module string, sources map[string]*tsSource, calls map[string]bool) {
+	for j := start; j < close; j++ {
+		if s.text(j) == "type" {
+			for j < close && s.text(j) != "," {
+				j++
+			}
+			continue
+		}
+		if !s.isIdent(j) {
+			continue
+		}
+		original, local := s.text(j), s.text(j)
+		if s.text(j+1) == "as" && s.isIdent(j+2) {
+			local = s.text(j + 2)
+			j += 2
+		}
+		calls[local] = l.calendarImportIsDate(path, module, original, sources)
+	}
+}
+
+func (l *tsLibrary) calendarImportIsDate(path, module, name string, sources map[string]*tsSource) bool {
+	if l.dates[module+"\x00"+name] {
+		return true
+	}
+	other, known := sources[module]
+	if !known {
+		if file := l.resolveTSImport(path, module); file != nil {
+			other = parseTSSource(file.Lines)
+		}
+		sources[module] = other
+	}
+	if other == nil {
+		return false
+	}
+	for _, f := range other.funcs {
+		if f.exported && f.name == name && other.exportedDateFunction(f) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *tsSource) calendarExpression(i int) bool {
+	if s.text(i) != "." || s.text(i+1) != "toISOString" || s.text(i+2) != "(" || s.text(i+3) != ")" || s.text(i+4) != "." {
+		return false
+	}
+	return s.calendarSlice(i) || s.calendarSplit(i)
+}
+
+func (s *tsSource) calendarSlice(i int) bool {
+	return s.text(i+5) == "slice" && s.text(i+6) == "(" && s.text(i+7) == "0" && s.text(i+8) == "," && s.text(i+9) == "10" && s.text(i+10) == ")"
+}
+
+func (s *tsSource) calendarSplit(i int) bool {
+	return s.text(i+5) == "split" && s.text(i+6) == "(" && (s.text(i+7) == "'T'" || s.text(i+7) == `"T"`) && s.text(i+8) == ")" && s.text(i+9) == "[" && s.text(i+10) == "0" && s.text(i+11) == "]"
+}
+
+func (s *tsSource) calendarReceiver(receiver int, calls map[string]bool) bool {
+	if s.isIdent(receiver) {
+		return s.text(receiver-1) != "." && s.text(receiver-1) != "?." && s.calendarDateVariable(receiver)
+	}
+	if s.text(receiver) != ")" || s.match[receiver] < 0 {
+		return false
+	}
+	open := s.match[receiver]
+	if s.text(open-1) == "Date" && s.text(open-2) == "new" {
+		return s.calendarKnownState(receiver)
+	}
+	if !s.isIdent(open-1) || s.text(open-2) == "." || s.text(open-2) == "?." || s.text(open-2) == "new" {
+		return false
+	}
+	name := s.text(open - 1)
+	return calls[name] && s.calendarCallableUnshadowed(receiver, name)
+}
+
+func (s *tsSource) calendarKnownState(at int) bool {
+	for owner := s.calendarOwners[at]; owner >= 0; owner = s.calendarParents[owner] {
+		if s.calendarUnknown[owner] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *tsSource) calendarCallableUnshadowed(at int, name string) bool {
+	for owner := s.calendarOwners[at]; owner >= 0; owner = s.calendarParents[owner] {
+		if _, exists := s.calendarBindings[owner][name]; exists || s.calendarWrites[owner][name] || s.calendarUnknown[owner] {
 			return false
 		}
 	}

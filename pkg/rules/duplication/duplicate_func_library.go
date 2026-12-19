@@ -138,13 +138,16 @@ type libraryNearFunction struct {
 	File string   `json:"file,omitempty"`
 	Body nearBody `json:"body"`
 	// One is the key of a TypeScript function of one return (oneReturnKey).
-	One string `json:"one,omitempty"`
+	One        string   `json:"one,omitempty"`
+	DateResult bool     `json:"date_result,omitempty"`
+	RootNames  []string `json:"root_names,omitempty"`
 }
 type libraryCacheEntry struct {
-	Keys   map[string][]libraryFunction `json:"keys"`
-	Near   []libraryNearFunction        `json:"near,omitempty"`
-	Inline []inlineFunction             `json:"inline,omitempty"`
-	Runs   []inlineRunFunction          `json:"runs,omitempty"`
+	Keys      map[string][]libraryFunction `json:"keys"`
+	Near      []libraryNearFunction        `json:"near,omitempty"`
+	TSPackage string                       `json:"ts_package,omitempty"`
+	Inline    []inlineFunction             `json:"inline,omitempty"`
+	Runs      []inlineRunFunction          `json:"runs,omitempty"`
 	// Special are the functions a project function may be a special case of.
 	Special    []librarySpecialFunction `json:"special,omitempty"`
 	InlineExpr []inlineExprFunction     `json:"inline_expr,omitempty"`
@@ -164,6 +167,9 @@ type moduleLibrary struct {
 	goNear              *nearIndex
 	tsNear              []*nearCandidate
 	tsOne               []tsOneReturn
+	tsInlineOne         []tsOneReturn
+	tsDate              []libraryMatch
+	tsPackages          []libraryMatch
 	inline              []inlineCandidate
 	inlineRunCandidates []inlineRunCandidate
 	inlineRuns          *inlineRunIndex
@@ -535,6 +541,9 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 		}
 	}
 	mergeImportableFunctions(lib.keys, project, dep, entry)
+	if entry.TSPackage != "" {
+		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: dep.path, importPath: digest})
+	}
 	mergeNearFunctions(lib, project, dep, entry)
 	for i := range entry.Special {
 		if fn := &entry.Special[i]; packageImportableFrom(project.path, fn.ImportPath) {
@@ -574,6 +583,16 @@ func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDepende
 				lib.goCandidates = append(lib.goCandidates, newNearCandidate(match, fn.Body))
 			}
 		case "ts":
+			for _, name := range fn.RootNames {
+				rootMatch := match
+				rootMatch.name = name
+				if fn.DateResult {
+					lib.tsDate = append(lib.tsDate, rootMatch)
+				}
+				if fn.One != "" {
+					lib.tsInlineOne = append(lib.tsInlineOne, tsOneReturn{key: fn.One, fn: rootMatch})
+				}
+			}
 			if len(fn.Body.Tokens) >= minTSNearCopyTokens {
 				lib.tsNear = append(lib.tsNear, newNearCandidate(match, fn.Body))
 			}
@@ -1273,7 +1292,7 @@ func moduleCacheDir(root string) (string, error) {
 var duplicateLibraryBuildHash = toolcache.ExecutableHash
 
 func libraryCacheKey(dep libraryDependency, digest, buildHash string) string {
-	return toolcache.Key([]byte(dep.path), []byte(dep.version), []byte(digest), []byte(buildHash))
+	return toolcache.Key([]byte("ts-root-exports-v3"), []byte(dep.path), []byte(dep.version), []byte(digest), []byte(buildHash))
 }
 
 func loadLibraryFunctionKeys(dir string) (libraryCacheEntry, error) {
@@ -1309,11 +1328,12 @@ func listFunctionKeys(list func(*packages.Config, ...string) ([]*packages.Packag
 			addLibraryPackageFunctions(&entry, pkg, includeUnexported)
 		}
 	}
-	tsFuncs, err := libraryTSFunctions(dir)
+	tsFuncs, tsPackage, err := libraryTSFunctions(dir)
 	if err != nil {
 		return libraryCacheEntry{}, err
 	}
 	entry.Near = append(entry.Near, tsFuncs...)
+	entry.TSPackage = tsPackage
 	return entry, nil
 }
 

@@ -267,6 +267,7 @@ func payprovPackageVar(s string) { payprovFlag = s == "done" || s == "rejected" 
 	assert.Equal(t, []string{
 		"payprovArgument: lib.TaskClosed(s)",
 		"payprovAssign: lib.TaskClosed(s)",
+		"payprovComposite: lib.TaskClosed(s)",
 		"payprovDeferredArgument: lib.TaskClosed(s)",
 		"payprovDefine: lib.TaskClosed(s)",
 		"payprovFor: lib.TaskClosed(s)",
@@ -755,6 +756,7 @@ func payprovTuple(t time.Time) time.Time {
 		"payprovOrdered: lib.Ordered(r.A, r.B)",
 		"payprovOuterResult: lib.Settled(s)",
 		"payprovParallel: lib.DayStart(t)",
+		"payprovShadowed: lib.DayStart(u)",
 		"payprovZoned: lib.Zoned(x, loc)",
 	}, calls)
 }

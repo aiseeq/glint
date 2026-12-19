@@ -46,6 +46,65 @@ func SameLocation(a, b *time.Location) bool { return a == b && a == b && a == b 
 func SameRepeatedLocation(a *time.Location) bool { return a == a && a == a && a == a && a != nil }
 `
 
+func TestDuplicateFuncOfLibraryInlineExprUTCField(t *testing.T) {
+	violations := nearLibraryFindings(t, inlineExprLibrary, `package projectA
+import "time"
+type record struct { Timestamp time.Time }
+func payprov(r *record) time.Time {
+  at := r.Timestamp.UTC()
+  return time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func different(r *record) time.Time {
+  at := r.Timestamp.UTC()
+  at = time.Now()
+  return time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+}
+func local(r *record) time.Time {
+  at := r.Timestamp
+  return time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+}
+`)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "StartDay(at)")
+}
+
+func TestDuplicateFuncOfLibraryInlineExprUTCInLiteral(t *testing.T) {
+	violations := nearLibraryFindings(t, inlineExprLibrary, `package projectA
+import "time"
+type record struct { Timestamp time.Time }
+func payprov(r *record) record {
+  at := r.Timestamp.UTC()
+  return record{Timestamp: time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)}
+}
+`)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "StartDay(at)")
+}
+
+func TestDuplicateFuncOfLibraryInlineExprUTCReassignment(t *testing.T) {
+	violations := nearLibraryFindings(t, inlineExprLibrary, `package projectA
+import "time"
+func payprov(now time.Time) time.Time {
+ now = now.UTC()
+ today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+ return today
+}
+func different(now time.Time) time.Time {
+ now = now.UTC()
+ now = time.Now()
+ today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+ return today
+}
+func local(now time.Time) time.Time {
+ today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+ return today
+}
+`)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "StartDay(now)")
+}
+
 func TestDuplicateFuncOfLibraryInlineExpr(t *testing.T) {
 	violations := nearLibraryFindings(t, inlineExprLibrary, `package app
 
@@ -473,7 +532,7 @@ func payprovClockArgument(t time.Time) time.Time { return time.Date(t.UTC().Year
 	assert.Empty(t, violations)
 }
 
-func TestDuplicateFuncOfLibraryInlineExprPointerFieldRejected(t *testing.T) {
+func TestDuplicateFuncOfLibraryInlineExprPointerFieldSavedUTC(t *testing.T) {
 	violations := nearLibraryFindings(t, inlineExprLibrary, `package app
 import "time"
 type InlineBox struct { Value string }
@@ -484,7 +543,8 @@ func payprovPointerEntryDay(position *InlinePosition) time.Time {
 	return time.Date(entry.Year(), entry.Month(), entry.Day(), 0, 0, 0, 0, time.UTC)
 }
 `)
-	assert.Empty(t, violations)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "StartDay(entry)")
 }
 
 func TestDuplicateFuncOfLibraryInlineExprGenericProjectParameterType(t *testing.T) {
@@ -569,7 +629,7 @@ type InlineCount int
 	assert.Contains(t, violations[0].Message, "StartDay(u)")
 }
 
-func TestDuplicateFuncOfLibraryInlineExprRejectsShadowedExpandedLocal(t *testing.T) {
+func TestDuplicateFuncOfLibraryInlineExprShadowedExpandedLocal(t *testing.T) {
 	violations := nearLibraryFindings(t, inlineExprLibrary, `package app
 import "time"
 func payprovShadow(s, other time.Time) time.Time {
@@ -588,7 +648,8 @@ func payprovClosureShadow(s, other time.Time) time.Time {
 	}(other)
 }
 `)
-	assert.Empty(t, violations)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "StartDay(entry)")
 }
 
 func TestDuplicateFuncOfLibraryInlineExprBareUntypedBoolean(t *testing.T) {
