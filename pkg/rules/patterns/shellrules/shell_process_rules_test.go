@@ -773,6 +773,56 @@ ssh "$host" 'exec 9>>"$HOME/slot.lock"; flock -n 9 && echo free'
 `)
 }
 
+// Repro from a real project: a test holds a lock from a background subshell
+// to see how the script under test waits for it. The descriptor is opened in
+// the subshell, so nobody but its own jobs inherits it; the jobs inside it
+// and those of a lock the script holds still do.
+func TestShellLockHeldByBackgroundOnPurpose(t *testing.T) {
+	const rule = "shell-lock-inherited-by-background"
+	shellWanted(t, rule, "holder.sh", `#!/bin/bash
+hold_lock() {
+  (
+    exec 201>"$WORK/deploy.lock"
+    flock 201
+    until [[ -e "$WORK/lock-free" ]]; do sleep 0.05; done
+  ) &
+  holder=$!
+}
+trap ': > "$WORK/lock-free"; wait; rm -rf "$WORK"' EXIT
+hold_lock
+./serve.sh &
+`)
+	shellWanted(t, rule, "command.sh", `#!/bin/bash
+flock "$lock" bash -c 'touch "$1"; sleep 2' _ "$root/held" &
+./serve.sh &
+`)
+	shellWanted(t, rule, "inside.sh", `#!/bin/bash
+(
+  exec 9>"$lock"
+  flock 9 # want
+  ./warm.sh &
+  ./main.sh
+) &
+`)
+	shellWanted(t, rule, "parent.sh", `#!/bin/bash
+exec 9>"$lock"
+(
+  flock 9 # want
+  ./main.sh
+) &
+./serve.sh &
+`)
+	shellWanted(t, rule, "function.sh", `#!/bin/bash
+take() { exec 9>"$lock"; flock 9; } # want
+take
+./serve.sh &
+`)
+	shellWanted(t, rule, "self.sh", `#!/bin/bash
+[ -n "${LOCKED:-}" ] || { LOCKED=1 flock "$lock" "$0" "$@" & exit; } # want
+./serve.sh &
+`)
+}
+
 // Repro from a real project: the locked entry restarted itself in the
 // background, and the background branch changed the same containers with no
 // lock at all.

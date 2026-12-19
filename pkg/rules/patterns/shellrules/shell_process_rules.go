@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -659,20 +660,37 @@ func unescapeLit(s string) string {
 // subshell of their own, as ( … ) and $( … ) do.
 func loopShell(stack []syntax.Node) bool {
 	for i := len(stack) - 1; i >= 0; i-- {
-		switch n := stack[i].(type) {
+		switch stack[i].(type) {
 		case *syntax.ForClause, *syntax.WhileClause:
 			return true
-		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.CoprocClause:
-			return false
-		case *syntax.BinaryCmd:
-			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
-				return false
-			}
-		case *syntax.Stmt:
-			if n.Background || n.Coprocess || n.Disown {
-				return false
-			}
 		}
+		if startsShell(stack[i]) {
+			return false
+		}
+	}
+	return false
+}
+
+// ownShell returns the innermost of the enclosing nodes that runs in a shell of
+// its own, nil when it is the script's.
+func ownShell(stack []syntax.Node) syntax.Node {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if startsShell(stack[i]) {
+			return stack[i]
+		}
+	}
+	return nil
+}
+
+// startsShell reports a node whose commands run in a subshell.
+func startsShell(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.CoprocClause:
+		return true
+	case *syntax.BinaryCmd:
+		return n.Op == syntax.Pipe || n.Op == syntax.PipeAll
+	case *syntax.Stmt:
+		return n.Background || n.Coprocess || n.Disown
 	}
 	return false
 }
@@ -885,12 +903,22 @@ var (
 )
 
 // checkLockInherited reports flock that a background job of the script
-// inherits.
+// inherits. The descriptor lives in the shell that opened it: of a lock held
+// in a subshell or by a background flock only the jobs started there count.
 func checkLockInherited(r *shellRule, src *patternkit.ShellSource) []*core.Violation {
 	if src.Make {
 		return nil
 	}
 	steps := src.Steps()
+	tree := sync.OnceValue(func() *syntax.File {
+		// nil for a script outside the bash grammar (zsh, a template): its
+		// locks count as held by the whole script.
+		file, err := syntax.NewParser().Parse(strings.NewReader(strings.Join(src.Ctx.Lines, "\n")), src.Ctx.Path)
+		if err != nil {
+			return nil
+		}
+		return file
+	})
 	var out []*core.Violation
 	for _, l := range src.Lines {
 		text := patternkit.WithoutComment(l.Text)
@@ -903,7 +931,7 @@ func checkLockInherited(r *shellRule, src *patternkit.ShellSource) []*core.Viola
 			if !opensForScript(src, fd[1]) {
 				continue
 			}
-			if backgroundKeeps(steps, l.LineAt(0), regexp.MustCompile(`\b`+fd[1]+`>&-`)) {
+			if backgroundKeeps(steps, l.LineAt(0), lockShell(tree(), l.LineAt(0), fd[1]), regexp.MustCompile(`\b`+fd[1]+`>&-`)) {
 				out = appendReport(out, src.Report(r, l.LineAt(0),
 					"The lock descriptor "+fd[1]+" stays open in a background job the script starts — the job holds the lock after the script is done",
 					"Close it for the job: cmd "+fd[1]+">&- &"))
@@ -911,7 +939,16 @@ func checkLockInherited(r *shellRule, src *patternkit.ShellSource) []*core.Viola
 			continue
 		}
 		m := flockCommand.FindStringSubmatch(text)
-		if m == nil || lockClose.MatchString(m[1]) || !backgroundKeeps(steps, l.LineAt(0), nil) {
+		if m == nil || lockClose.MatchString(m[1]) {
+			continue
+		}
+		// A script that runs itself under flock holds the lock in every job
+		// it starts, whichever shell ran flock.
+		var shell syntax.Node
+		if !selfLock.MatchString(text) {
+			shell = lockShell(tree(), l.LineAt(0), "")
+		}
+		if !backgroundKeeps(steps, l.LineAt(0), shell, nil) {
 			continue
 		}
 		out = appendReport(out, src.Report(r, l.LineAt(0),
@@ -935,10 +972,63 @@ func opensForScript(src *patternkit.ShellSource, fd string) bool {
 	return false
 }
 
+// lockShell returns the innermost shell of its own (startsShell) that holds
+// the lock flock takes on the line: for a descriptor, the one whose exec
+// opened it; for a command, the one that runs flock. It is nil when that is
+// the script itself or is not known.
+func lockShell(file *syntax.File, line int, fd string) syntax.Node {
+	if file == nil {
+		return nil
+	}
+	var stack, around []syntax.Node
+	opened := make(map[syntax.Node]bool)
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if node == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, node)
+		if stmt, ok := node.(*syntax.Stmt); ok && execOpens(stmt, fd) {
+			opened[ownShell(stack)] = true
+		}
+		if call, ok := node.(*syntax.CallExpr); ok && around == nil && int(call.Pos().Line()) == line &&
+			slices.ContainsFunc(call.Args, func(w *syntax.Word) bool { return w.Lit() == "flock" }) {
+			around = slices.Clone(stack)
+		}
+		return true
+	})
+	if fd == "" {
+		return ownShell(around)
+	}
+	for len(around) > 0 {
+		shell := ownShell(around)
+		if shell == nil || opened[shell] {
+			return shell
+		}
+		around = around[:slices.Index(around, shell)]
+	}
+	return nil
+}
+
+// execOpens reports exec N>file, which opens descriptor fd for the shell it
+// runs in.
+func execOpens(stmt *syntax.Stmt, fd string) bool {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) != 1 || call.Args[0].Lit() != "exec" {
+		return false
+	}
+	return slices.ContainsFunc(stmt.Redirs, func(r *syntax.Redirect) bool { return r.N != nil && r.N.Value == fd })
+}
+
 // backgroundKeeps reports a background job after the lock that does not
-// close the lock descriptor (closed matches its closing redirection; nil: none closes it).
-func backgroundKeeps(steps []patternkit.ShellStep, after int, closed *regexp.Regexp) bool {
+// close the lock descriptor (closed matches its closing redirection; nil: none
+// closes it). shell holds the lock: only the jobs inside it count; nil is the
+// whole script.
+func backgroundKeeps(steps []patternkit.ShellStep, after int, shell syntax.Node, closed *regexp.Regexp) bool {
 	for _, s := range steps {
+		if shell != nil && s.Line >= int(shell.End().Line()) {
+			return false
+		}
 		if s.Line > after && s.Sep == "&" && (closed == nil || !closed.MatchString(s.Text)) {
 			return true
 		}
