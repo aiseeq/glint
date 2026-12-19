@@ -52,7 +52,8 @@ type moduleInputs struct {
 // analyzed Go, SQL and template files, every Go and cgo source and module
 // file of the modules that own them and of their workspace, and the Go
 // toolchain and build environment, and the names hand-written TypeScript
-// imports from generated TypeScript (GeneratedTSImports).
+// imports from generated TypeScript (GeneratedTSImports). tolerate is part of
+// the key: a load that leaves out broken packages answers for itself alone.
 // Modules come from the module cache by the versions go.sum pins, so they are
 // covered by go.sum. cacheable is false when the load reads a local replace
 // target that is not a Go module.
@@ -83,6 +84,7 @@ func (l *GoProjectLoader) GoInputs(root string, contexts []*FileContext, tolerat
 	}
 
 	sum := sha256.New()
+	writeHashLine(sum, "tolerate=%t\n", tolerate)
 	writeHashLine(sum, "GOPACKAGESDRIVER=%s\n", os.Getenv("GOPACKAGESDRIVER"))
 	for _, moduleDir := range moduleDirs {
 		inputs := l.moduleInputs(moduleDir)

@@ -202,6 +202,91 @@ func TestProjectCacheOfTolerantRun(t *testing.T) {
 	assert.Contains(t, output, "example.com/projecta/bad")
 }
 
+// The embedded files are not among the inputs of the cache key: once they are
+// built, the package loads, and a strict run reports what is in it instead of
+// the findings a tolerant run cached without it.
+func TestProjectCacheOfTolerantRunAfterPackageLoads(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := t.TempDir()
+	write := func(path, contents string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(contents), 0o644))
+	}
+	write("go.mod", "module example.com/projecta\n\ngo 1.24\n")
+	write("web/web.go", `package web
+
+import (
+	"database/sql"
+	"embed"
+)
+
+//go:embed dist
+var Dist embed.FS
+
+// Names reads the names.
+func Names(db *sql.DB) ([]string, error) {
+	rows, err := db.Query("SELECT name FROM payprov")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+`)
+	run := func(args ...string) string {
+		output, _ := mainSubprocess(t, append([]string{"-C", root, "check", "-r", "sql-rows-close"}, args...)).CombinedOutput()
+		return string(output)
+	}
+	require.Contains(t, run("--tolerate-broken-packages"), "Skipped 1 package(s)")
+	write("web/dist/index.html", "payprov")
+	for range 2 {
+		assert.Contains(t, run(), "13: [HIGH] SQL rows not closed")
+	}
+}
+
+// Both modes report the same on a tree whose every package loads, whichever of
+// them filled the cache: rules that need types run with them.
+func TestCacheOfTheOtherModeKeepsTypedFindings(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	for _, modes := range [][2]string{{"--tolerate-broken-packages", ""}, {"", "--tolerate-broken-packages"}} {
+		root := t.TempDir()
+		for path, contents := range map[string]string{
+			"go.mod": "module example.com/projecta\n\ngo 1.24\n",
+			"port/port.go": `package port
+
+import "strconv"
+
+// Port parses a port.
+func Port(text string) int {
+	port, err := strconv.Atoi(text)
+	if err != nil {
+		return 8080
+	}
+	return port
+}
+`,
+		} {
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(contents), 0o644))
+		}
+		for _, mode := range modes {
+			args := []string{"-C", root, "check"}
+			if mode != "" {
+				args = append(args, mode)
+			}
+			output, _ := mainSubprocess(t, args).CombinedOutput()
+			assert.Contains(t, string(output), "returns a fallback value instead", "modes %q, run %q", modes, mode)
+		}
+	}
+}
+
 func TestPruneCacheEvictsOldForeignFilesBeforeRecentCache(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
