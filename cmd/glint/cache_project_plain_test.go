@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/frontendrules"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
 // These tests exercise in-memory or on-disk cache bookkeeping. They do not
@@ -170,6 +171,35 @@ func TestProjectCacheScopeMismatchHasScopeMissReason(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, second.keyProject("", "inputs", nil, nil, "file-b.go"))
 	assert.Equal(t, "scope", second.projectMiss)
+}
+
+// A strict run fails on a package that does not type-check, also when a run
+// with --tolerate-broken-packages has cached the findings without it; a second
+// tolerant run takes them and still says what they leave out.
+func TestProjectCacheOfTolerantRun(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := t.TempDir()
+	for path, contents := range map[string]string{
+		"go.mod":       "module example.com/projecta\n\ngo 1.24\n",
+		"good/good.go": "package good\n\n// Sum adds.\nfunc Sum(a, b int) int { return a + b }\n",
+		"bad/bad.go":   "package bad\n\n// Name is broken.\nfunc Name() int { return \"payprov\" }\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(contents), 0o644))
+	}
+	run := func(args ...string) (string, int) {
+		cmd := mainSubprocess(t, append([]string{"-C", root, "check"}, args...))
+		output, _ := cmd.CombinedOutput()
+		return string(output), cmd.ProcessState.ExitCode()
+	}
+	for range 2 {
+		output, code := run("--tolerate-broken-packages")
+		assert.Zero(t, code, output)
+		assert.Contains(t, output, "Skipped 1 package(s)")
+	}
+	output, code := run()
+	assert.Equal(t, 1, code, output)
+	assert.Contains(t, output, "example.com/projecta/bad")
 }
 
 func TestPruneCacheEvictsOldForeignFilesBeforeRecentCache(t *testing.T) {

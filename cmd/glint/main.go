@@ -1430,6 +1430,7 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 		}
 	}
 	if hit, err := prepared.cachedProject(loader, projectRoot, loaded, projectRules, prepared.enabledRules, reportScopeKey(contexts, prepared.rootFiles)); err != nil || hit {
+		reportSkippedPackages(prepared.skipped, cfg.Settings.Output)
 		return prepared, err
 	}
 	project, err := loader.Load(projectRoot, loaded, core.GoProjectOptions{
@@ -1651,6 +1652,11 @@ func (p *preparedRoot) cachedProject(loader goProjectLoader, projectRoot string,
 	}
 	hit := p.cache.keyProject(projectRoot, inputs, projectRules, enabledRules, reportScope)
 	if hit == nil {
+		return false, nil
+	}
+	if len(hit.Skipped) > 0 && !flagTolerant {
+		// A tolerant run left packages out; the load fails on them.
+		p.cache.projectMiss = "skipped-packages"
 		return false, nil
 	}
 	canSkipLoad := true
