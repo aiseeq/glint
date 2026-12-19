@@ -311,9 +311,63 @@ func TestQuadraticLoopFrontendScanBeforeBlock(t *testing.T) {
     all: items.map((s) => s.name),
   })
 }
+test("names", () => {
+  expect(items.map((s) => s.name)).toEqual(expect.objectContaining({
+    all: items.map((s) => s.name),
+  }))
+})
 `)
 
 	assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx))
+}
+
+// The outer scan names its collection as the inner one does, whatever comes
+// before the name.
+func TestQuadraticLoopFrontendScanNamesItsCollection(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"after a call":      {"return store().items.map((a) => {", "store().items"},
+		"group":             {"return this.group(x).rows.map((a) => {", "this.group(x).rows"},
+		"field like method": {"this.map.forEach((a) => {", "this.map"},
+		"inside such field": {"return cfg.filter.rows.map((a) => {", "cfg.filter.rows"},
+		"tight condition":   {"if(ok)items.forEach((a) => {", "items"},
+		"after a close":     {"}).sort(byName); items.map((a) => {", "items"},
+		"stray close":       {"})); items.map((a) => {", "items"},
+		"sorted":            {"return items.filter((s) => s.ok).sort((x, y) => x.n - y.n).map((a) => {", "items"},
+		"sorted copy":       {"return items.toSorted(byName).map((a) => {", "items"},
+		"reversed":          {"return items.reverse().map((a) => {", "items"},
+		"reversed copy":     {"return items.toReversed().map((a) => {", "items"},
+		"joined":            {"return items.concat(rest).map((a) => {", "items"},
+		"part":              {"return items.slice(1).map((a) => {", "items"},
+		"flat map":          {"return items.flatMap((a) => {", "items"},
+		"after flat map":    {"return items.flatMap(f).map((a) => {", "items"},
+		"long chain":        {"return items.filter((s) => s.ok).map(f).map((a) => {", "items"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := rulestest.TextFile(t, "pairs.ts", pair[0]+"\n  pair("+pair[1]+".find((b) => b.id === a.twin))\n})\n")
+			assert.Equal(t, []int{1}, rulestest.ViolationLines(NewQuadraticLoopRule().AnalyzeFile(ctx)))
+		})
+	}
+}
+
+// flatMap walks the collection again as the inner scan too.
+func TestQuadraticLoopReportsInnerFlatMap(t *testing.T) {
+	ctx := rulestest.TextFile(t, "pairs.ts", "items.forEach((a) => {\n  pair(items.flatMap((b) => b.id === a.twin ? [b] : []))\n})\n")
+	assert.Equal(t, []int{1}, rulestest.ViolationLines(NewQuadraticLoopRule().AnalyzeFile(ctx)))
+}
+
+// What a call picks out of the collection is another collection.
+func TestQuadraticLoopFrontendIgnoresPickedElement(t *testing.T) {
+	for _, header := range []string{
+		"return items.find((s) => s.ok)!.children.map((a) => {",
+		"return items.find((s) => s.ok)?.children.map((a) => {",
+		"return items.filter((s) => s.ok)[0].children.map((a) => {",
+		"return items.reduce(longest).map((a) => {",
+		"items.filter((s) => s.ok).sort(compare((a) => {",
+		"return items.slice(0, 3).map((a) => {",
+	} {
+		ctx := rulestest.TextFile(t, "pairs.ts", header+"\n  pair(items.find((b) => b.id === a.twin))\n})\n")
+		assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx), header)
+	}
 }
 
 // The scan that opens the block is not always the first one on its line.
@@ -321,6 +375,11 @@ func TestQuadraticLoopFrontendScanHoldsBlock(t *testing.T) {
 	for name, header := range map[string]string{
 		"chain":       "const out = items.filter((s) => s.ok).map((s) => {",
 		"after guard": "const out = items.some((s) => s.ok) && items.map((s) => {",
+		"optional":    "const out = items.filter((s) => s.ok)?.map((s) => {",
+		"non-null":    "const out = items.filter((s) => s.ok)!.map((s) => {",
+		"generic":     "const out = items.map<string>((s) => {",
+		"flat map":    "const out = items.filter((s) => s.ok).flatMap((s) => {",
+		"parenthesis": "const out = items.filter((s) => s.id === ')').map((s) => {",
 		"loop head":   "for (const s of items.filter((x) => x.ok)) {",
 		"while head":  "while (items.some((x) => x.open)) {",
 	} {

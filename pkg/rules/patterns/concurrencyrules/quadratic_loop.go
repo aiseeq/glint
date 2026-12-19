@@ -5,8 +5,8 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -253,7 +253,10 @@ func replacesInLoop(body *ast.BlockStmt, subject string) bool {
 
 // frontendScanStart matches the ways JavaScript walks a collection: a for…of
 // loop and the array methods that visit every element.
-var frontendScanStart = regexp.MustCompile(`for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+([\w.]+)\s*\)|\b([\w.]+)\.(?:forEach|map|filter|some|every|find|findIndex|reduce)\s*\(`)
+var frontendScanStart = regexp.MustCompile(`for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+([\w.]+)\s*\)|\b([\w.]+)\.` + frontendScanMethod + `\s*\(`)
+
+// frontendScanMethod matches the array methods that walk the whole array.
+const frontendScanMethod = `(?:forEach|map|flatMap|filter|some|every|find|findIndex|reduce)`
 
 // frontendRescan matches a loop condition that searches the whole string again
 // after each replacement.
@@ -323,7 +326,7 @@ func (r *QuadraticLoopRule) frontendRescan(ctx *core.FileContext, line int, subj
 
 // frontendScanNeedles are texts one of which every frontendScanStart match
 // contains; ".forEach" contains "for".
-var frontendScanNeedles = []string{"for", ".map", ".filter", ".some", ".every", ".find", ".reduce"}
+var frontendScanNeedles = []string{"for", ".map", ".flatMap", ".filter", ".some", ".every", ".find", ".reduce"}
 
 // frontendScanned returns the collection a line starts walking over.
 func frontendScanned(line string) (string, bool) {
@@ -357,30 +360,60 @@ func frontendBlockScan(line, code string) (string, bool) {
 	if frontendLoopHead.MatchString(code) {
 		return frontendScanned(line)
 	}
-	for _, at := range frontendScanStart.FindAllStringSubmatchIndex(code, -1) {
-		if chainCallOpen(code[at[1]-1:]) {
-			return code[at[4]:at[5]], true
+	opening := make(map[int]int) // a closing parenthesis to its opening one
+	var open []int
+	for i := range len(code) {
+		switch {
+		case code[i] == '(':
+			open = append(open, i)
+		case code[i] == ')' && len(open) > 0:
+			opening[i] = open[len(open)-1]
+			open = open[:len(open)-1]
+		}
+	}
+	kept := make(map[int]string) // the collection by a call that returns its elements
+	for _, m := range frontendCall.FindAllStringSubmatchIndex(code, -1) {
+		collection, method, paren := "", code[m[4]:m[5]], m[1]-1
+		if m[2] >= 0 {
+			collection = code[m[2]:m[3]]
+		} else if start := strings.TrimRight(code[:m[0]], "?! \t"); strings.HasSuffix(start, ")") {
+			// items.filter(ok).map( walks what is left of items.
+			if from, ok := opening[len(start)-1]; ok {
+				collection = kept[from]
+			}
+		}
+		if collection == "" {
+			continue
+		}
+		keeps := frontendKeeps[method]
+		if _, unclosed := slices.BinarySearch(open, paren); unclosed && keeps != keepsOrder {
+			return collection, true
+		}
+		// slice(0, 3) leaves a head of a fixed length, not the collection.
+		head := method == "slice" && strings.HasPrefix(strings.TrimLeft(code[paren+1:], " "), "0,")
+		if keeps != 0 && !head {
+			kept[paren] = collection
 		}
 	}
 	return "", false
 }
 
-// chainCallOpen reports whether the call that code starts with, or a call
-// chained to its result, is still open where code ends.
-func chainCallOpen(code string) bool {
-	depth := 0
-	for _, c := range code {
-		switch {
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case depth == 0 && c != '.' && c != '_' && !unicode.IsLetter(c):
-			return false
-		}
-	}
-	return depth > 0
+// frontendKeeps are the array methods that return an element for each one they
+// take: a chain walks the same collection after them.
+var frontendKeeps = map[string]int{
+	"filter": keepsByScan, "map": keepsByScan, "flatMap": keepsByScan,
+	"sort": keepsOrder, "toSorted": keepsOrder, "reverse": keepsOrder, "toReversed": keepsOrder, "slice": keepsOrder, "concat": keepsOrder,
 }
+
+const (
+	keepsByScan = iota + 1 // its argument runs for each element
+	keepsOrder             // it does not: what stands in its argument runs once
+)
+
+// frontendCall matches a method of frontendScanMethod or frontendKeeps, up to
+// its parenthesis: the collection, unless another call returns it, and the
+// method.
+var frontendCall = regexp.MustCompile(`(?:\b([\w.]+))?\.(` + frontendScanMethod + `|sort|toSorted|reverse|toReversed|slice|concat)(?:<[^()]*>)?\s*\(`)
 
 // frontendNestedScan reports whether the block walks the same collection again,
 // on a line other than the one that opened the outer scan.
