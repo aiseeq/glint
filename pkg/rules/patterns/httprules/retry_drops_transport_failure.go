@@ -250,7 +250,8 @@ func statusPredicateExit(file *ast.File, info *types.Info, loop *ast.ForStmt, pr
 // sendResultNames returns the status and error variables of a send made once
 // per iteration: body, statusCode, err := c.doGetRaw(...). The status is the
 // one integer result, the error the one of type error; a send with no integer
-// result, or with several, has no status to decide by.
+// result, or with several, has no status to decide by. A time.Duration is a
+// pause before the next attempt, not a status.
 func sendResultNames(info *types.Info, body *ast.BlockStmt) (status, errName string) {
 	for _, stmt := range body.List {
 		assign, ok := stmt.(*ast.AssignStmt)
@@ -272,7 +273,7 @@ func sendResultNames(info *types.Info, body *ast.BlockStmt) (status, errName str
 				continue
 			}
 			switch {
-			case isIntType(variable.Type()):
+			case isIntType(variable.Type()) && types.TypeString(variable.Type(), nil) != "time.Duration":
 				statuses = append(statuses, ident.Name)
 			case patternkit.IsErrorType(variable.Type()):
 				foundErr = ident.Name

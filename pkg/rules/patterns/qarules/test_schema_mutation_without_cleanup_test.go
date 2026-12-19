@@ -406,3 +406,67 @@ func TestSharedPool(t *testing.T) {
 	}
 	assert.Equal(t, []string{"internal/shared/shared_test.go"}, found)
 }
+
+// A sqlite file under t.TempDir() and a sqlite database in memory live as long
+// as the test: no later run meets the table. A file of any other place does.
+func TestSchemaMutationWithoutCleanupRule_TemporarySQLite(t *testing.T) {
+	files := map[string]string{
+		"cache/open_test.go": `package cache
+
+func openCache(t *testing.T) *sql.DB {
+	db, _ := sql.Open("sqlite", filepath.Join(t.TempDir(), "cache.db"))
+	return db
+}
+`,
+		"cache/cache_test.go": `package cache
+
+import "testing"
+
+func TestFile(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "payprov.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	db.Exec("create table session (id text)")
+}
+
+func TestMemory(t *testing.T) {
+	db := sqlx.MustConnect("sqlite3", ":memory:")
+	db.MustExec("CREATE TABLE session (id text)")
+}
+
+func TestHelper(t *testing.T) {
+	db := openCache(t)
+	db.Exec("CREATE TABLE session (id text)")
+}
+`,
+		"shared/shared_test.go": `package shared
+
+import "testing"
+
+func TestSharedFile(t *testing.T) {
+	logs := t.TempDir()
+	db, err := sql.Open("sqlite", "file:testdata/payprov.db")
+	db.Exec("CREATE TABLE session (id text)")
+	write(logs)
+}
+
+func TestServer(t *testing.T) {
+	db, err := sql.Open("postgres", dsn(t.TempDir()))
+	db.Exec("CREATE TABLE session (id text)")
+}
+`,
+	}
+	rule := NewTestSchemaMutationWithoutCleanupRule()
+	var contexts []*core.FileContext
+	for path, code := range files {
+		contexts = append(contexts, rulestest.InMemoryFileContext(t, path, code))
+	}
+	rule.UseProjectFiles(contexts)
+	var found []string
+	for _, ctx := range contexts {
+		for _, v := range rule.AnalyzeFile(ctx) {
+			found = append(found, v.Message[:strings.Index(v.Message, " changes")])
+		}
+	}
+	assert.Equal(t, []string{"Test 'TestSharedFile'", "Test 'TestServer'"}, found)
+}

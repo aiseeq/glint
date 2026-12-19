@@ -199,6 +199,7 @@ tasks:
     run: [go vet ./...]
   all:
     desc: every check - fmt-check, vet, lint, tests, race, glint on itself; before install
+    heavy: true
     run: [{task: fmt-check}, {task: vet}, {task: lint}, {task: test}, {task: test-race}, {task: self-check}]
   # consumers runs here and is light: after the build it lists, for the
   # same -config, -old, -new and -only, what the comparison reads outside
