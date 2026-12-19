@@ -276,6 +276,9 @@ func TestAdvisoryListsNameRegisteredRules(t *testing.T) {
 	require.NoError(t, err)
 	names := 0
 	ast.Inspect(file, func(node ast.Node) bool {
+		if _, isImport := node.(*ast.ImportSpec); isImport {
+			return false
+		}
 		lit, ok := node.(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
 			return true
