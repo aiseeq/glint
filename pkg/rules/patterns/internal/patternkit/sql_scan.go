@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"regexp"
 	"strings"
 )
 
@@ -88,21 +89,29 @@ func TypeName(typ types.Type) string {
 	return types.TypeString(typ, func(*types.Package) string { return "" })
 }
 
-// mixedCaseWords spells the words that change case inside as one word each.
-var mixedCaseWords = strings.NewReplacer("OAuth", "Oauth", "IPv4", "Ipv4", "IPv6", "Ipv6")
+// Words that change case inside, read as one word each. After another
+// capital the O or I ends an initialism: SSOAuth is SSO and Auth.
+var (
+	oauthWord = regexp.MustCompile(`(^|[^A-Z])OAuth`)
+	ipvWord   = regexp.MustCompile(`(^|[^A-Z])IPv([46])`)
+)
 
 // SnakeCase spells a Go name the way a column is: ChannelName is
 // channel_name, UserID is user_id, UserIDs is user_ids.
 func SnakeCase(name string) string {
 	var b strings.Builder
-	runes := []rune(mixedCaseWords.Replace(name))
+	name = oauthWord.ReplaceAllString(name, "${1}Oauth")
+	runes := []rune(ipvWord.ReplaceAllString(name, "${1}Ipv${2}"))
 	lowerAt := func(i int) bool { return i < len(runes) && runes[i] >= 'a' && runes[i] <= 'z' }
 	for i, r := range runes {
 		upper := r >= 'A' && r <= 'Z'
 		if upper && i > 0 {
 			prevLower := lowerAt(i-1) || runes[i-1] >= '0' && runes[i-1] <= '9'
 			// The s of IDs is the plural of the initialism, not a word Ds.
-			plural := i+1 < len(runes) && runes[i+1] == 's' && !lowerAt(i+2)
+			// Before another word Is and As are words: KYCIsPassed. A unit after
+			// an initialism, TTLMs, is spelled as a plural and reads as one.
+			plural := i+1 < len(runes) && runes[i+1] == 's' && !lowerAt(i+2) &&
+				(i+2 == len(runes) || r != 'I' && r != 'A')
 			if prevLower || (lowerAt(i+1) && !plural && runes[i-1] >= 'A' && runes[i-1] <= 'Z') {
 				b.WriteByte('_')
 			}

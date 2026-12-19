@@ -111,14 +111,15 @@ func TestRequestJSONTagCase_SnakeCase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		want bool
+		key  string
 	}{
-		{name: "UserID", want: true},
+		{name: "UserID", want: true, key: "user_id"},
 		{name: "Amount", want: false},
 		{name: "IDs", want: false},
 		{name: "URLs", want: false},
 		{name: "OAuth", want: false},
 		{name: "IPv4", want: false},
-		{name: "UserIDs", want: true},
+		{name: "UserIDs", want: true, key: "user_ids"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			violations, err := NewRequestJSONTagCaseRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
@@ -128,7 +129,8 @@ func TestRequestJSONTagCase_SnakeCase(t *testing.T) {
 			}))
 			require.NoError(t, err)
 			if tc.want {
-				assert.Equal(t, []string{"api.go:4"}, patterntest.FoundLines(violations))
+				require.Equal(t, []string{"api.go:4"}, patterntest.FoundLines(violations))
+				assert.Contains(t, violations[0].Message, `"`+tc.key+`"`)
 			} else {
 				assert.Empty(t, violations)
 			}

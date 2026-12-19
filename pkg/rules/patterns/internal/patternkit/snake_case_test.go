@@ -21,6 +21,10 @@ func TestSnakeCase(t *testing.T) {
 		"UserOAuthToken": "user_oauth_token",
 		"IPv4":           "ipv4",
 		"IPv6Address":    "ipv6_address",
+		"KYCIsPassed":    "kyc_is_passed",
+		"UserIDAsText":   "user_id_as_text",
+		"SSOAuthID":      "sso_auth_id",
+		"CEOAuthorID":    "ceo_author_id",
 	} {
 		assert.Equal(t, want, SnakeCase(name), name)
 	}
