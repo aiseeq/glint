@@ -201,5 +201,104 @@ func Count(id string) (int, error) {
 	return 5, nil
 }
 `)
-	assert.Equal(t, []int{38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+	assert.Equal(t, []int{24, 32, 38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+}
+
+func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want []int
+	}{
+		{"nested reassigned error", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		_, fileErr := fromFile(id)
+		if fileErr != nil {
+			if !known(id) { return 2, fileErr }
+			if errors.Is(fileErr, errMissing) { return exitMissing, nil }
+			fileErr = wrap(fileErr)
+			print(fileErr.Error())
+			return codeOf(fileErr), nil
+		}
+	}
+	return 0, nil
+}`, nil},
+		{"error text", `func Show(id string) (string, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if known(id) {
+			return "failed: " + err.Error(), nil
+		}
+		return "", err
+	}
+	return "", nil
+}`, []int{16}},
+		{"zero code", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if known(id) {
+			return 0, nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}`, []int{16}},
+		{"error in struct", `func Show(id string) (struct{ Message string }, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if known(id) {
+			return struct{ Message string }{err.Error()}, nil
+		}
+		return struct{ Message string }{}, err
+	}
+	return struct{ Message string }{}, nil
+}`, []int{16}},
+		{"error text call", `func Show(id string) (string, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if known(id) {
+			return describe(err), nil
+		}
+		return "", err
+	}
+	return "", nil
+}`, []int{16}},
+		{"unrelated error", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		_, fileErr := fromFile(id)
+		if fileErr != nil {
+			return codeOf(err), nil
+		}
+	}
+	return 0, nil
+}`, []int{17}},
+		{"ticket example", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if !known(id) { return 2, err }
+		print(err.Error())
+		return codeOf(err), nil
+	}
+	return 0, nil
+}`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := rulestest.GoFile(t, "projecta/show.go", `package projecta
+import "errors"
+var errMissing = errors.New("missing")
+const exitMissing = 2
+func fromCache(string) (string, error) { return "", nil }
+func fromFile(string) (string, error) { return "", nil }
+func known(string) bool { return false }
+func wrap(err error) error { return err }
+func codeOf(error) int { return 1 }
+func describe(error) string { return "failed" }
+
+`+tt.body)
+			assert.Equal(t, tt.want, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+		})
+	}
 }

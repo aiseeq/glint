@@ -2,9 +2,9 @@ package errrules
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 	"strings"
 
@@ -37,7 +37,7 @@ func init() {
 // Not reported: a condition that looks at the error, a cancelled context
 // (ctx.Err()), a branch that logs the error at Warn or Error level — a
 // failover put on record — and a return that tells the failure beside the nil
-// error: a value computed from the error (return codeOf(err), nil) or an exit
+// error: a code computed from the error (return codeOf(err), nil) or an exit
 // code that is not zero.
 type ErrorSuccessByStateRule struct {
 	*rules.BaseRule
@@ -81,7 +81,11 @@ func (r *ErrorSuccessByStateRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 					continue
 				}
 				ret := successReturn(inner.Body)
-				if ret == nil || tellsFailure(ftype.Results, inner.Body, ret, derived) {
+				branchErr := errName
+				if nestedErr := patternkit.ErrNilCheckName(inner.Cond); nestedErr != "" {
+					branchErr = nestedErr
+				}
+				if ret == nil || tellsFailure(ctx.GoTypesInfo, ftype.Results, ret, branchErr) {
 					continue
 				}
 				line := ctx.PositionFor(ret).Line
@@ -185,38 +189,66 @@ func successReturn(body *ast.BlockStmt) *ast.ReturnStmt {
 	return nil
 }
 
-// tellsFailure reports a return whose results before the nil error carry the
-// failure: one reads the error or a value derived from it, or is an exit code
-// other than zero. A number is an exit code when its constant or the named
-// result it is returned as says so; any other number may be a count.
-func tellsFailure(results *ast.FieldList, body *ast.BlockStmt, ret *ast.ReturnStmt, derived map[string]bool) bool {
-	derived = maps.Clone(derived)
-	for _, stmt := range body.List {
-		markErrDerived(stmt, derived)
+// tellsFailure accepts a code computed directly from the branch error, or an
+// explicitly nonzero exit constant. Other values may describe success even if
+// they contain error text.
+func tellsFailure(info *types.Info, results *ast.FieldList, ret *ast.ReturnStmt, errName string) bool {
+	if len(ret.Results) < 2 || len(results.List) < 2 || !integerResult(info, results.List[0].Type) {
+		return false
 	}
-	var names []string
-	for _, field := range results.List {
-		if len(field.Names) == 0 {
-			names = append(names, "")
-		}
-		for _, name := range field.Names {
-			names = append(names, name.Name)
-		}
-	}
-	for i, result := range ret.Results[:len(ret.Results)-1] {
-		for name := range derived {
-			if nodeReadsIdent(result, name) {
+	result := ast.Unparen(ret.Results[0])
+	if call, ok := result.(*ast.CallExpr); ok {
+		for _, arg := range call.Args {
+			if nodeReadsIdent(arg, errName) {
 				return true
 			}
 		}
-		if lit, ok := ast.Unparen(result).(*ast.BasicLit); ok {
-			if lit.Kind == token.INT && lit.Value != "0" && i < len(names) && namesExitCode(names[i]) {
-				return true
-			}
-			continue
+		return false
+	}
+	name := helpers.ExprName(result)
+	resultName := ""
+	if len(results.List[0].Names) > 0 {
+		resultName = results.List[0].Names[0].Name
+	}
+	if !namesExitCode(resultName) && (!namesExitCode(name) || namesSuccess(name)) {
+		return false
+	}
+	if info != nil {
+		if value := info.Types[result].Value; value != nil && value.Kind() == constant.Int {
+			return constant.Sign(value) != 0
 		}
-		if name := helpers.ExprName(result); namesExitCode(name) && !namesSuccess(name) {
-			return true
+	}
+	if ident, ok := result.(*ast.Ident); ok && ident.Obj != nil && ident.Obj.Kind == ast.Con {
+		if spec, ok := ident.Obj.Decl.(*ast.ValueSpec); ok && len(spec.Values) == 1 {
+			result = ast.Unparen(spec.Values[0])
+		}
+	}
+	if lit, ok := result.(*ast.BasicLit); ok && lit.Kind == token.INT {
+		value := constant.MakeFromLiteral(lit.Value, token.INT, 0)
+		return value.Kind() == constant.Int && constant.Sign(value) != 0
+	}
+	return false
+}
+
+// integerResult recognizes integer results with type information when present,
+// and the built-in integer spellings in syntax-only analysis.
+func integerResult(info *types.Info, expr ast.Expr) bool {
+	if info != nil {
+		if typ := info.TypeOf(expr); typ != nil {
+			basic, ok := typ.Underlying().(*types.Basic)
+			return ok && basic.Info()&types.IsInteger != 0
+		}
+	}
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if slices.Contains([]string{"int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune"}, ident.Name) {
+		return true
+	}
+	if ident.Obj != nil && ident.Obj.Kind == ast.Typ {
+		if spec, ok := ident.Obj.Decl.(*ast.TypeSpec); ok && spec.Type != expr {
+			return integerResult(info, spec.Type)
 		}
 	}
 	return false
