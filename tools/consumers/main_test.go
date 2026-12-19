@@ -1563,7 +1563,7 @@ func TestCachedRunIsSkippedWhenTheCacheKeysDiffer(t *testing.T) {
 						say = "case \" $* \" in *\" --no-cache \"*) ;; *) echo 'result cache key: " + key + "' >&2;; esac\n"
 					}
 					writeExec(t, path, "#!/bin/sh\n"+
-						"[ -d \"$GLINT_CACHE_DIR\" ] && [ -f \"$GLINT_CACHE_DIR/entry\" ] && echo \"$(basename \"$PWD\")\" >> '"+log+"'\n"+
+						"[ \"$1\" = check ] && [ -f \"$GLINT_CACHE_DIR/entry\" ] && echo \"$(basename \"$PWD\")\" >> '"+log+"'\n"+
 						fillsCache+say+"echo \"result cache $PWD: 1 of 1 files unchanged, project rules 0 cached, 1 rerun\" >&2\necho '{\"issues\":[]}'\n")
 				}
 				var stdout, stderr strings.Builder
