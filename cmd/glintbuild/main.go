@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/glint/internal/buildmanifest"
 )
 

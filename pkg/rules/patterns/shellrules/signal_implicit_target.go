@@ -1,7 +1,7 @@
 package shellrules
 
 import (
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 
 	"go/ast"
 	"go/constant"

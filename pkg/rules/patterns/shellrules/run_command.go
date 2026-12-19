@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 // printingCommand is a command whose arguments are text, also when they read

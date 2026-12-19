@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
