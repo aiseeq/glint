@@ -13,9 +13,9 @@ func analyzeMigrationFile(rule *MigrationDuplicateVersionRule, path string) []*c
 	return rule.AnalyzeFile(ctx)
 }
 
-// writeMigrations creates real migration files (checkPairing uses os.Stat)
+// putMigrationFiles creates real migration files (checkPairing uses os.Stat)
 // and returns their paths in creation order.
-func writeMigrations(t *testing.T, dir string, names ...string) []string {
+func putMigrationFiles(t *testing.T, dir string, names ...string) []string {
 	t.Helper()
 	paths := make([]string, 0, len(names))
 	for _, name := range names {
@@ -31,7 +31,7 @@ func writeMigrations(t *testing.T, dir string, names ...string) []string {
 func TestMigrationDuplicateVersionRule(t *testing.T) {
 	t.Run("duplicate version with different names", func(t *testing.T) {
 		rule := NewMigrationDuplicateVersionRule()
-		paths := writeMigrations(t, t.TempDir(),
+		paths := putMigrationFiles(t, t.TempDir(),
 			"000029_client_number.down.sql",
 			"000029_client_number.up.sql",
 			"000029_support_conversations.down.sql",
@@ -51,7 +51,7 @@ func TestMigrationDuplicateVersionRule(t *testing.T) {
 
 	t.Run("up down pair of the same migration is fine", func(t *testing.T) {
 		rule := NewMigrationDuplicateVersionRule()
-		paths := writeMigrations(t, t.TempDir(),
+		paths := putMigrationFiles(t, t.TempDir(),
 			"000030_add_index.up.sql",
 			"000030_add_index.down.sql",
 			"000031_other.up.sql",
@@ -70,9 +70,9 @@ func TestMigrationDuplicateVersionRule(t *testing.T) {
 		rule := NewMigrationDuplicateVersionRule()
 		var total []*core.Violation
 		total = append(total, analyzeMigrationFile(rule,
-			writeMigrations(t, t.TempDir(), "000001_init.up.sql", "000001_init.down.sql")[0])...)
+			putMigrationFiles(t, t.TempDir(), "000001_init.up.sql", "000001_init.down.sql")[0])...)
 		total = append(total, analyzeMigrationFile(rule,
-			writeMigrations(t, t.TempDir(), "000001_bootstrap.up.sql", "000001_bootstrap.down.sql")[0])...)
+			putMigrationFiles(t, t.TempDir(), "000001_bootstrap.up.sql", "000001_bootstrap.down.sql")[0])...)
 		if len(total) != 0 {
 			t.Fatalf("want 0 violations, got %d: %+v", len(total), total)
 		}
@@ -81,7 +81,7 @@ func TestMigrationDuplicateVersionRule(t *testing.T) {
 	// golang-migrate parses the version as a number: 029 and 29 are one version.
 	t.Run("versions equal as numbers are duplicates", func(t *testing.T) {
 		rule := NewMigrationDuplicateVersionRule()
-		paths := writeMigrations(t, t.TempDir(),
+		paths := putMigrationFiles(t, t.TempDir(),
 			"029_a.up.sql", "029_a.down.sql",
 			"29_b.up.sql", "29_b.down.sql",
 		)
@@ -96,7 +96,7 @@ func TestMigrationDuplicateVersionRule(t *testing.T) {
 
 	t.Run("same name under two spellings of one version is a duplicate", func(t *testing.T) {
 		rule := NewMigrationDuplicateVersionRule()
-		paths := writeMigrations(t, t.TempDir(), "029_a.up.sql", "29_a.up.sql")
+		paths := putMigrationFiles(t, t.TempDir(), "029_a.up.sql", "29_a.up.sql")
 		if err := rule.Configure(map[string]any{"require_pairs": false}); err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +171,7 @@ func TestMigrationDuplicateVersionRule_PairingCanBeTurnedOff(t *testing.T) {
 // only, and the older one with its version was not among the files. The rule
 // learns the root's migrations first: the newcomer is reported alone.
 func TestMigrationDuplicateVersionSeesMigrationsOutsideTheRun(t *testing.T) {
-	paths := writeMigrations(t, t.TempDir(),
+	paths := putMigrationFiles(t, t.TempDir(),
 		"000041_accounts.up.sql", "000041_accounts.down.sql",
 		"000041_ledger.up.sql", "000041_ledger.down.sql",
 	)

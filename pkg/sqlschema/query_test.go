@@ -10,7 +10,7 @@ import (
 func testSchema(t *testing.T) *Schema {
 	t.Helper()
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE accounts (id UUID PRIMARY KEY, email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', note TEXT);
 CREATE TABLE positions (

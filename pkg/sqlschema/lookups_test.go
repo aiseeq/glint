@@ -42,7 +42,7 @@ func TestUnscopedLinkUpdates(t *testing.T) {
 
 func TestPartialKeyReads(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE payments (id UUID PRIMARY KEY, order_id UUID, status TEXT NOT NULL, ref TEXT, code TEXT, email TEXT, account_id UUID, note TEXT);
 CREATE UNIQUE INDEX payments_live_order ON payments (order_id) WHERE order_id IS NOT NULL AND status <> 'void';
@@ -72,7 +72,7 @@ CREATE UNIQUE INDEX payments_account_note ON payments (account_id, note) WHERE n
 
 func TestUnkeyedReferences(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE transactions (id UUID PRIMARY KEY, hash TEXT);
 CREATE TABLE ledger_lines (id UUID PRIMARY KEY, chain_tx_id UUID, transaction_id UUID REFERENCES transactions(id), note_id TEXT);
@@ -100,7 +100,7 @@ func TestDeletesAndUpdatesOnConflict(t *testing.T) {
 
 func TestNamesTable(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE batches (id UUID PRIMARY KEY);
 CREATE TABLE accounts (id UUID PRIMARY KEY);

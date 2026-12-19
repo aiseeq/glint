@@ -9,7 +9,7 @@ import (
 
 func TestRestrictingReferencesAndUniqueConflicts(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE tariffs (
     id SERIAL PRIMARY KEY,

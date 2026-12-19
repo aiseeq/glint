@@ -1,6 +1,7 @@
 package dbrules
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -34,15 +35,16 @@ func init() {
 // does not stamp it. A <stage>_at column belongs to the status of the same
 // name when an UPDATE sets them together, or a read compares it while fixing
 // that status. A write whose status comes from a parameter counts unless
-// every caller passes another status.
-func NewStatusWriteSkipsStageTimestampRule() *patternkit.TypedFuncRule {
+// every caller passes another status. A column a BEFORE UPDATE trigger of the
+// migrations sets with the status is not missing from any write.
+func NewStatusWriteSkipsStageTimestampRule() *StatusWriteSkipsStageTimestampRule {
 	rule := &patternkit.TypedFuncRule{
 		BaseRule: rules.NewBaseRule(
 			"status-write-skips-stage-timestamp",
 			"patterns",
 			"Detects an UPDATE that can set a status without the <status>_at column another write path sets with it, and a read selecting that status by the column — the rows written here keep it NULL",
 			core.SeverityMedium,
-		),
+		).DeclareSettings(migrationSettingSpec()),
 		Suggestion: "Stamp the column wherever the status is written (CASE WHEN $n = 'COMPLETED' AND completed_at IS NULL THEN NOW() ELSE completed_at END), or select by a column every path sets",
 	}
 	rule.ProjectPrecheck = func(decls map[*types.Func]patternkit.TypedFuncDecl) bool {
@@ -52,7 +54,34 @@ func NewStatusWriteSkipsStageTimestampRule() *patternkit.TypedFuncRule {
 		index := newStageIndex(decls)
 		return index.skippedStamps
 	}
-	return rule
+	return &StatusWriteSkipsStageTimestampRule{TypedFuncRule: rule}
+}
+
+// StatusWriteSkipsStageTimestampRule is the rule
+// NewStatusWriteSkipsStageTimestampRule creates.
+type StatusWriteSkipsStageTimestampRule struct {
+	*patternkit.TypedFuncRule
+}
+
+// AnalyzeGoProject checks the project's writes knowing the triggers of its
+// migrations. Migrations that do not load (the schema rules report them) are
+// taken for no triggers.
+func (r *StatusWriteSkipsStageTimestampRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%s: nil Go project context", r.Name())
+	}
+	schema, err := patternkit.LoadSchema(ctx.ProjectRoot, r.BaseRule)
+	var migrationErr *sqlschema.MigrationError
+	if err != nil && !errors.As(err, &migrationErr) {
+		return nil, fmt.Errorf("list migrations: %w", err)
+	}
+	run := *r.TypedFuncRule
+	run.ForProject = func(decls map[*types.Func]patternkit.TypedFuncDecl) func(patternkit.FuncScope, *ast.FuncDecl) []patternkit.FuncFinding {
+		index := newStageIndex(decls)
+		index.schema = schema
+		return index.skippedStamps
+	}
+	return run.AnalyzeGoProject(ctx)
 }
 
 // NewTerminalTimestampOverwrittenRule creates the rule that detects a
@@ -169,6 +198,8 @@ type stageIndex struct {
 	writes map[string][]stageWrite
 	// calls are the static calls of the project, by callee.
 	calls map[*types.Func][]patternkit.FuncCallSite
+	// schema is what the migrations leave, nil when it is not known.
+	schema *sqlschema.Schema
 }
 
 func newStageIndex(decls map[*types.Func]patternkit.TypedFuncDecl) *stageIndex {
@@ -544,7 +575,7 @@ func (index *stageIndex) skippedStamps(scope patternkit.FuncScope, fn *ast.FuncD
 		stamps := index.stamps[write.update.Table]
 		var skipped []string
 		for _, column := range slices.Sorted(maps.Keys(stamps)) {
-			if _, ok := write.update.Assignment(column); !ok && index.mayWrite(write, stamps[column]) {
+			if _, ok := write.update.Assignment(column); !ok && index.mayWrite(write, stamps[column]) && !index.schema.SetByTriggerOnUpdate(write.update.Table, "status", column) {
 				skipped = append(skipped, column)
 			}
 		}
@@ -566,6 +597,9 @@ func (index *stageIndex) skippedStamps(scope patternkit.FuncScope, fn *ast.FuncD
 			reads = sqlschema.StageReads(literal.Bare)
 		}
 		for _, read := range reads {
+			if index.schema.SetByTriggerOnUpdate(read.Table, "status", read.Column) {
+				continue
+			}
 			if writer := index.skippingWriter(read.Table, read.Status); writer != "" {
 				findings = append(findings, patternkit.FuncFinding{Node: sqlPosNode(literal.PosAt(read.Offset)), Message: fmt.Sprintf(
 					"The read takes %s rows by %s while %s sets %s without stamping it — those rows have NULL there and the comparison never matches them",

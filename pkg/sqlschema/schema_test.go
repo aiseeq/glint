@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func writeMigrations(t *testing.T, root string, files map[string]string) {
+func putMigrationFiles(t *testing.T, root string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {
 		path := filepath.Join(root, name)
@@ -23,7 +23,7 @@ func writeMigrations(t *testing.T, root string, files map[string]string) {
 // statement left them. Down migrations and test DDL are not the schema.
 func TestLoadFollowsMigrationsInOrder(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"storage/migrations/000001_init.up.sql": `
 CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,7 +89,7 @@ CREATE VIEW active_accounts AS SELECT id, email FROM accounts;
 // missing its tables would report every query against them.
 func TestLoadReportsUnparsableMigration(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/000001_init.up.sql": `CREATE TABLE users (id UUID PRIMARY KEY`,
 	})
 	_, err := Load(root, nil, true)
@@ -107,7 +107,7 @@ func TestLoadWithoutMigrations(t *testing.T) {
 // Configured directories replace the search.
 func TestLoadConfiguredDirectories(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"db/schema/001_init.up.sql":       `CREATE TABLE a (id INT);`,
 		"storage/migrations/001.up.sql":   `CREATE TABLE b (id INT);`,
 		"db/schema/002_more.sql":          `CREATE TABLE c (id INT);`,
@@ -132,7 +132,7 @@ func TestLoadConfiguredDirectories(t *testing.T) {
 // a database that had the table when the migration ran.
 func TestLoadAlterBeforeCreate(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_categories.up.sql":    "-- categories\n\nALTER TABLE conversations\n    ADD COLUMN category TEXT NOT NULL DEFAULT 'none';\nALTER TABLE conversations ADD CONSTRAINT category_check CHECK (category <> '');\nALTER TABLE IF EXISTS archive ADD COLUMN note TEXT;\n",
 		"migrations/002_conversations.up.sql": "CREATE TABLE conversations (id UUID PRIMARY KEY);\n",
 	})

@@ -136,3 +136,8 @@ func (r *SyncNewerWinsOnStampedTableRule) CacheInputs(root string) (string, erro
 func (r *TruncatedRandomIDAsUniqueNumberRule) CacheInputs(root string) (string, error) {
 	return patternkit.SchemaInputsHash(root, r.BaseRule)
 }
+
+// CacheInputs identifies the migration bytes used by the rule.
+func (r *StatusWriteSkipsStageTimestampRule) CacheInputs(root string) (string, error) {
+	return patternkit.SchemaInputsHash(root, r.BaseRule)
+}

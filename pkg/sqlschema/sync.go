@@ -46,7 +46,8 @@ func insideIf(body string, offset int) bool {
 	return depth > strings.Count(before, " ENDIF ")
 }
 
-// function records a trigger function that stamps a column of the new row.
+// function records what a trigger function sets in the new row: the column it
+// stamps with the current time, and every column it gives a value.
 func (s *Schema) function(stmt *pgquery.CreateFunctionStmt) {
 	name := qualifiedName(stmt.GetFuncname())
 	for _, option := range stmt.GetOptions() {
@@ -56,6 +57,10 @@ func (s *Schema) function(stmt *pgquery.CreateFunctionStmt) {
 		}
 		for _, item := range def.GetArg().GetList().GetItems() {
 			body := item.GetString_().GetSval()
+			if s.newRowFuncs == nil {
+				s.newRowFuncs = make(map[string]map[string]bool)
+			}
+			s.newRowFuncs[name] = newRowColumns(body)
 			if m := stampAssignment.FindStringSubmatchIndex(body); m != nil {
 				if s.stampFuncs == nil {
 					s.stampFuncs = make(map[string]stampFunc)
@@ -68,14 +73,17 @@ func (s *Schema) function(stmt *pgquery.CreateFunctionStmt) {
 	delete(s.stampFuncs, name)
 }
 
-// trigger marks the table of a BEFORE UPDATE trigger whose function stamps a
-// column of the new row.
+// trigger records a BEFORE UPDATE trigger of a table, and marks the table when
+// its function stamps a column of the new row.
 func (s *Schema) trigger(stmt *pgquery.CreateTrigStmt) {
-	stamp, ok := s.stampFuncs[qualifiedName(stmt.GetFuncname())]
-	if !ok || stmt.GetTiming()&triggerBefore == 0 || stmt.GetEvents()&triggerUpdate == 0 {
+	table := s.Table(stmt.GetRelation().GetRelname())
+	if table == nil || stmt.GetTiming()&triggerBefore == 0 || stmt.GetEvents()&triggerUpdate == 0 {
 		return
 	}
-	if table := s.Table(stmt.GetRelation().GetRelname()); table != nil {
+	if stmt.GetRow() {
+		table.addRowTrigger(stmt)
+	}
+	if stamp, ok := s.stampFuncs[qualifiedName(stmt.GetFuncname())]; ok {
 		table.stamped, table.stampConditional = stamp.column, stamp.conditional
 	}
 }

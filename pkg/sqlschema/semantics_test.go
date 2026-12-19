@@ -53,7 +53,7 @@ func TestUnorderedLimitsUniqueKey(t *testing.T) {
 func uniqueSchema(t *testing.T) *Schema {
 	t.Helper()
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE members (id UUID PRIMARY KEY, email TEXT NOT NULL, external_ref TEXT UNIQUE, org_id UUID, code TEXT, nickname TEXT,
     CONSTRAINT members_org_code UNIQUE (org_id, code));
@@ -147,7 +147,7 @@ func TestRowWrite(t *testing.T) {
 // session's zone from then on.
 func TestSessionDatesAfterTypeChange(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql":  `CREATE TABLE holdings (id UUID PRIMARY KEY, closed_at TIMESTAMP, opened_at TIMESTAMPTZ);`,
 		"migrations/002_zones.up.sql": `ALTER TABLE holdings ALTER COLUMN closed_at TYPE TIMESTAMPTZ USING closed_at AT TIME ZONE 'UTC';`,
 		"migrations/003_naive.up.sql": `ALTER TABLE holdings ALTER COLUMN opened_at SET DATA TYPE TIMESTAMP;`,
@@ -164,7 +164,7 @@ func TestSessionDatesAfterTypeChange(t *testing.T) {
 // branch shows 'done' whatever the table holds.
 func TestConstantColumns(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE payouts (id UUID PRIMARY KEY, account_id UUID, kind TEXT, state TEXT, receipt TEXT);
 CREATE TABLE payout_requests (id UUID PRIMARY KEY, account_id UUID, kind TEXT, state TEXT);
@@ -211,7 +211,7 @@ CREATE TEMP TABLE roles (member_id UUID);`
 // FIFO consumer takes them in an order that changes with the plan.
 func TestDateOnlyOrders(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE cohorts (id UUID PRIMARY KEY, account_id UUID NOT NULL, event_date DATE NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE daily (account_id UUID NOT NULL, day DATE NOT NULL, amount NUMERIC, UNIQUE (account_id, day));`,

@@ -11,7 +11,7 @@ import (
 // under its own name or the one PostgreSQL makes, until a migration drops it.
 func TestValueChecks(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE items (
     id UUID PRIMARY KEY,
@@ -48,7 +48,7 @@ ALTER TABLE items DROP CONSTRAINT items_score_check;
 // BETWEEN keeps its bounds.
 func TestValueCheckRange(t *testing.T) {
 	root := t.TempDir()
-	writeMigrations(t, root, map[string]string{
+	putMigrationFiles(t, root, map[string]string{
 		"migrations/001_init.up.sql": `CREATE TABLE scores (id INT PRIMARY KEY, score SMALLINT CHECK (score BETWEEN 1 AND 10));`,
 	})
 	schema, err := Load(root, nil, true)

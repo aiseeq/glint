@@ -42,6 +42,9 @@ type Schema struct {
 	// stampFuncs are the trigger functions that set a column of the new row
 	// to the current time (NEW.updated_at = NOW()), by function name.
 	stampFuncs map[string]stampFunc
+	// newRowFuncs are, by function name, the columns of the new row a trigger
+	// function gives a value.
+	newRowFuncs map[string]map[string]bool
 	// file and text are the migration being applied.
 	file, text string
 }
@@ -77,6 +80,8 @@ type Table struct {
 	// (a changed status): a write that leaves the condition false keeps its
 	// own value.
 	stampConditional bool
+	// triggers are the triggers that run before an UPDATE writes a row.
+	triggers []rowTrigger
 }
 
 // partialKey is a unique index with a WHERE: no two rows the predicate
@@ -391,6 +396,7 @@ func (s *Schema) With(statements []string) *Schema {
 	clone := &Schema{tables: make(map[string]*Table)}
 	if s != nil {
 		maps.Copy(clone.tables, s.tables)
+		clone.newRowFuncs = s.newRowFuncs
 	}
 	for _, sql := range statements {
 		result, ok := parse(sql)
@@ -784,6 +790,16 @@ func (s *Schema) drop(stmt *pgquery.DropStmt) {
 				name := items[len(items)-1].GetString_().GetSval()
 				for _, table := range s.tables {
 					table.dropUnique(name)
+				}
+			}
+		}
+		return
+	case pgquery.ObjectType_OBJECT_TRIGGER:
+		// The object is the table's name, qualified or not, and the trigger's.
+		for _, object := range stmt.GetObjects() {
+			if items := object.GetList().GetItems(); len(items) > 1 {
+				if table := s.Table(qualifiedName(items[:len(items)-1])); table != nil {
+					table.dropTrigger(qualifiedName(items))
 				}
 			}
 		}
