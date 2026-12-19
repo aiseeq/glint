@@ -187,6 +187,7 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"options":                {rc, `. -p lib env.sh`, "bin/env.sh"},
 		"backslash in quotes":    {rc, `. "./a\b.sh"`, `bin/a\b.sh`},
 		"escapes in quotes":      {rc, `. ./"my\$\\env.sh"`, `bin/my$\env.sh`},
+		"quoted option":          {rc, `. "--" env.sh`, "bin/env.sh"},
 		"escaped command":        {rc, `\. ./env.sh`, "bin/env.sh"},
 		"no blank before":        {rc, `case "$1" in *)source ./env.sh;; esac`, "bin/env.sh"},
 		"continued command":      {rc, "source\\\n ./env.sh", "bin/env.sh"},
@@ -295,7 +296,7 @@ func TestShellcheckCacheFollowsTheScriptsDirectory(t *testing.T) {
 	assert.Equal(t, []string{"medium bin/run.sh:3 SC2154"}, shellcheckFindings(t, root, "bin/run.sh"))
 }
 
-// The same texts at other places are another input.
+// The same text under another name is another input.
 func TestShellcheckCacheTellsTheNamesOfFilesApart(t *testing.T) {
 	root := shellcheckProject(t, map[string]string{
 		".shellcheckrc": "external-sources=true\nsource-path=a\nsource-path=b\n",
@@ -304,8 +305,22 @@ func TestShellcheckCacheTellsTheNamesOfFilesApart(t *testing.T) {
 		"b/env.sh":      "target=prod\n",
 	})
 	require.Equal(t, []string{"medium run.sh:4 SC2154"}, shellcheckFindings(t, root, "run.sh"))
-	require.NoError(t, os.Rename(filepath.Join(root, "b", "env.sh"), filepath.Join(root, "a", "lib.sh")))
+	require.NoError(t, os.Rename(filepath.Join(root, "b", "env.sh"), filepath.Join(root, "b", "lib.sh")))
 	assert.Empty(t, shellcheckFindings(t, root, "run.sh"))
+}
+
+// A directive's source-path is searched for its own command only: a file moved
+// there is no longer found for the others.
+func TestShellcheckCacheTellsThePlacesOfFilesApart(t *testing.T) {
+	root := shellcheckProject(t, map[string]string{
+		".shellcheckrc": "external-sources=true\n",
+		"run.sh":        "#!/bin/bash\n. ./env.sh\n# shellcheck source-path=lib\n. ./other.sh\necho \"$target\"\n",
+		"env.sh":        "target=prod\n",
+		"lib/other.sh":  "other=prod\n",
+	})
+	require.Empty(t, shellcheckFindings(t, root, "run.sh"))
+	require.NoError(t, os.Rename(filepath.Join(root, "env.sh"), filepath.Join(root, "lib", "env.sh")))
+	assert.Equal(t, []string{"medium run.sh:5 SC2154"}, shellcheckFindings(t, root, "run.sh"))
 }
 
 // A pipe or a device a script sources is not read: it may have no end.

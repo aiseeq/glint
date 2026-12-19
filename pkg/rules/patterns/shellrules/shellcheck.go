@@ -293,16 +293,17 @@ func sourcedNames(content string) (names, places []string, ok bool) {
 			return true
 		}
 		args := call.Args[1:]
-		switch {
-		case len(args) > 2 && args[0].Lit() == "-p":
+		if len(args) == 0 {
+			return true
+		}
+		switch option, _ := wordValue(args[0]); {
+		case len(args) > 2 && option == "-p":
 			args = args[2:]
-		case len(args) > 1 && args[0].Lit() == "--":
+		case len(args) > 1 && option == "--":
 			args = args[1:]
 		}
-		if len(args) > 0 {
-			if name := followedName(args[0]); name != "" {
-				names = append(names, name)
-			}
+		if name := followedName(args[0]); name != "" {
+			names = append(names, name)
 		}
 		return true
 	})
