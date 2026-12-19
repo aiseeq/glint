@@ -354,7 +354,7 @@ func tsCalendarKey(key string) bool {
 // inlineCalendarLines reports calls only when their receiver's Date type is
 // established from a declaration, construction, or resolved function result.
 func (l *tsLibrary) inlineCalendarLines(s *tsSource, path string, covered []tsFunc) []int {
-	if !s.inlineCalendarUsable() {
+	if !s.hasCalendarExpression() || !s.inlineCalendarUsable() {
 		return nil
 	}
 	s.prepareCalendarScopes()
@@ -630,6 +630,17 @@ func (l *tsLibrary) calendarImportIsDate(path, module, name string, sources map[
 	}
 	for _, f := range other.funcs {
 		if f.exported && f.name == name && other.exportedDateFunction(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCalendarExpression tells whether the file holds the expression at all:
+// a file without one needs no scopes and no imports resolved.
+func (s *tsSource) hasCalendarExpression() bool {
+	for i := range s.toks {
+		if s.calendarExpression(i) {
 			return true
 		}
 	}
