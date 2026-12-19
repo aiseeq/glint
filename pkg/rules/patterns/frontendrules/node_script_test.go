@@ -5821,7 +5821,7 @@ export function cartTotal(items: Item[]) {
     "vite": "^5.4.0",
     "typescript": "^5.5.0"
   }
-}`}, nil, "const isTick = (s: string) => /`/.test(s)\nexport const doc = `\nimport fs from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
+}`}, []int{7}, "const isTick = (s: string) => /`/.test(s)\nexport const doc = `\nimport fs from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
 		{"q_b11_block_comment_backtick_snippet", "src/lib/cart.ts", nil, map[string]string{"": `{
   "private": true,
   "type": "module",
@@ -7292,7 +7292,7 @@ export function cartTotal(items: Item[]) {
     "typescript": "^5.6.0"
   }
 }
-`}, nil, "import { a } from './a'\nconst tick = (s: string) => /`/.test(s)\nconst help = `\nimport { readFileSync } from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
+`}, []int{8}, "import { a } from './a'\nconst tick = (s: string) => /`/.test(s)\nconst help = `\nimport { readFileSync } from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
 		{"t_b17_paren_regex_quote_then_import_line src/lib/a.ts", "src/lib/a.ts", nil, map[string]string{"": `{
   "private": true,
   "type": "module",
@@ -8769,7 +8769,7 @@ export function cartTotal(items: Item[]) {
     "typescript": "^5.6.0"
   }
 }
-`}, nil, "const f = () => /`/\nimport { a } from './a'\nconst s = `\nimport fs from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
+`}, []int{8}, "const f = () => /`/\nimport { a } from './a'\nconst s = `\nimport fs from 'node:fs'\n`\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
 		{"k_b18_html_close_comment_cjs src/lib/a.js", "src/lib/a.js", nil, map[string]string{"": `{
   "private": true,
   "type": "module",
@@ -8864,7 +8864,7 @@ module.exports = { cartTotal };
     "typescript": "^5.6.0"
   }
 }
-`}, []int{6}, "import { a } from './a' /* \u2028 */\n// \u2029 `\nconst s = 1\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
+`}, nil, "import { a } from './a' /* \u2028 */\n// \u2029 `\nconst s = 1\ntype Item = { amount: string };\nexport function cartTotal(items: Item[]) {\n  const total = items.reduce((acc, it) => acc + parseFloat(it.amount), 0);\n  return total;\n}\n"},
 		{"k_b21_import_with_cr_in_line_comment_inside src/lib/a.ts", "src/lib/a.ts", nil, map[string]string{"": `{
   "private": true,
   "type": "module",
