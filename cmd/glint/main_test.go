@@ -891,6 +891,31 @@ func TestScopedGoRunKeepsDeadConfigExceptionFinding(t *testing.T) {
 	}
 }
 
+// A dead exception is a finding like any other: it fails the run when its
+// severity reaches the fail_on of the configuration that declares it.
+func TestDeadConfigExceptionFailsRunByFailOn(t *testing.T) {
+	for failOn, failing := range map[string]bool{"medium": true, "high": false} {
+		root := t.TempDir()
+		for path, contents := range map[string]string{
+			"go.mod":      "module example.com/check\n\ngo 1.24\n",
+			"sample.go":   "package check\n",
+			".glint.yaml": "version: 1\nsettings:\n  fail_on: " + failOn + "\ncategories:\n  patterns:\n    rules:\n      error-string:\n        exceptions:\n          - file: missing.go\n            reason: no matching source file\n",
+		} {
+			if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := mainSubprocess(t, []string{"-C", root, "check"})
+		output, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(output), "dead-config-exception") {
+			t.Fatalf("fail_on %s: no dead-config-exception in the report:\n%s", failOn, output)
+		}
+		if got := cmd.ProcessState.ExitCode(); (got == 1) != failing || got > 1 {
+			t.Errorf("fail_on %s: exit %d, want failure %v\n%s", failOn, got, failing, output)
+		}
+	}
+}
+
 // A tolerated load in which no package type-checks — a lone Go file outside
 // any module — leaves the project rules nothing typed to analyze: every rule
 // reports nothing instead of failing the run.

@@ -9,6 +9,20 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
+// The library is known under any major version of its module.
+func TestJWTParseValidationKnowsMajorVersions(t *testing.T) {
+	for _, importPath := range []string{
+		"github.com/golang-jwt/jwt", "github.com/golang-jwt/jwt/v4", "github.com/golang-jwt/jwt/v5",
+		"github.com/dgrijalva/jwt-go", "github.com/dgrijalva/jwt-go/v4", "github.com/form3tech-oss/jwt-go",
+	} {
+		code := "package auth\n\nimport \"" + importPath + "\"\n\n" + `func parse(value, secret string) (*jwt.Token, error) {
+	return jwt.Parse(value, func(token *jwt.Token) (any, error) { return []byte(secret), nil })
+}
+`
+		assert.Equal(t, []int{6}, ruleLines(t, NewJWTParseValidationRule(), code), importPath)
+	}
+}
+
 // A key function that returns the key without looking at the algorithm the
 // token names lets the token choose how it is verified.
 func TestJWTParseValidationReportsUncheckedAlgorithm(t *testing.T) {

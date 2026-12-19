@@ -678,9 +678,11 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 			rulesRun[rule.Name()] = struct{}{}
 		}
 	}
-	if err := addDeadExceptions(&findings, deadRule, deadCheckConfigs); err != nil {
+	deadFailed, err := addDeadExceptions(&findings, deadRule, deadCheckConfigs)
+	if err != nil {
 		return err
 	}
+	failed = failed || deadFailed
 	stats.RulesRun = len(rulesRun)
 	stats.RulesPanicked = panics.rules()
 	// Overlapping roots (./backend and ./backend/auth) walk the same file twice.
@@ -805,38 +807,44 @@ func staleSuppressions(enabledRules []rules.Rule, run deadcode.StaleSuppressionR
 }
 
 // addDeadExceptions reports the exceptions of each configuration that match
-// no file under its directory, named relative to the working directory.
-func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) error {
+// no file under its directory, named relative to the working directory. failed
+// is set when one is at or above the fail_on of its configuration.
+func addDeadExceptions(findings *checkFindings, rule *deadcode.DeadConfigExceptionRule, configs map[string]*core.Config) (failed bool, err error) {
 	if len(configs) == 0 {
-		return nil
+		return false, nil
 	}
 	// The roots are resolved through symlinks (resolvePath), so is the
 	// directory the names are relative to.
 	cwd, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("resolve working directory: %w", err)
+		return false, fmt.Errorf("resolve working directory: %w", err)
 	}
 	base, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
-		return fmt.Errorf("resolve working directory %s: %w", cwd, err)
+		return false, fmt.Errorf("resolve working directory %s: %w", cwd, err)
 	}
 	for _, path := range slices.Sorted(maps.Keys(configs)) {
 		cfg := configs[path]
 		files, err := cfg.ConfigFiles()
 		if err != nil {
-			return err
+			return false, err
 		}
 		violations, err := rule.CheckConfig(cfg, files, base)
 		if err != nil {
-			return err
+			return false, err
 		}
 		minSeverity, err := cfg.GetMinSeverity()
 		if err != nil {
-			return err
+			return false, err
 		}
-		findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
+		issues := findings.addShown(base, core.ViolationList(violations).BySeverity(minSeverity))
+		failOn, err := cfg.GetFailOn()
+		if err != nil {
+			return false, err
+		}
+		failed = failed || issues.AnyAtLeast(failOn)
 	}
-	return nil
+	return failed, nil
 }
 
 // errFindingsReported signals that the analysis itself succeeded but reported

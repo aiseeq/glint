@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -42,12 +43,11 @@ func NewDeterministicUUIDRule() *DeterministicUUIDRule {
 	}
 }
 
-// nameBasedUUIDFuncs lists, per UUID library, the constructors that derive
-// the UUID from a name.
+// nameBasedUUIDFuncs lists, per UUID library (its module path without a major
+// version), the constructors that derive the UUID from a name.
 var nameBasedUUIDFuncs = map[string][]string{
 	"github.com/google/uuid":    {"NewSHA1", "NewMD5", "NewHash"},
 	"github.com/gofrs/uuid":     {"NewV3", "NewV5"},
-	"github.com/gofrs/uuid/v5":  {"NewV3", "NewV5"},
 	"github.com/satori/go.uuid": {"NewV3", "NewV5"},
 }
 
@@ -101,7 +101,12 @@ func (r *DeterministicUUIDRule) analyze(ctx *core.FileContext, info *types.Info)
 
 // computedUUID reports whether the call derives a UUID from a name or a hash.
 func (r *DeterministicUUIDRule) computedUUID(file *ast.File, info *types.Info, call *ast.CallExpr, hashes map[string]bool) (string, bool) {
-	for pkgPath, constructors := range nameBasedUUIDFuncs {
+	for _, spec := range file.Imports {
+		pkgPath := strings.Trim(spec.Path.Value, "`\"")
+		constructors, known := nameBasedUUIDFuncs[helpers.WithoutMajorVersion(pkgPath)]
+		if !known {
+			continue
+		}
 		if patternkit.IsPackageFuncCall(file, info, call, pkgPath, constructors...) {
 			return "Name-based UUID computed from input — use real UUID from DB", true
 		}

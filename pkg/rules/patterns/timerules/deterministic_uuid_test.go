@@ -25,6 +25,7 @@ var uuidModuleFiles = map[string]string{
 go 1.24
 
 require (
+	github.com/gofrs/uuid/v3 v3.1.2
 	github.com/gofrs/uuid/v5 v5.0.0
 	github.com/google/uuid v1.6.0
 )
@@ -32,6 +33,8 @@ require (
 replace github.com/google/uuid => ./third_party/googleuuid
 
 replace github.com/gofrs/uuid/v5 => ./third_party/gofrsuuid
+
+replace github.com/gofrs/uuid/v3 => ./third_party/gofrsuuidv3
 `,
 	"third_party/googleuuid/go.mod": "module github.com/google/uuid\n\ngo 1.24\n",
 	"third_party/googleuuid/uuid.go": `package uuid
@@ -49,6 +52,16 @@ func (u UUID) String() string                    { return "" }
 `,
 	"third_party/gofrsuuid/go.mod": "module github.com/gofrs/uuid/v5\n\ngo 1.24\n",
 	"third_party/gofrsuuid/uuid.go": `package uuid
+
+type UUID [16]byte
+
+var NamespaceURL UUID
+
+func NewV4() (UUID, error)            { return UUID{}, nil }
+func NewV5(ns UUID, name string) UUID { return UUID{} }
+`,
+	"third_party/gofrsuuidv3/go.mod": "module github.com/gofrs/uuid/v3\n\ngo 1.24\n",
+	"third_party/gofrsuuidv3/uuid.go": `package uuid
 
 type UUID [16]byte
 
@@ -114,6 +127,17 @@ func accountID(email string) (string, error) {
 			code: `package ids
 
 import "github.com/gofrs/uuid/v5"
+
+func accountID(email string) uuid.UUID {
+	return uuid.NewV5(uuid.NamespaceURL, email)
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "gofrs NewV5 of the module at v3",
+			code: `package ids
+
+import "github.com/gofrs/uuid/v3"
 
 func accountID(email string) uuid.UUID {
 	return uuid.NewV5(uuid.NamespaceURL, email)

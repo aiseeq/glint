@@ -12,18 +12,13 @@ import (
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
-	"golang.org/x/mod/module"
 )
 
 // isAkitProcPath reports the package proc of the module akit of any major
 // version: projects move from akit to akit/v2 one by one.
 func isAkitProcPath(path string) bool {
 	root, ok := strings.CutSuffix(path, "/proc")
-	if !ok {
-		return false
-	}
-	base, _, ok := module.SplitPathVersion(root)
-	return ok && base == "github.com/aiseeq/akit"
+	return ok && helpers.WithoutMajorVersion(root) == "github.com/aiseeq/akit"
 }
 
 type processSignalKind uint8

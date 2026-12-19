@@ -3,7 +3,6 @@ package security
 import (
 	"go/ast"
 	"go/token"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,10 +48,10 @@ func NewJWTParseValidationRule() *JWTParseValidationRule {
 	}
 }
 
-// jwtImportPaths are the JWT libraries whose Parse leaves these checks to the caller.
+// jwtImportPaths are the JWT libraries whose Parse leaves these checks to the
+// caller, by module path without a major version.
 var jwtImportPaths = map[string]bool{
-	"github.com/golang-jwt/jwt": true, "github.com/golang-jwt/jwt/v4": true, "github.com/golang-jwt/jwt/v5": true,
-	"github.com/dgrijalva/jwt-go": true, "github.com/form3tech-oss/jwt-go": true,
+	"github.com/golang-jwt/jwt": true, "github.com/dgrijalva/jwt-go": true, "github.com/form3tech-oss/jwt-go": true,
 }
 
 // keySetWord names a key picked from a set: a key id, a JWKS.
@@ -112,17 +111,13 @@ func (r *JWTParseValidationRule) AnalyzeFile(ctx *core.FileContext) []*core.Viol
 // jwtPackageName returns the name a file imports a JWT library under.
 func jwtPackageName(file *ast.File) string {
 	for _, spec := range file.Imports {
-		importPath := strings.Trim(spec.Path.Value, "`\"")
-		if !jwtImportPaths[importPath] {
+		if !jwtImportPaths[helpers.WithoutMajorVersion(strings.Trim(spec.Path.Value, "`\""))] {
 			continue
 		}
 		if spec.Name != nil {
 			return spec.Name.Name
 		}
-		if base := path.Base(importPath); base != "v4" && base != "v5" && base != "jwt-go" {
-			return base
-		}
-		return "jwt"
+		return "jwt" // the name of the package in every one of them
 	}
 	return ""
 }

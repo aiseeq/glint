@@ -89,10 +89,10 @@ func mintsRandom(info *types.Info, call *ast.CallExpr) bool {
 	if fn == nil || fn.Pkg() == nil {
 		return false
 	}
-	switch fn.Pkg().Path() {
+	switch helpers.WithoutMajorVersion(fn.Pkg().Path()) {
 	case "github.com/google/uuid", "github.com/gofrs/uuid":
 		return fn.Name() == "New" || fn.Name() == "NewString" || fn.Name() == "NewRandom" || fn.Name() == "NewV4" || fn.Name() == "NewV7"
-	case "math/rand", "math/rand/v2":
+	case "math/rand":
 		return true
 	}
 	return false
@@ -187,14 +187,17 @@ func statusGuardedBefore(body *ast.BlockStmt, node ast.Node) bool {
 	return false
 }
 
-// formatsValue reports a call that only puts its arguments into text
-// (fmt.Sprintf, strings.Join): the value goes on to where its result goes.
+// formatsValue reports a call that only hands its arguments on, put into text
+// (fmt.Sprintf, strings.Join) or as they are (uuid.Must): the value goes on to
+// where its result goes.
 func formatsValue(info *types.Info, call *ast.CallExpr) bool {
 	fn := patternkit.StaticFunc(info, call)
 	if fn == nil || fn.Pkg() == nil {
 		return false
 	}
-	switch fn.Pkg().Path() {
+	switch helpers.WithoutMajorVersion(fn.Pkg().Path()) {
+	case "github.com/google/uuid", "github.com/gofrs/uuid":
+		return fn.Name() == "Must"
 	case "fmt":
 		return strings.HasPrefix(fn.Name(), "Sprint")
 	case "strings":

@@ -1,7 +1,9 @@
 package httprules
 
 import (
+	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules"
@@ -9,6 +11,7 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/module"
 )
 
 // uuidStub is the part of github.com/google/uuid the tests call.
@@ -35,6 +38,50 @@ func keyedFindings(t *testing.T, rule rules.GoProjectRule, files map[string]stri
 	violations, err := rule.AnalyzeGoProject(rulestest.Project(t, all))
 	require.NoError(t, err)
 	return patterntest.FoundLines(violations)
+}
+
+// uuid.Must hands on the UUID it is given, so a reference minted through it is
+// random too; gofrs/uuid is imported under its major version from v3 on.
+func TestRetryKeyMintedPerAttemptThroughMust(t *testing.T) {
+	const bulk = `package bulk
+
+import "%s"
+
+type Row struct{ Num int }
+
+func Mutate(row Row, txnRef string) {}
+
+func Convert(rows []Row) {
+	for _, row := range rows {
+		Mutate(row, uuid.Must(uuid.%s()).String())
+	}
+}
+`
+	for module, mint := range map[string]string{
+		"github.com/google/uuid":   "NewRandom",
+		"github.com/gofrs/uuid":    "NewV4",
+		"github.com/gofrs/uuid/v3": "NewV4",
+		"github.com/gofrs/uuid/v5": "NewV4",
+	} {
+		assert.Equal(t, []string{"bulk/bulk.go:11"}, keyedFindings(t, NewRetryKeyMintedPerAttemptRule(), map[string]string{
+			"go.mod": "module example.com/rulestest\n\ngo 1.24\n\n" +
+				"replace " + module + " => ./third_party/uuid\n\nrequire " + module + " " + moduleVersion(module) + "\n",
+			"third_party/uuid/go.mod": "module " + module + "\n\ngo 1.24\n",
+			"third_party/uuid/uuid.go": "package uuid\n\ntype UUID [16]byte\n\n" +
+				"func " + mint + "() (UUID, error)       { return UUID{}, nil }\n" +
+				"func Must(u UUID, err error) UUID { return u }\nfunc (u UUID) String() string     { return \"\" }\n",
+			"bulk/bulk.go": fmt.Sprintf(bulk, module, mint),
+		}), module)
+	}
+}
+
+// moduleVersion returns a version go.mod accepts for a module path.
+func moduleVersion(modulePath string) string {
+	_, major, _ := module.SplitPathVersion(modulePath)
+	if major == "" {
+		return "v1.0.0"
+	}
+	return strings.TrimPrefix(major, "/") + ".0.0"
 }
 
 // A reference minted fresh for every row of a batch differs on every attempt:
