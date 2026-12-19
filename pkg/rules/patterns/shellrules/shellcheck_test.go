@@ -197,6 +197,8 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"configured file":        {"external-sources=true\nsource=lib/env.sh\n", `. "$FILE"`, "lib/env.sh"},
 		"absolute in the root":   {rc, `. /lib9/env.sh`, "lib9/env.sh"},
 		"absolute in a place":    {"external-sources=true\nsource-path=rootfs\n", `. /lib9/env.sh`, "rootfs/lib9/env.sh"},
+		"absolute":               {rc, `. BASE/shared/env.sh`, "../shared/env.sh"},
+		"absolute place":         {"external-sources=true\nsource-path=BASE/shared\n", `. env.sh`, "../shared/env.sh"},
 		"outside the project":    {rc, `. ../../shared/env.sh`, "../shared/env.sh"},
 		"place outside":          {"external-sources=true\nsource-path=../shared\n", `. env.sh`, "../shared/env.sh"},
 		"out of a place":         {"external-sources=true\nsource-path=bin\n", `. ../lib/env.sh`, "lib/env.sh"},
@@ -205,10 +207,11 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"project root":           {rc, `. "$ROOT/lib/env.sh"`, "lib/env.sh"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := filepath.Join(shellcheckProject(t, nil), "project")
+			base := shellcheckProject(t, nil)
+			root := filepath.Join(base, "project")
 			for file, content := range map[string]string{
-				".shellcheckrc": tc.rc,
-				"bin/run.sh":    "#!/bin/bash\n" + tc.source + "\necho \"$target\"\n",
+				".shellcheckrc": strings.ReplaceAll(tc.rc, "BASE", base),
+				"bin/run.sh":    "#!/bin/bash\n" + strings.ReplaceAll(tc.source, "BASE", base) + "\necho \"$target\"\n",
 				tc.file:         "#!/bin/bash\n# shellcheck disable=SC2034\ntarget=prod\n",
 			} {
 				patterntest.WriteProjectFile(t, root, file, content)
