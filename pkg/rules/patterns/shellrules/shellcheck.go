@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -122,9 +123,12 @@ func (r *ShellcheckRule) check(ctx *core.FileContext) ([]shellcheckComment, erro
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := shellcheckInputs(ctx)
+	inputs, known, err := r.inputs(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !known {
+		return r.run(ctx)
 	}
 	key := toolcache.Key(append([][]byte{[]byte(version), []byte(ctx.RelPath), ctx.Content}, inputs...)...)
 	var comments []shellcheckComment
@@ -135,13 +139,24 @@ func (r *ShellcheckRule) check(ctx *core.FileContext) ([]shellcheckComment, erro
 	if found {
 		return comments, nil
 	}
+	if comments, err = r.run(ctx); err != nil {
+		return nil, err
+	}
+	if err := shellcheckCache.Store(key, comments); err != nil {
+		return nil, err
+	}
+	return comments, nil
+}
+
+// run returns shellcheck's errors and warnings on the script.
+func (r *ShellcheckRule) run(ctx *core.FileContext) ([]shellcheckComment, error) {
 	// From the project root, as a developer runs it: a source path
 	// relative to the working directory resolves the same way.
 	cmd := exec.Command(r.program, "--format=json1", "--severity=warning", ctx.Path)
 	cmd.Dir = ctx.ProjectRoot
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	// Exit status 1 means findings; anything else is a failure.
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
@@ -154,135 +169,238 @@ func (r *ShellcheckRule) check(ctx *core.FileContext) ([]shellcheckComment, erro
 		return nil, fmt.Errorf("read shellcheck output: %w", err)
 	}
 	// A sourced file's own findings belong to its own check.
-	comments = []shellcheckComment{}
+	comments := []shellcheckComment{}
 	for _, c := range report.Comments {
 		if c.File == ctx.Path {
 			comments = append(comments, c)
 		}
 	}
-	if err := shellcheckCache.Store(key, comments); err != nil {
-		return nil, err
-	}
 	return comments, nil
 }
 
-// sourceLine finds a file a script sources by a literal name, and the
-// name a shellcheck source= directive gives one.
-var sourceLine = regexp.MustCompile(`(?m)^\s*(?:(?:source|\.)\s+["']?([^"'\s;&|$` + "`" + `]+)|#\s*shellcheck\s+source=(\S+))`)
+var (
+	shellcheckDirective = regexp.MustCompile(`#\s*shellcheck\s.*`)
+	// sourceSetting is a source= or source-path= setting of a directive or an
+	// rc file.
+	sourceSetting = regexp.MustCompile(`\b(source|source-path)=(?:"([^"]*)"|'([^']*)'|(\S+))`)
+	// sourceWord is in every script that sources a file, and in others.
+	sourceWord = regexp.MustCompile(`source|\.[\s\\]`)
+)
 
-// maxSourceDepth bounds how far sourced files are followed.
-const maxSourceDepth = 4
-
-// shellcheckInputs returns the contents of everything besides the script
-// that shellcheck reads for it: the .shellcheckrc files that apply and the
-// files the script sources, followed as shellcheck follows them, from the
-// script's directory and from the project root. Their names are relative to
-// the root, so the same tree in another worktree has the same inputs.
-func shellcheckInputs(ctx *core.FileContext) ([][]byte, error) {
-	// shellcheck looks for .shellcheckrc from the file a symlink leads to.
-	script, err := filepath.EvalSymlinks(ctx.Path)
+// inputs returns everything besides the script that shellcheck may read for it:
+// its configuration, and what is at each place shellcheck looks for a file the
+// script sources, directly or through others. Those places are the project
+// root, where shellcheck runs, and every source-path, in which SCRIPTDIR is the
+// directory of the script and not of the file that sources. Places and names
+// are keyed as they are written, so the same tree in another worktree has the
+// same inputs. known is false when shellcheck may read a file these leave out.
+func (r *ShellcheckRule) inputs(ctx *core.FileContext) (inputs [][]byte, known bool, err error) {
+	if os.Getenv("SHELLCHECK_OPTS") != "" {
+		return nil, false, nil // it may name an rc file and search directories
+	}
+	config, err := shellcheckConfig(ctx.Path)
 	if err != nil {
-		return nil, fmt.Errorf("resolve the script: %w", err)
+		return nil, false, err
 	}
-	rcFiles, err := shellcheckRCFiles(filepath.Dir(script))
-	if err != nil {
-		return nil, err
+	inputs = append(inputs, config)
+	var names []string
+	places := []string{""}
+	search := func(files, dirs []string) {
+		for _, file := range files {
+			names = append(names, file)
+			if filepath.IsAbs(file) { // shellcheck looks for it inside each place first
+				names = append(names, strings.TrimLeft(file, "/"))
+			}
+		}
+		places = append(places, dirs...)
 	}
-	var inputs [][]byte
-	add := func(path string, data []byte) error {
-		rel, err := filepath.Rel(ctx.ProjectRoot, path)
-		if err != nil {
-			return fmt.Errorf("name a file shellcheck reads from the project root: %w", err)
-		}
-		inputs = append(inputs, []byte(rel), data)
-		return nil
+	search(sourceSettings(string(config)))
+	follow := func(content []byte) bool {
+		files, dirs, ok := sourcedNames(string(content))
+		search(files, dirs)
+		return ok
 	}
-	for _, rc := range rcFiles {
-		data, err := readIfExists(rc)
-		if err != nil {
-			return nil, err
-		}
-		if data == nil {
-			continue // how many places there are depends on how deep the worktree lies
-		}
-		if err := add(rc, data); err != nil {
-			return nil, err
-		}
+	if !follow(ctx.Content) {
+		return nil, false, nil
 	}
-	seen := map[string]bool{ctx.Path: true}
-	var follow func(path string, content []byte, depth int) error
-	follow = func(path string, content []byte, depth int) error {
-		if depth == maxSourceDepth {
-			return nil
-		}
-		for _, m := range sourceLine.FindAllSubmatch(content, -1) {
-			name := string(m[1]) + string(m[2])
-			for _, candidate := range []string{filepath.Join(filepath.Dir(path), name), filepath.Join(ctx.ProjectRoot, name)} {
-				if filepath.IsAbs(name) {
-					candidate = name
-				}
-				if seen[candidate] {
+	// The files found add names and places, so the search goes on until it
+	// brings none; both come from the text of files, so they run out.
+	type lookup struct{ place, name string }
+	seen := map[lookup]bool{}
+	for searched := -1; searched < len(seen); {
+		searched = len(seen)
+		for _, place := range places {
+			for _, name := range names {
+				if seen[lookup{place, name}] {
 					continue
 				}
-				seen[candidate] = true
-				data, err := readIfExists(candidate)
-				if err != nil {
-					return err
+				seen[lookup{place, name}] = true
+				content, found := contentAt(searchedPath(ctx, place, name))
+				if !found {
+					continue
 				}
-				if err := add(candidate, data); err != nil {
-					return err
-				}
-				if data != nil {
-					if err := follow(candidate, data, depth+1); err != nil {
-						return err
-					}
+				inputs = append(inputs, []byte(place), []byte(name), content)
+				if !follow(content) {
+					return nil, false, nil
 				}
 			}
 		}
-		return nil
 	}
-	if err := follow(ctx.Path, ctx.Content, 0); err != nil {
-		return nil, err
-	}
-	return inputs, nil
+	return inputs, true, nil
 }
 
-// shellcheckRCFiles are the configuration files shellcheck may read for a
-// script in dir: .shellcheckrc in dir and every directory above it, and
-// the user's own.
-func shellcheckRCFiles(dir string) ([]string, error) {
-	var files []string
-	for {
-		files = append(files, filepath.Join(dir, ".shellcheckrc"))
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
+// searchedPath returns the path at which shellcheck looks for the name in a
+// source-path, or in the directory it runs in for the place "". The path is not
+// cleaned: .. after a symlink leads out of the directory the symlink names.
+func searchedPath(ctx *core.FileContext, place, name string) string {
+	path := name
+	if place != "" {
+		path = place + "/" + name
+	}
+	if rest, ok := strings.CutPrefix(path, "SCRIPTDIR/"); ok {
+		return filepath.Dir(ctx.Path) + "/" + rest
+	}
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return ctx.ProjectRoot + "/" + path
+}
+
+// sourcedNames returns the files a script asks shellcheck to follow, by the
+// names shellcheck looks for: those of source and . commands and of source=
+// directives, with the source-path values of its directives. ok is false for a
+// script outside the bash grammar that seems to source something.
+func sourcedNames(content string) (names, places []string, ok bool) {
+	for _, directive := range shellcheckDirective.FindAllString(content, -1) {
+		files, dirs := sourceSettings(directive)
+		names, places = append(names, files...), append(places, dirs...)
+	}
+	if !sourceWord.MatchString(content) {
+		return names, places, true
+	}
+	file := parseShellUnit(content)
+	if file == nil {
+		return nil, nil, false
+	}
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
 		}
-		dir = parent
+		if command, _ := wordValue(call.Args[0]); command != "source" && command != "." {
+			return true
+		}
+		// The file may follow options (-p PATH, --); a name that is not one
+		// costs a lookup.
+		for _, arg := range call.Args[1:] {
+			if name := followedName(arg); name != "" {
+				names = append(names, name)
+			}
+		}
+		return true
+	})
+	return names, places, true
+}
+
+// sourceSettings returns the source= and source-path= values in the text.
+func sourceSettings(text string) (files, dirs []string) {
+	for _, m := range sourceSetting.FindAllStringSubmatch(text, -1) {
+		if value := m[2] + m[3] + m[4]; m[1] == "source" {
+			files = append(files, value)
+		} else {
+			dirs = append(dirs, value)
+		}
+	}
+	return files, dirs
+}
+
+// followedName returns the name shellcheck looks for when a script sources the
+// word: shellcheck takes one expansion at its start followed by / for the
+// current directory, and does not follow a word with any other ("").
+func followedName(word *syntax.Word) string {
+	var parts []syntax.WordPart
+	for _, part := range word.Parts {
+		quoted, ok := part.(*syntax.DblQuoted)
+		switch {
+		case !ok || len(parts) > 0:
+			parts = append(parts, part)
+		default: // "$DIR/env.sh" starts with $DIR, and so does """$DIR/env.sh"
+			parts = append(parts, quoted.Parts...)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	prefix := ""
+	switch parts[0].(type) {
+	case *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
+	default:
+		prefix, parts = ".", parts[1:]
+	}
+	var name strings.Builder
+	for _, part := range parts {
+		word := &syntax.Word{Parts: []syntax.WordPart{part}}
+		text, ok := wordValue(word)
+		if !ok {
+			return ""
+		}
+		if quoted, ok := part.(*syntax.SglQuoted); ok && quoted.Dollar {
+			var err error
+			if text, err = expand.Literal(nil, word); err != nil {
+				return "" // $'…' holds nothing to expand
+			}
+		}
+		name.WriteString(text)
+	}
+	if prefix != "" && !strings.HasPrefix(name.String(), "/") {
+		return ""
+	}
+	return prefix + name.String()
+}
+
+// shellcheckConfig returns the content of the rc file shellcheck reads for the
+// script, nil without one: the nearest one in the directory of the file a
+// symlink leads to and those above it, then the user's own.
+func shellcheckConfig(script string) ([]byte, error) {
+	script, err := filepath.EvalSymlinks(script)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the script: %w", err)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("locate the user's .shellcheckrc: %w", err)
 	}
-	config, err := os.UserConfigDir()
+	userConfig, err := os.UserConfigDir()
 	if err != nil {
 		return nil, fmt.Errorf("locate the user's shellcheckrc: %w", err)
 	}
-	return append(files, filepath.Join(home, ".shellcheckrc"), filepath.Join(config, "shellcheckrc")), nil
+	var files []string
+	for dir, below := filepath.Dir(script), ""; dir != below; dir, below = filepath.Dir(dir), dir {
+		files = append(files, filepath.Join(dir, ".shellcheckrc"), filepath.Join(dir, "shellcheckrc"))
+	}
+	files = append(files, filepath.Join(home, ".shellcheckrc"), filepath.Join(userConfig, "shellcheckrc"))
+	for _, file := range files {
+		if content, found := contentAt(file); found {
+			return content, nil
+		}
+	}
+	return nil, nil
 }
 
-// readIfExists returns a file's content, or nil when there is no such
-// file: a missing file is part of the input too.
-func readIfExists(path string) ([]byte, error) {
+// contentAt returns the content of the file at the path; found is false where
+// shellcheck finds no file and looks on. What stands for the content of a file
+// that cannot be read, or that is a pipe or a device, says so.
+func contentAt(path string) (content []byte, found bool) {
 	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("look up a file shellcheck reads: %w", err)
+	if err != nil || info.IsDir() {
+		return nil, false
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil
+		return []byte(info.Mode().String()), true
 	}
-	return os.ReadFile(path)
+	content, err = os.ReadFile(path)
+	if err != nil {
+		return []byte(err.Error()), true
+	}
+	return content, true
 }
