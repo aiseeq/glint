@@ -294,6 +294,45 @@ func TestQuadraticLoopIgnoresSequentialFilters(t *testing.T) {
 	assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx))
 }
 
+// Repro from projectA: the scan in a condition is over before the block opens,
+// so the scan inside the block follows it and is not nested in it.
+func TestQuadraticLoopFrontendScanBeforeBlock(t *testing.T) {
+	ctx := rulestest.TextFile(t, "overview.tsx", `export function names(items: Item[] | null) {
+  if (items && items.some((s) => !s.ok)) {
+    return items.map((s) => s.name)
+  }
+  const label = items.every((s) => s.ok === ')(') ? {
+    all: items.filter((s) => s.ok),
+  } : null
+  if (items.filter((s) => s.ok).length > 1) show({
+    all: items.map((s) => s.name),
+  })
+  return items.filter((s) => s.ok).length > 1 && show({
+    all: items.map((s) => s.name),
+  })
+}
+`)
+
+	assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx))
+}
+
+// The scan that opens the block is not always the first one on its line.
+func TestQuadraticLoopFrontendScanHoldsBlock(t *testing.T) {
+	for name, header := range map[string]string{
+		"chain":       "const out = items.filter((s) => s.ok).map((s) => {",
+		"after guard": "const out = items.some((s) => s.ok) && items.map((s) => {",
+		"loop head":   "for (const s of items.filter((x) => x.ok)) {",
+		"while head":  "while (items.some((x) => x.open)) {",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := rulestest.TextFile(t, "pairs.ts", "if (items.some((x) => x.ok)) {\n"+header+"\n  pair(items.find((x) => x.id === s.twin))\n}\n}\n")
+			violations := NewQuadraticLoopRule().AnalyzeFile(ctx)
+			require.Len(t, violations, 1)
+			assert.Equal(t, 2, violations[0].Line)
+		})
+	}
+}
+
 func TestQuadraticLoopMetadata(t *testing.T) {
 	rule := NewQuadraticLoopRule()
 	assert.Equal(t, "quadratic-loop", rule.Name())
