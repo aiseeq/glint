@@ -465,7 +465,8 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 
 // compareProject runs the old glint on the project with a fresh result cache
 // of its own, the new one with the selected tool-cache policy, and the new one
-// again on the old one's result cache. A key that misses an input shows as
+// again on the old one's result cache, unless that would only repeat the second
+// run. A key that misses an input shows as
 // findings that differ from the run without it. The old run fills an empty
 // cache, so its findings are those of a run without one; the cache is made
 // here, so the cached run never depends on what this machine's own cache
