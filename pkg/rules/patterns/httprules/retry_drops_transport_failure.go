@@ -273,7 +273,7 @@ func sendResultNames(info *types.Info, body *ast.BlockStmt) (status, errName str
 				continue
 			}
 			switch {
-			case isIntType(variable.Type()) && types.TypeString(variable.Type(), nil) != "time.Duration":
+			case isIntType(variable.Type()) && !patternkit.IsNamedType(variable.Type(), "time", "Duration"):
 				statuses = append(statuses, ident.Name)
 			case patternkit.IsErrorType(variable.Type()):
 				foundErr = ident.Name
