@@ -3015,14 +3015,18 @@ func collectFixes(projectRoot string, cfg *core.Config, fixableRules []rules.Rul
 // packages out is not kept: what they lacked, an embedded file or a module, is
 // not in the key, and once it is there their files have more to report.
 func saveResultCache(cache *resultCache, prepared *preparedRoot, projectRoot string) {
-	if len(prepared.skipped) > 0 {
-		cache.keyDescription += ", not kept: packages were skipped"
-	} else if err := cache.save(); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: result cache of %s not saved: %v\n", projectRoot, err)
+	kept := len(prepared.skipped) == 0
+	if kept {
+		if err := cache.save(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: result cache of %s not saved: %v\n", projectRoot, err)
+		}
 	}
 	if flagTiming {
 		fmt.Fprintln(os.Stderr, cache.keyDescription)
 		fmt.Fprintf(os.Stderr, "result cache %s: %d of %d files unchanged, project rules %s\n",
 			projectRoot, cache.reused, prepared.analyzedFiles(), cache.projectState())
+		if !kept {
+			fmt.Fprintf(os.Stderr, "results of %s not kept: packages were skipped\n", projectRoot)
+		}
 	}
 }
