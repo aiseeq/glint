@@ -812,6 +812,37 @@ exec 9>"$lock"
 ) &
 ./serve.sh &
 `)
+	shellWanted(t, rule, "closed.sh", `#!/bin/bash
+exec 9>"$lock"
+(
+  flock -n 9 || exit 1 # want
+  ./main.sh
+  exec 9>&-
+)
+./serve.sh &
+`)
+	shellWanted(t, rule, "other.sh", `#!/bin/bash
+exec 9>"$lock"
+(
+  exec 8>"$log"
+  flock -n 9 || exit 1 # want
+  ./main.sh >&8
+)
+./serve.sh &
+`)
+	shellWanted(t, rule, "quiet.sh", `#!/bin/bash
+exec 9>"$lock"
+(
+  flock -n 9 2>/dev/null || exit 1 # want
+  ./main.sh
+)
+./serve.sh &
+`)
+	shellWanted(t, rule, "quiet-closed.sh", `#!/bin/bash
+exec 9>"$lock"
+flock -n 9 2>/dev/null || exit 1
+./serve.sh 9>&- &
+`)
 	shellWanted(t, rule, "function.sh", `#!/bin/bash
 take() { exec 9>"$lock"; flock 9; } # want
 take

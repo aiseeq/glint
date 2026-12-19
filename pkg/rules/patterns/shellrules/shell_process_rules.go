@@ -898,7 +898,7 @@ func copyArgs(args []string) (sources []string, dest string) {
 
 var (
 	flockCommand = regexp.MustCompile(`\bflock\b((?:\s+-[A-Za-z-]+(?:\s+(?:\d+|"[^"]*"|\$\S+))?)*)\s+"?[^\s"]+"?\s+\S`)
-	flockFd      = regexp.MustCompile(`\bflock\b(?:\s+-[A-Za-z-]+(?:\s+(?:\d+|"[^"]*"|\$\S+))?)*\s+(\d+)\s*(?:$|[;&|)])`)
+	flockFd      = regexp.MustCompile(`\bflock\b(?:\s+-[A-Za-z-]+(?:\s+(?:\d+|"[^"]*"|\$\S+))?)*\s+(\d+)\s*(?:$|[;&|)]|\s\d*[<>])`)
 	lockClose    = regexp.MustCompile(`(?:^|\s)-o\b|--close\b`)
 )
 
@@ -1011,13 +1011,15 @@ func lockShell(file *syntax.File, line int, fd string) syntax.Node {
 }
 
 // execOpens reports exec N>file, which opens descriptor fd for the shell it
-// runs in.
+// runs in. exec N>&- closes it, and exec N>&M copies one opened elsewhere.
 func execOpens(stmt *syntax.Stmt, fd string) bool {
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Args) != 1 || call.Args[0].Lit() != "exec" {
 		return false
 	}
-	return slices.ContainsFunc(stmt.Redirs, func(r *syntax.Redirect) bool { return r.N != nil && r.N.Value == fd })
+	return slices.ContainsFunc(stmt.Redirs, func(r *syntax.Redirect) bool {
+		return r.N != nil && r.N.Value == fd && r.Op != syntax.DplOut && r.Op != syntax.DplIn
+	})
 }
 
 // backgroundKeeps reports a background job after the lock that does not
