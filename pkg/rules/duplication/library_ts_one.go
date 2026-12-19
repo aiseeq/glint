@@ -57,49 +57,70 @@ func (s *tsSource) exportedDateFunction(f tsFunc) bool {
 }
 
 func (l *tsLibrary) resolveTSImport(path, module string) *core.FileContext {
-	base := ""
-	if strings.HasPrefix(module, ".") {
-		base = filepath.Join(filepath.Dir(path), module)
-	} else {
-		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-			data, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
-			if err == nil {
-				var config struct {
-					CompilerOptions struct {
-						BaseURL string              `json:"baseUrl"`
-						Paths   map[string][]string `json:"paths"`
-					} `json:"compilerOptions"`
-				}
-				if json.Unmarshal(data, &config) != nil {
-					return nil
-				}
-				for pattern, targets := range config.CompilerOptions.Paths {
-					prefix, ok := strings.CutSuffix(pattern, "*")
-					if !ok || !strings.HasPrefix(module, prefix) || len(targets) != 1 {
-						continue
-					}
-					target, ok := strings.CutSuffix(targets[0], "*")
-					if ok {
-						base = filepath.Join(dir, config.CompilerOptions.BaseURL, target, strings.TrimPrefix(module, prefix))
-					}
-				}
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-		}
+	bases := []string{filepath.Join(filepath.Dir(path), module)}
+	if !strings.HasPrefix(module, ".") {
+		bases = tsConfigImportPaths(filepath.Dir(path), module)
 	}
-	if base == "" {
-		return nil
-	}
-	for _, suffix := range []string{".ts", ".tsx", "/index.ts", "/index.tsx"} {
-		if file := l.project[filepath.Clean(base+suffix)]; file != nil {
-			return file
+	for _, base := range bases {
+		if file := tsModuleFile(l.project, base); file != "" {
+			return l.project[file]
 		}
 	}
 	return nil
+}
+
+// tsConfigImportPaths names the places, without the extension, where paths of
+// the nearest tsconfig.json at dir or above looks for the module.
+func tsConfigImportPaths(dir, module string) []string {
+	data, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
+	if err != nil {
+		if parent := filepath.Dir(dir); parent != dir {
+			return tsConfigImportPaths(parent, module)
+		}
+		return nil
+	}
+	var config struct {
+		CompilerOptions struct {
+			BaseURL string              `json:"baseUrl"`
+			Paths   map[string][]string `json:"paths"`
+		} `json:"compilerOptions"`
+	}
+	if json.Unmarshal(data, &config) != nil {
+		return nil
+	}
+	targets, rest := tsPathTargets(config.CompilerOptions.Paths, module)
+	bases := make([]string, 0, len(targets))
+	for _, target := range targets {
+		bases = append(bases, filepath.Join(dir, config.CompilerOptions.BaseURL, strings.Replace(target, "*", rest, 1)))
+	}
+	return bases
+}
+
+// tsPathTargets picks the pattern TypeScript picks: the one equal to the
+// module, otherwise the one with the longest prefix before its star. rest is
+// what the star stands for.
+func tsPathTargets(paths map[string][]string, module string) (targets []string, rest string) {
+	if exact, ok := paths[module]; ok {
+		return exact, ""
+	}
+	longest := -1
+	for pattern, candidate := range paths {
+		prefix, ok := strings.CutSuffix(pattern, "*")
+		if ok && len(prefix) > longest && strings.HasPrefix(module, prefix) {
+			longest, targets, rest = len(prefix), candidate, module[len(prefix):]
+		}
+	}
+	return targets, rest
+}
+
+// tsModuleFile names the file of files an import of base reads, or nothing.
+func tsModuleFile[V any](files map[string]*V, base string) string {
+	for _, suffix := range []string{"", ".ts", ".tsx", "/index.ts", "/index.tsx"} {
+		if files[base+suffix] != nil {
+			return base + suffix
+		}
+	}
+	return ""
 }
 
 // tsExpressionTokens are the keywords and punctuators of an expression that
@@ -530,12 +551,19 @@ func (s *tsSource) calendarDateVariable(at int) bool {
 		if !exists {
 			continue
 		}
-		if pos < 0 || pos >= at {
+		if pos < 0 || pos >= at || !s.calendarBlockHolds(pos, at) {
 			return false
 		}
 		return s.calendarBindingIsDate(pos, at, name)
 	}
 	return false
+}
+
+// calendarBlockHolds tells whether the block of the declaration at pos holds
+// at too: outside it the name is another one.
+func (s *tsSource) calendarBlockHolds(pos, at int) bool {
+	brace := s.calendarBraces[pos]
+	return brace < 0 || at < s.match[brace]
 }
 
 func (s *tsSource) calendarBindingIsDate(pos, at int, name string) bool {
@@ -588,30 +616,12 @@ func (l *tsLibrary) calendarCalls(s *tsSource, path string) map[string]bool {
 		if module == "" {
 			continue
 		}
-		l.calendarImportNames(s, i+2, close, path, module, importedSources, calls)
+		s.namedSpecifiers(i+2, close, func(original, local string) {
+			calls[local] = l.calendarImportIsDate(path, module, original, importedSources)
+		})
 		i = close + 2
 	}
 	return calls
-}
-
-func (l *tsLibrary) calendarImportNames(s *tsSource, start, close int, path, module string, sources map[string]*tsSource, calls map[string]bool) {
-	for j := start; j < close; j++ {
-		if s.text(j) == "type" {
-			for j < close && s.text(j) != "," {
-				j++
-			}
-			continue
-		}
-		if !s.isIdent(j) {
-			continue
-		}
-		original, local := s.text(j), s.text(j)
-		if s.text(j+1) == "as" && s.isIdent(j+2) {
-			local = s.text(j + 2)
-			j += 2
-		}
-		calls[local] = l.calendarImportIsDate(path, module, original, sources)
-	}
 }
 
 func (l *tsLibrary) calendarImportIsDate(path, module, name string, sources map[string]*tsSource) bool {

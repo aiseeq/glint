@@ -25,7 +25,6 @@ func TestReviewInlineDateFalsePositives(t *testing.T) {
  { const {d} = obj; return d.toISOString().split('T')[0] }
 }`,
 	}
-	t.Run("wrong export", TestReviewInlineDateWrongExport)
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) { assert.Empty(t, oneReturnFindings(t, oneReturnDay, src)) })
 	}

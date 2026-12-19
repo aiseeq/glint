@@ -233,6 +233,51 @@ const day = payprov().toISOString().slice(0, 10)`, "\n"))
 	assert.Len(t, lib.inlineCalendarLines(app, filepath.Join(root, "src", "app.ts"), nil), 1)
 }
 
+// The longest matching pattern of paths names the file, as TypeScript reads it,
+// whatever order the map gives the patterns in.
+func TestInlineDateImportLongestPath(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tsconfig.json"), []byte(`{"compilerOptions":{"paths":{
+ "@/*":["./src/*"], "@/payprov/*":["./vendor/*","./shared/*"], "@/payprov/fixed":["./shared/clock"]}}}`), 0o600))
+	project := make(map[string]*core.FileContext)
+	for rel, source := range map[string]string{
+		"src/payprov/clock.ts":  `export function now(): string { return '' }`,
+		"shared/clock.ts":       `export function now(): Date { return new Date() }`,
+		"src/payprov/moment.ts": `export function now(): Date { return new Date() }`,
+		"shared/moment.ts":      `export function now(): string { return '' }`,
+	} {
+		path := filepath.Join(root, rel)
+		project[path] = core.NewFileContext(path, root, []byte(source), core.DefaultConfig())
+	}
+	lib := &tsLibrary{project: project}
+	for module, want := range map[string]int{"@/payprov/clock": 1, "@/payprov/fixed": 1, "@/payprov/moment": 0} {
+		app := parseTSSource(strings.Split("import { now } from '"+module+"'\nconst day = now().toISOString().slice(0, 10)", "\n"))
+		for range 20 {
+			require.Len(t, lib.inlineCalendarLines(app, filepath.Join(root, "src", "app.ts"), nil), want, module)
+		}
+	}
+}
+
+// A declaration is read only inside the block that holds it.
+func TestInlineDateBlockScope(t *testing.T) {
+	assert.Empty(t, oneReturnFindings(t, oneReturnDay, `const d = makeMoment()
+export function projectA(flag: boolean) {
+  if (flag) { const d = new Date(); console.log(d) }
+  return d.toISOString().slice(0, 10)
+}`))
+	findings := oneReturnFindings(t, oneReturnDay, `export function projectA(flag: boolean) {
+  const d = new Date()
+  if (flag) {
+    const at = new Date()
+    return [1].map(() => { return at.toISOString().slice(0, 10) })
+  }
+  return { day: d.toISOString().slice(0, 10) }
+}`)
+	if assert.Len(t, findings, 2) {
+		assert.Equal(t, []int{5, 7}, []int{findings[0].Line, findings[1].Line})
+	}
+}
+
 func TestInlineDateRejectsUnprovedBindings(t *testing.T) {
 	project := `function projectA(value: Date | null, flag: boolean) {
  if (flag) { if (value === null) return '' }

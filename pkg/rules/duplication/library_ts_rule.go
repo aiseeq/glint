@@ -545,6 +545,16 @@ func libraryTSReadStarExport(s *tsSource, at int, file string, sources map[strin
 }
 
 func libraryTSReadNamedExports(s *tsSource, start, close int, names, out map[string]string) {
+	s.namedSpecifiers(start, close, func(original, public string) {
+		if origin := names[original]; origin != "" {
+			libraryTSAddExport(out, public, origin)
+		}
+	})
+}
+
+// namedSpecifiers reads the list of an import or an export between braces and
+// gives every value of it: its name and the name after as. Types are skipped.
+func (s *tsSource) namedSpecifiers(start, close int, each func(original, alias string)) {
 	for j := start; j < close; j++ {
 		if s.text(j) == "type" {
 			for j < close && s.text(j) != "," {
@@ -555,14 +565,12 @@ func libraryTSReadNamedExports(s *tsSource, start, close int, names, out map[str
 		if !s.isIdent(j) {
 			continue
 		}
-		original, public := s.text(j), s.text(j)
+		original, alias := s.text(j), s.text(j)
 		if s.text(j+1) == "as" && s.isIdent(j+2) {
-			public = s.text(j + 2)
+			alias = s.text(j + 2)
 			j += 2
 		}
-		if origin := names[original]; origin != "" {
-			libraryTSAddExport(out, public, origin)
-		}
+		each(original, alias)
 	}
 }
 
@@ -599,10 +607,5 @@ func libraryTSResolveSource(from, target string, sources map[string]*tsSource) s
 	if base == ".." || strings.HasPrefix(base, "../") {
 		return ""
 	}
-	for _, candidate := range []string{base, base + ".ts", base + ".tsx", base + "/index.ts", base + "/index.tsx"} {
-		if sources[candidate] != nil {
-			return candidate
-		}
-	}
-	return ""
+	return tsModuleFile(sources, base)
 }
