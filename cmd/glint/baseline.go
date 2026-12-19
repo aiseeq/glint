@@ -163,3 +163,23 @@ func readBaseline(path string) (map[baselineEntry]int, error) {
 	}
 	return entries, nil
 }
+
+// runBaseline opens the baseline of --baseline; with only --write-baseline it
+// is empty. No flag — nil: findings are not compared.
+func runBaseline() (*baseline, error) {
+	if flagBaseline == "" && flagWriteBaseline == "" {
+		return nil, nil
+	}
+	return newBaseline(flagBaseline)
+}
+
+// finishBaseline prints how the run met --baseline and writes --write-baseline.
+func finishBaseline(b *baseline) error {
+	if flagBaseline != "" {
+		fmt.Fprintln(os.Stderr, b.summary(flagBaseline))
+	}
+	if flagWriteBaseline == "" {
+		return nil
+	}
+	return b.write(flagWriteBaseline)
+}

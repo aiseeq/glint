@@ -589,10 +589,8 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 	journal.Root = journalRoot(roots)
 
 	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
-	if flagBaseline != "" || flagWriteBaseline != "" {
-		if findings.baseline, err = newBaseline(flagBaseline); err != nil {
-			return err
-		}
+	if findings.baseline, err = runBaseline(); err != nil {
+		return err
 	}
 	// Roots of one Go module share its typed load.
 	loader := core.NewGoProjectLoader()
@@ -653,14 +651,7 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 		if cache != nil {
 			journalCachedFiles += cache.reused
 			journal.noteCacheMiss(cache)
-			if err := cache.save(); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: result cache of %s not saved: %v\n", projectRoot, err)
-			}
-			if flagTiming {
-				fmt.Fprintln(os.Stderr, cache.keyDescription)
-				fmt.Fprintf(os.Stderr, "result cache %s: %d of %d files unchanged, project rules %s\n",
-					projectRoot, cache.reused, prepared.analyzedFiles(), cache.projectState())
-			}
+			saveResultCache(cache, prepared, projectRoot)
 		}
 		violations, err = checkSuppressions(root, prepared, enabledRules, cfg, violations)
 		if err != nil {
@@ -714,13 +705,8 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 		}
 		return panics
 	}
-	if flagBaseline != "" {
-		fmt.Fprintln(os.Stderr, findings.baseline.summary(flagBaseline))
-	}
-	if flagWriteBaseline != "" {
-		if err := findings.baseline.write(flagWriteBaseline); err != nil {
-			return err
-		}
+	if err := finishBaseline(findings.baseline); err != nil {
+		return err
 	}
 
 	if failed {
@@ -3023,4 +3009,17 @@ func collectFixes(projectRoot string, cfg *core.Config, fixableRules []rules.Rul
 		fmt.Println("No automatic fixes available for the found issues.")
 	}
 	return fixes, nil
+}
+
+// saveResultCache keeps the result cache of a root for the next run; a cache
+// not saved costs time, never findings, so it is a warning.
+func saveResultCache(cache *resultCache, prepared *preparedRoot, projectRoot string) {
+	if err := cache.save(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: result cache of %s not saved: %v\n", projectRoot, err)
+	}
+	if flagTiming {
+		fmt.Fprintln(os.Stderr, cache.keyDescription)
+		fmt.Fprintf(os.Stderr, "result cache %s: %d of %d files unchanged, project rules %s\n",
+			projectRoot, cache.reused, prepared.analyzedFiles(), cache.projectState())
+	}
 }
