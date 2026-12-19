@@ -24,6 +24,7 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/patterns/frontendrules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/gorules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/httprules"
+	"github.com/aiseeq/glint/pkg/rules/patterns/shellrules"
 	"github.com/aiseeq/glint/pkg/rules/typesafety"
 )
 
@@ -347,9 +348,11 @@ func runWithApprovedModels(m *testing.M, dir string) int {
 	if !ok {
 		panic("model-not-approved is not registered")
 	}
-	if err := rule.Configure(map[string]any{"approved_file": path}); err != nil {
-		panic(err)
+	model, ok := rule.(*shellrules.ModelNotApprovedRule)
+	if !ok {
+		panic(fmt.Sprintf("model-not-approved is a %T", rule))
 	}
+	model.UseDefaultList(path)
 	return m.Run()
 }
 

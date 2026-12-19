@@ -126,3 +126,80 @@ func Edit(ctx context.Context, repo Repo, w *Wallet) error {
 `)
 	assert.Equal(t, []int{35}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
 }
+
+// An exit code computed from the error, or an exit constant that is not zero,
+// tells the caller about the failure: nil beside it means the message is
+// already printed. A zero code or a plain count does not.
+func TestErrorSuccessByStateExitCodes(t *testing.T) {
+	ctx := rulestest.GoFile(t, "cmd/show/show.go", `package main
+
+import (
+	"fmt"
+	"io"
+)
+
+const (
+	exitOK      = 0
+	exitMissing = 2
+)
+
+func fromCache(id string) (string, error) { return "", nil }
+func isKnownID(id string) bool            { return false }
+func codeOf(err error) int                { return 2 }
+
+func Show(id string, stderr io.Writer) (int, error) {
+	if _, err := fromCache(id); err != nil {
+		if !isKnownID(id) {
+			return 2, err
+		}
+		if len(id) > 4 {
+			code := codeOf(err)
+			return code, nil
+		}
+		if len(id) > 3 {
+			fmt.Fprintln(stderr, err)
+			return codeOf(err), nil
+		}
+		code := codeOf(err)
+		if len(id) > 2 {
+			return code, nil
+		}
+		if len(id) > 1 {
+			return exitMissing, nil
+		}
+		if len(id) > 0 {
+			return exitOK, nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+func ShowNamed(id string) (exitCode int, err error) {
+	if _, err := fromCache(id); err != nil {
+		if len(id) > 3 {
+			return 3, nil
+		}
+		if len(id) > 2 {
+			return 0, nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+func Count(id string) (int, error) {
+	if _, err := fromCache(id); err != nil {
+		if isKnownID(id) {
+			return 1, nil
+		}
+		if len(id) > 3 {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return 5, nil
+}
+`)
+	assert.Equal(t, []int{38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+}

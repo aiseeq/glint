@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -33,8 +35,10 @@ func init() {
 // Classify the error itself: errors.Is(err, ErrDuplicate), the driver's code.
 //
 // Not reported: a condition that looks at the error, a cancelled context
-// (ctx.Err()), and a branch that logs the error at Warn or Error level — a
-// failover put on record.
+// (ctx.Err()), a branch that logs the error at Warn or Error level — a
+// failover put on record — and a return that tells the failure beside the nil
+// error: a value computed from the error (return codeOf(err), nil) or an exit
+// code that is not zero.
 type ErrorSuccessByStateRule struct {
 	*rules.BaseRule
 }
@@ -77,7 +81,7 @@ func (r *ErrorSuccessByStateRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 					continue
 				}
 				ret := successReturn(inner.Body)
-				if ret == nil {
+				if ret == nil || tellsFailure(ftype.Results, inner.Body, ret, derived) {
 					continue
 				}
 				line := ctx.PositionFor(ret).Line
@@ -179,4 +183,53 @@ func successReturn(body *ast.BlockStmt) *ast.ReturnStmt {
 		}
 	}
 	return nil
+}
+
+// tellsFailure reports a return whose results before the nil error carry the
+// failure: one reads the error or a value derived from it, or is an exit code
+// other than zero. A number is an exit code when its constant or the named
+// result it is returned as says so; any other number may be a count.
+func tellsFailure(results *ast.FieldList, body *ast.BlockStmt, ret *ast.ReturnStmt, derived map[string]bool) bool {
+	derived = maps.Clone(derived)
+	for _, stmt := range body.List {
+		markErrDerived(stmt, derived)
+	}
+	var names []string
+	for _, field := range results.List {
+		if len(field.Names) == 0 {
+			names = append(names, "")
+		}
+		for _, name := range field.Names {
+			names = append(names, name.Name)
+		}
+	}
+	for i, result := range ret.Results[:len(ret.Results)-1] {
+		for name := range derived {
+			if nodeReadsIdent(result, name) {
+				return true
+			}
+		}
+		if lit, ok := ast.Unparen(result).(*ast.BasicLit); ok {
+			if lit.Kind == token.INT && lit.Value != "0" && i < len(names) && namesExitCode(names[i]) {
+				return true
+			}
+			continue
+		}
+		if name := helpers.ExprName(result); namesExitCode(name) && !namesSuccess(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// namesExitCode reports a name of a process exit code: exitUsage, exitCode.
+func namesExitCode(name string) bool {
+	return slices.Contains(helpers.IdentifierWords(name), "exit")
+}
+
+// namesSuccess reports a name that says the exit code is zero: exitOK.
+func namesSuccess(name string) bool {
+	return slices.ContainsFunc(helpers.IdentifierWords(name), func(word string) bool {
+		return slices.Contains([]string{"ok", "success", "zero", "clean", "none", "done"}, word)
+	})
 }

@@ -40,6 +40,7 @@ func (r *DocCompletenessRule) Configure(settings map[string]any) error {
 	if err := r.BaseRule.Configure(settings); err != nil {
 		return err
 	}
+	r.skipTrivial = true
 	if v, ok := settings["skip_trivial"]; ok {
 		if skipTrivial, ok := v.(bool); ok {
 			r.skipTrivial = skipTrivial

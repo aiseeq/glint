@@ -94,11 +94,11 @@ func (r *AuditActorPropagationRule) Configure(settings map[string]any) error {
 		return err
 	}
 	sinks, exists, err := r.GetStringListSetting("sinks")
-	if !exists && err == nil {
-		return nil
-	}
 	if err != nil {
 		return err
+	}
+	if !exists {
+		sinks = defaultAuditActorSinks
 	}
 	r.sinks = helpers.StringSet(sinks)
 	return nil

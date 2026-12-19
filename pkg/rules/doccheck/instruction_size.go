@@ -63,6 +63,7 @@ func (r *InstructionSizeRule) Configure(settings map[string]any) error {
 	if err := r.BaseRule.Configure(settings); err != nil {
 		return err
 	}
+	r.maxBytes, r.maxChars, r.nearPercent = defaultInstructionMaxBytes, defaultSkillMaxChars, defaultNearPercent
 	for _, s := range []struct {
 		key    string
 		target *int

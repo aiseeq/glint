@@ -15,6 +15,10 @@ func init() {
 	rules.Register(NewMagicNumberRule())
 }
 
+// defaultMagicNumberMinValue is the least number reported: 0, 1 and -1 are
+// usually fine as they are.
+const defaultMagicNumberMinValue = 2
+
 // MagicNumberRule detects hardcoded numbers that should be named constants
 type MagicNumberRule struct {
 	*rules.BaseRule
@@ -30,7 +34,7 @@ func NewMagicNumberRule() *MagicNumberRule {
 			"Detects hardcoded numbers that should be named constants",
 			core.SeverityLow,
 		),
-		minValue: 2, // Default: flag numbers >= 2
+		minValue: defaultMagicNumberMinValue,
 	}
 }
 
@@ -43,9 +47,10 @@ func (r *MagicNumberRule) Configure(settings map[string]any) error {
 	if err := r.BaseRule.Configure(settings); err != nil {
 		return err
 	}
-	if present {
-		r.minValue = minValue
+	if !present {
+		minValue = defaultMagicNumberMinValue
 	}
+	r.minValue = minValue
 	return nil
 }
 

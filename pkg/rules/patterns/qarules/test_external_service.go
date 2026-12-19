@@ -160,9 +160,10 @@ func (r *TestExternalServiceRule) Configure(settings map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if present {
-		r.guardFunctions = guards
+	if !present {
+		guards = map[string]bool{}
 	}
+	r.guardFunctions = guards
 	return nil
 }
 

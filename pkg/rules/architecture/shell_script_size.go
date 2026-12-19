@@ -59,6 +59,7 @@ func (r *ShellScriptSizeRule) Configure(settings map[string]any) error {
 	if err := r.BaseRule.Configure(settings); err != nil {
 		return err
 	}
+	r.maxBytes = defaultShellScriptMaxBytes
 	value, present, err := rules.IntSetting(settings, r.Name(), "max_bytes")
 	if err != nil || !present {
 		return err

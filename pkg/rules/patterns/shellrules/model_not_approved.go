@@ -40,8 +40,9 @@ const defaultApprovedModels = "~/.config/models/approved"
 // or a car model in a Model field is not taken for one.
 type ModelNotApprovedRule struct {
 	*rules.BaseRule
-	path     string
-	approved func() (*approvedModels, error)
+	path        string
+	defaultPath string
+	approved    func() (*approvedModels, error)
 }
 
 // approvedModels is the approved list: the names and ids it accepts, and
@@ -60,7 +61,7 @@ func NewModelNotApprovedRule() *ModelNotApprovedRule {
 		"Detects a language model named in Go, TypeScript, JavaScript or shell code (a *model key, --model, -m) that is not on the approved list (approved_file, "+defaultApprovedModels+": \"<name> <id>\" a line)",
 		core.SeverityHigh,
 	).DeclareSettings(rules.NewSettingSpec("approved_file", "string", defaultApprovedModels, "Path to the file listing approved model names and identifiers.", "config/approved-models"))}
-	r.setPath(defaultApprovedModels)
+	r.UseDefaultList(defaultApprovedModels)
 	return r
 }
 
@@ -71,6 +72,7 @@ func (r *ModelNotApprovedRule) Configure(settings map[string]any) error {
 	}
 	value, present := settings["approved_file"]
 	if !present {
+		r.setPath(r.defaultPath)
 		return nil
 	}
 	path, ok := value.(string)
@@ -79,6 +81,12 @@ func (r *ModelNotApprovedRule) Configure(settings map[string]any) error {
 	}
 	r.setPath(path)
 	return nil
+}
+
+// UseDefaultList sets the approved list of the configurations that name none.
+func (r *ModelNotApprovedRule) UseDefaultList(path string) {
+	r.defaultPath = path
+	r.setPath(path)
 }
 
 func (r *ModelNotApprovedRule) setPath(path string) {
