@@ -1654,11 +1654,6 @@ func (p *preparedRoot) cachedProject(loader goProjectLoader, projectRoot string,
 	if hit == nil {
 		return false, nil
 	}
-	if len(hit.Skipped) > 0 && !flagTolerant {
-		// A tolerant run left packages out; the load fails on them.
-		p.cache.projectMiss = "skipped-packages"
-		return false, nil
-	}
 	canSkipLoad := true
 	for _, rule := range enabledRules {
 		if _, keyed := slices.BinarySearch(projectRules, rule.Name()); keyed && !p.cache.projectRuleReusable(rule) {
