@@ -311,6 +311,11 @@ func TestQuadraticLoopFrontendScanBeforeBlock(t *testing.T) {
     all: items.map((s) => s.name),
   })
 }
+test("names", () => {
+  expect(items.map((s) => s.name)).toEqual(expect.objectContaining({
+    all: items.map((s) => s.name),
+  }))
+})
 `)
 
 	assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx))
@@ -321,6 +326,11 @@ func TestQuadraticLoopFrontendScanHoldsBlock(t *testing.T) {
 	for name, header := range map[string]string{
 		"chain":       "const out = items.filter((s) => s.ok).map((s) => {",
 		"after guard": "const out = items.some((s) => s.ok) && items.map((s) => {",
+		"optional":    "const out = items.filter((s) => s.ok)?.map((s) => {",
+		"non-null":    "const out = items.filter((s) => s.ok)!.map((s) => {",
+		"generic":     "const out = items.map<string>((s) => {",
+		"flat map":    "const out = items.filter((s) => s.ok).flatMap((s) => {",
+		"parenthesis": "const out = items.filter((s) => s.id === ')').map((s) => {",
 		"loop head":   "for (const s of items.filter((x) => x.ok)) {",
 		"while head":  "while (items.some((x) => x.open)) {",
 	} {

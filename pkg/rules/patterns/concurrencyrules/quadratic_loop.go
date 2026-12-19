@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -253,7 +252,10 @@ func replacesInLoop(body *ast.BlockStmt, subject string) bool {
 
 // frontendScanStart matches the ways JavaScript walks a collection: a for…of
 // loop and the array methods that visit every element.
-var frontendScanStart = regexp.MustCompile(`for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+([\w.]+)\s*\)|\b([\w.]+)\.(?:forEach|map|filter|some|every|find|findIndex|reduce)\s*\(`)
+var frontendScanStart = regexp.MustCompile(`for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+([\w.]+)\s*\)|\b([\w.]+)\.` + frontendScanMethod + `\s*\(`)
+
+// frontendScanMethod matches the array methods that walk the whole array.
+const frontendScanMethod = `(?:forEach|map|flatMap|filter|some|every|find|findIndex|reduce)`
 
 // frontendRescan matches a loop condition that searches the whole string again
 // after each replacement.
@@ -323,7 +325,7 @@ func (r *QuadraticLoopRule) frontendRescan(ctx *core.FileContext, line int, subj
 
 // frontendScanNeedles are texts one of which every frontendScanStart match
 // contains; ".forEach" contains "for".
-var frontendScanNeedles = []string{"for", ".map", ".filter", ".some", ".every", ".find", ".reduce"}
+var frontendScanNeedles = []string{"for", ".map", ".flatMap", ".filter", ".some", ".every", ".find", ".reduce"}
 
 // frontendScanned returns the collection a line starts walking over.
 func frontendScanned(line string) (string, bool) {
@@ -357,30 +359,22 @@ func frontendBlockScan(line, code string) (string, bool) {
 	if frontendLoopHead.MatchString(code) {
 		return frontendScanned(line)
 	}
-	for _, at := range frontendScanStart.FindAllStringSubmatchIndex(code, -1) {
-		if chainCallOpen(code[at[1]-1:]) {
-			return code[at[4]:at[5]], true
-		}
+	// What is left without the calls closed on the line are the open ones.
+	for balancedParens.MatchString(code) {
+		code = balancedParens.ReplaceAllString(code, "")
+	}
+	if match := frontendOpenScan.FindStringSubmatch(code); match != nil {
+		return match[1], true
 	}
 	return "", false
 }
 
-// chainCallOpen reports whether the call that code starts with, or a call
-// chained to its result, is still open where code ends.
-func chainCallOpen(code string) bool {
-	depth := 0
-	for _, c := range code {
-		switch {
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case depth == 0 && c != '.' && c != '_' && !unicode.IsLetter(c):
-			return false
-		}
-	}
-	return depth > 0
-}
+var balancedParens = regexp.MustCompile(`\([^()]*\)`)
+
+// frontendOpenScan matches a scan on a line without its closed calls: of a
+// chain items.filter(ok).map((x) => {, left as items.filter.map( => {, it takes
+// the collection the chain starts with.
+var frontendOpenScan = regexp.MustCompile(`\b([\w.]+?)(?:\.` + frontendScanMethod + `\b[\w.?!\[\]]*)?\.` + frontendScanMethod + `(?:<[^()]*>)?\s*\(`)
 
 // frontendNestedScan reports whether the block walks the same collection again,
 // on a line other than the one that opened the outer scan.
