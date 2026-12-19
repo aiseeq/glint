@@ -102,7 +102,7 @@ func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.Fil
 		}
 		pkg := ctx.GoAST.Name.Name
 		r.addDisposableLibraries(ctx.GoAST)
-		helpers := ctx.IsTestFile() || importsTesting(ctx.GoAST)
+		helpers := ctx.IsTestFile() || len(testingImportNames(ctx.GoAST)) > 0
 		for _, decl := range ctx.GoAST.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || fn.Recv != nil {
@@ -134,15 +134,6 @@ func (r *TestSchemaMutationWithoutCleanupRule) UseProjectFiles(files []*core.Fil
 // ResetState forgets the helpers of the previous project.
 func (r *TestSchemaMutationWithoutCleanupRule) ResetState() {
 	r.disposable = make(map[string]bool)
-}
-
-func importsTesting(file *ast.File) bool {
-	for _, imp := range patternkit.FileImports(file) {
-		if imp.Path == "testing" {
-			return true
-		}
-	}
-	return false
 }
 
 // createsDatabase reports a string literal with CREATE DATABASE in the body.
