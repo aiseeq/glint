@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1552,6 +1554,56 @@ func TestCachedRunSaysWhatItReused(t *testing.T) {
 				t.Fatalf("code %d, stdout %q, stderr %q: want the reuse said and blind %v", code, stdout.String(), stderr.String(), tc.blind)
 			}
 		})
+	}
+}
+
+// The core of the key names the cache file, so a new glint with another core
+// cannot read the old one's cache: the cached run is not started then, and the
+// comparison says why. With equal cores, or a core not said, it runs.
+func TestCachedRunIsSkippedWhenTheCacheKeysDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		name, oldKey, newKey string
+		skipped              bool
+	}{
+		{"other core", "rule fingerprints (core aaa)", "rule fingerprints (core bbb)", true},
+		{"same core", "rule fingerprints (core aaa)", "rule fingerprints (core aaa)", false},
+		{"new key unknown", "rule fingerprints (core aaa)", "", false},
+		{"old key unknown", "", "rule fingerprints (core bbb)", false},
+	} {
+		for _, policy := range []string{"on", "off"} {
+			// Without the tool caches the new glint has not run with its
+			// cache on yet, so the cached run is never a repetition.
+			skipped := tc.skipped && policy == "on"
+			t.Run(tc.name+" tool caches "+policy, func(t *testing.T) {
+				t.Setenv("XDG_CACHE_HOME", t.TempDir())
+				t.Chdir(t.TempDir())
+				log := filepath.Join(t.TempDir(), "runs.log")
+				cfg, old, newer := writeConsumerRun(t, "#!/bin/sh\n", "alpha", "beta")
+				for path, key := range map[string]string{old: tc.oldKey, newer: tc.newKey} {
+					say := ""
+					if key != "" {
+						say = "case \" $* \" in *\" --no-cache \"*) ;; *) echo 'result cache key: " + key + "' >&2;; esac\n"
+					}
+					writeExec(t, path, "#!/bin/sh\n"+
+						"[ \"$1\" = check ] && [ -f \"$GLINT_CACHE_DIR/entry\" ] && echo \"$(basename \"$PWD\")\" >> '"+log+"'\n"+
+						fillsCache+say+"echo \"result cache $PWD: 1 of 1 files unchanged, project rules 0 cached, 1 rerun\" >&2\necho '{\"issues\":[]}'\n")
+				}
+				var stdout, stderr strings.Builder
+				code := run([]string{"-config", cfg, "-old", old, "-new", newer, "-tool-caches", policy}, &stdout, &stderr)
+				data, err := os.ReadFile(log)
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					t.Fatal(err)
+				}
+				wantRuns := "alpha\nbeta\n"
+				if skipped {
+					wantRuns = ""
+				}
+				said := strings.Count(stdout.String(), ": cached run skipped: the new glint cannot read the old one's result cache ("+tc.oldKey+" against "+tc.newKey+")\n")
+				if code != 0 || string(data) != wantRuns || (said == 2) != skipped || (said == 0) == skipped {
+					t.Fatalf("code %d, runs on the old cache %q (want %q), skips said %d, stdout %q, stderr %q", code, data, wantRuns, said, stdout.String(), stderr.String())
+				}
+			})
+		}
 	}
 }
 

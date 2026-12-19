@@ -7,7 +7,7 @@ version:
   mode: git-tag
 
 # graft applies limits.task to every task but the gate. consumers runs glint
-# three times on each consumer project (old, new, new on the old cache), so its
+# up to three times on each consumer project (old, new, new on the old cache), so its
 # median without waits is about 6.5 minutes; it holds the 8-minute limit.
 # The gate builds every test binary of the module (go test -run XXX ./...
 # alone takes about 57 s on a cold cache), then runs the slowest package (frontendrules, about

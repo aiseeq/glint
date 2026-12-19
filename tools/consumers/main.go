@@ -465,7 +465,8 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 
 // compareProject runs the old glint on the project with a fresh result cache
 // of its own, the new one with the selected tool-cache policy, and the new one
-// again on the old one's result cache. A key that misses an input shows as
+// again on the old one's result cache, unless that would only repeat the second
+// run. A key that misses an input shows as
 // findings that differ from the run without it. The old run fills an empty
 // cache, so its findings are those of a run without one; the cache is made
 // here, so the cached run never depends on what this machine's own cache
@@ -500,7 +501,7 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 			}
 		}()
 	}
-	oldIssues, oldTimes, oldErr := checkWithCache(oldAbs, p, rules, jobs, oldCache, true)
+	oldIssues, oldReport, oldErr := runGlint(oldAbs, p, rules, jobs, oldCache, true)
 	oldKnowsRules := true
 	if errors.Is(oldErr, errUnknownRule) {
 		// A rule the new build adds: the installed glint has no findings of it.
@@ -509,12 +510,22 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 	if oldErr != nil {
 		return nil, nil, nil, nil, 0, oldErr
 	}
-	newIssues, newTimes, newErr := checkNew(newAbs, p, rules, jobs, newResultCache, noCache)
+	newIssues, newReport, newErr := runGlintWithNoCache(newAbs, p, rules, jobs, newResultCache, noCache)
 	if newErr != nil {
 		return nil, nil, nil, nil, 0, newErr
 	}
+	oldTimes, newTimes = parseRuleTimings(oldReport), parseRuleTimings(newReport)
 	if !oldKnowsRules {
 		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped (the old glint does not know the rules)\n", name)
+		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
+	}
+	// The key names the result cache files, so with another key the cached run
+	// would reuse no findings and repeat the run above. A run with --no-cache
+	// names no key: then the cached run goes on, the only one of the new glint
+	// with its caches on, and over the answers of tools the old one kept.
+	oldKey, newKey := cacheKey(oldReport), cacheKey(newReport)
+	if oldKey != "" && newKey != "" && oldKey != newKey {
+		_, _ = fmt.Fprintf(stdout, "%s: cached run skipped: the new glint cannot read the old one's result cache (%s against %s)\n", name, oldKey, newKey)
 		return oldIssues, oldTimes, newIssues, newTimes, 0, nil
 	}
 	cacheFiles, err := countFiles(oldCache)
@@ -549,6 +560,17 @@ func compareProject(p, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, 
 		cacheErrs++
 	}
 	return oldIssues, oldTimes, newIssues, newTimes, cacheErrs, nil
+}
+
+// cacheKey returns the key of the result cache a report of glint --timing
+// names, "" when it names none: --no-cache leaves it out.
+func cacheKey(report string) string {
+	for line := range strings.SplitSeq(report, "\n") {
+		if key, ok := strings.CutPrefix(strings.TrimSpace(line), "result cache key: "); ok {
+			return key
+		}
+	}
+	return ""
 }
 
 // cacheReuse is what a run took from the result cache, summed over the roots
@@ -910,14 +932,6 @@ func checkWithFreshCache(bin, dir, rules, jobs, cacheBase, prefix string, noCach
 		}
 	}
 	return issues, timings, runErr
-}
-
-func checkWithCache(bin, dir, rules, jobs, cacheDir string, useCache bool) ([]output.JSONIssue, map[string]time.Duration, error) {
-	issues, report, err := runGlint(bin, dir, rules, jobs, cacheDir, useCache)
-	if err != nil {
-		return nil, nil, err
-	}
-	return issues, parseRuleTimings(report), nil
 }
 
 // runGlint runs glint check --timing over dir and returns its findings and its
