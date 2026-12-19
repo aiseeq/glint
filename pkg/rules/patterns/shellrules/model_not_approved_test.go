@@ -181,3 +181,12 @@ func run(prompt string) {
 	ts := rulestest.TextFile(t, "src/run.ts", "const a = ['commit', '-m', 'claude sonnet rollout'];\nconst b = ['--model', 'sonnet'];\nconst c = { model: \"o3 \" };\nconst d = { model: 'o3 \\t' };\n")
 	assert.Equal(t, []int{2, 3, 4}, rulestest.ViolationLines(modelRule(t, approvedModelList).AnalyzeFile(ts)))
 }
+
+// An id of the list may name its provider; code names the model with it or
+// without.
+func TestModelNotApprovedProviderInTheList(t *testing.T) {
+	ctx := rulestest.TextFile(t, "run.sh", "client --model gpt-6-luna\nclient --model openai/gpt-6-luna\nclient --model luna\nclient --model gpt-5-luna\n")
+	for _, list := range []string{"luna openai/gpt-6-luna\n", "LUNA OpenAI/GPT-6-Luna[1m]\n"} {
+		assert.Equal(t, []int{4}, rulestest.ViolationLines(modelRule(t, list).AnalyzeFile(ctx)), list)
+	}
+}
