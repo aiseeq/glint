@@ -171,11 +171,15 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 	}
 	switch {
 	case c == '/' && next == '/':
-		m.record(i, len(buf), false)
-		for j := i; j < len(buf); j++ {
+		end := i
+		for end < len(buf) && (jsLineTerminator(buf, end) == 0 || end == len(buf)-1) {
+			end++
+		}
+		m.record(i, end, false)
+		for j := i; j < end; j++ {
 			buf[j] = ' '
 		}
-		return len(buf)
+		return end
 	case c == '/' && next == '*':
 		buf[i], buf[i+1] = ' ', ' '
 		m.mode = jsModeBlockComment
@@ -209,11 +213,18 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 			return i + 1
 		}
 		m.holes[top]--
-	case c == ' ' || c == '\t' || c == '\r':
+	case c == ' ' || c == '\t':
 		return i + 1
+	case jsLineTerminator(buf, i) > 0:
+		return i + jsLineTerminator(buf, i)
+	case c == '=' && next == '>':
+		// An arrow expects an operand, as its '=' alone does; the '>' would
+		// read as the end of a JSX tag.
+		m.prev, m.prevWord = c, ""
+		return i + 2
 	case isJSWordChar(c):
 		j := i
-		for j < len(buf) && isJSWordChar(buf[j]) {
+		for j < len(buf) && isJSWordChar(buf[j]) && jsLineTerminator(buf, j) == 0 {
 			j++
 		}
 		m.prev, m.prevWord = buf[j-1], string(buf[i:j])
@@ -221,6 +232,18 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 	}
 	m.prev, m.prevWord = c, ""
 	return i + 1
+}
+
+// jsLineTerminator returns the length of the line terminator at buf[i] that
+// the split into lines leaves inside one: CR, U+2028 or U+2029; 0 for none.
+func jsLineTerminator(buf []byte, i int) int {
+	switch {
+	case buf[i] == '\r':
+		return 1
+	case buf[i] == 0xE2 && i+2 < len(buf) && buf[i+1] == 0x80 && (buf[i+2] == 0xA8 || buf[i+2] == 0xA9):
+		return 3
+	}
+	return 0
 }
 
 // regexAllowed reports whether a '/' at this point opens a regex literal:
