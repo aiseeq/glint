@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,4 +122,38 @@ func TestLooksLikeRegexpShape(t *testing.T) {
 	} {
 		require.Equal(t, want, LooksLikeRegexpShape(value), value)
 	}
+}
+
+// After an arrow an operand is expected: the '/' opens a regex, and a
+// backquote in it starts no template. A '>' of JSX still opens nothing.
+func TestMaskJSRegexAfterArrow(t *testing.T) {
+	assert.Equal(t, []string{
+		"const isFence = (line) => /    /.test(line)",
+		"const half = (a) =>",
+		"  / /.test(a)",
+		"const text = `          ` + name",
+		"<p>/path</p> ; a >= b / c / d",
+	}, MaskJSCommentsAndStrings([]string{
+		"const isFence = (line) => /^```/.test(line)",
+		"const half = (a) =>",
+		"  /`/.test(a)",
+		"const text = `import one` + name",
+		"<p>/path</p> ; a >= b / c / d",
+	}))
+}
+
+// A line comment ends on every LineTerminator of ECMAScript, not on LF alone.
+func TestMaskJSLineCommentTerminators(t *testing.T) {
+	for _, end := range []string{"\r", "\u2028", "\u2029"} {
+		assert.Equal(t, []string{
+			"f()        " + end + "return /  / + `",
+			"           ",
+			"` + name",
+		}, MaskJSCommentsAndStrings([]string{
+			"f() // note" + end + "return /`'/ + `",
+			"import text",
+			"` + name",
+		}), "%q", end)
+	}
+	assert.Equal(t, []string{"f()         ", "g()"}, MaskJSCommentsAndStrings([]string{"f() // note\r", "g()"}))
 }
