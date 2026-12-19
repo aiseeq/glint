@@ -371,7 +371,7 @@ func frontendBlockScan(line, code string) (string, bool) {
 			open = open[:len(open)-1]
 		}
 	}
-	kept := make(map[int]string) // a call that keeps elements of a collection
+	kept := make(map[int]string) // the collection by a call that returns its elements
 	for _, m := range frontendCall.FindAllStringSubmatchIndex(code, -1) {
 		collection, method, paren := "", code[m[4]:m[5]], m[1]-1
 		if m[2] >= 0 {
@@ -385,19 +385,33 @@ func frontendBlockScan(line, code string) (string, bool) {
 		if collection == "" {
 			continue
 		}
-		if slices.Contains(open, paren) {
+		keeps := frontendKeeps[method]
+		if _, unclosed := slices.BinarySearch(open, paren); unclosed && keeps != keepsOrder {
 			return collection, true
 		}
-		if method == "filter" || method == "map" || method == "flatMap" {
+		if keeps != 0 {
 			kept[paren] = collection
 		}
 	}
 	return "", false
 }
 
-// frontendCall matches a scan by a method call, up to its parenthesis: the
-// collection, unless another call returns it, and the method.
-var frontendCall = regexp.MustCompile(`(?:\b([\w.]+))?\.(` + frontendScanMethod + `)(?:<[^()]*>)?\s*\(`)
+// frontendKeeps are the array methods that return an element for each one they
+// take: a chain walks the same collection after them.
+var frontendKeeps = map[string]int{
+	"filter": keepsByScan, "map": keepsByScan, "flatMap": keepsByScan,
+	"sort": keepsOrder, "toSorted": keepsOrder, "reverse": keepsOrder, "toReversed": keepsOrder, "slice": keepsOrder, "concat": keepsOrder,
+}
+
+const (
+	keepsByScan = iota + 1 // its argument runs for each element
+	keepsOrder             // it does not: what stands in its argument runs once
+)
+
+// frontendCall matches a method of frontendScanMethod or frontendKeeps, up to
+// its parenthesis: the collection, unless another call returns it, and the
+// method.
+var frontendCall = regexp.MustCompile(`(?:\b([\w.]+))?\.(` + frontendScanMethod + `|sort|toSorted|reverse|toReversed|slice|concat)(?:<[^()]*>)?\s*\(`)
 
 // frontendNestedScan reports whether the block walks the same collection again,
 // on a line other than the one that opened the outer scan.

@@ -330,6 +330,12 @@ func TestQuadraticLoopFrontendScanNamesItsCollection(t *testing.T) {
 		"field like method": {"this.map.forEach((a) => {", "this.map"},
 		"inside such field": {"return cfg.filter.rows.map((a) => {", "cfg.filter.rows"},
 		"tight condition":   {"if(ok)items.forEach((a) => {", "items"},
+		"after a close":     {"}).sort(byName); items.map((a) => {", "items"},
+		"stray close":       {"})); items.map((a) => {", "items"},
+		"sorted":            {"return items.filter((s) => s.ok).sort((x, y) => x.n - y.n).map((a) => {", "items"},
+		"part":              {"return items.slice(1).map((a) => {", "items"},
+		"flat map":          {"return items.flatMap((a) => {", "items"},
+		"after flat map":    {"return items.flatMap(f).map((a) => {", "items"},
 		"long chain":        {"return items.filter((s) => s.ok).map(f).map((a) => {", "items"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -346,6 +352,7 @@ func TestQuadraticLoopFrontendIgnoresPickedElement(t *testing.T) {
 		"return items.find((s) => s.ok)?.children.map((a) => {",
 		"return items.filter((s) => s.ok)[0].children.map((a) => {",
 		"return items.reduce(longest).map((a) => {",
+		"items.sort(compare((a) => {",
 	} {
 		ctx := rulestest.TextFile(t, "pairs.ts", header+"\n  pair(items.find((b) => b.id === a.twin))\n})\n")
 		assert.Empty(t, NewQuadraticLoopRule().AnalyzeFile(ctx), header)
