@@ -158,3 +158,15 @@ func TestMaskJSLineCommentTerminators(t *testing.T) {
 	// A terminator ends the word before it as well.
 	assert.Equal(t, []string{"return\u2028/ / + a"}, MaskJSCommentsAndStrings([]string{"return\u2028/`/ + a"}))
 }
+
+// "/>" after the brace of a JSX attribute closes the tag: what follows on the
+// line is code, not a regex. A regex after the '}' of a block stays one.
+func TestMaskJSSelfClosingTagAfterBrace(t *testing.T) {
+	lines := []string{
+		"<A x={1} /> <b onClick={f}>t</b>",
+		"<A x={1}/> <b onClick={f}>t</b>",
+		"if (a) { f() } /'/.test(s)",
+	}
+	want := []string{lines[0], lines[1], "if (a) { f() } / /.test(s)"}
+	assert.Equal(t, want, MaskJSCommentsAndStrings(lines))
+}
