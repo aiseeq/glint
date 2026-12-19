@@ -3,6 +3,7 @@ package errrules
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
@@ -201,7 +202,7 @@ func Count(id string) (int, error) {
 	return 5, nil
 }
 `)
-	assert.Equal(t, []int{24, 32, 38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+	assert.Equal(t, []int{38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
 }
 
 func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
@@ -277,12 +278,60 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		{"ticket example", `func Show(id string) (int, error) {
 	_, err := fromCache(id)
 	if err != nil {
-		if !known(id) { return 2, err }
-		print(err.Error())
-		return codeOf(err), nil
+		if !known(id) {
+			print(err.Error())
+			return codeOf(err), nil
+		}
+		return 2, err
 	}
 	return 0, nil
 }`, nil},
+		{"code of the wrapped error", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if !known(id) {
+			wrapped := wrap(err)
+			code := codeOf(wrapped)
+			print(code)
+			return code, nil
+		}
+		return 2, err
+	}
+	return 0, nil
+}`, nil},
+		{"text of a type declared elsewhere", `func Show(id string) (state, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if known(id) {
+			return "exists", nil
+		}
+		return "", err
+	}
+	return "", nil
+}`, []int{16}},
+		{"error check with another condition", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		_, fileErr := fromFile(id)
+		if known(id) && fileErr != nil {
+			return codeOf(fileErr), nil
+		}
+		return 2, err
+	}
+	return 0, nil
+}`, nil},
+		{"code in the second result", `func Show(id string) (string, int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		if len(id) > 2 { return "", codeOf(err), nil }
+		if len(id) > 1 { return "", exitMissing, nil }
+		if known(id) {
+			return err.Error(), 0, nil
+		}
+		return "", 2, err
+	}
+	return "", 0, nil
+}`, []int{18}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -301,4 +350,76 @@ func describe(error) string { return "failed" }
 			assert.Equal(t, tt.want, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
 		})
 	}
+}
+
+// The exit constants and the integer type of the result are declared in
+// another file and in another package: without types (glint check -r) the rule
+// reads their names, with types their values.
+func TestErrorSuccessByStateExitCodeDeclaredElsewhere(t *testing.T) {
+	const show = `package projecta
+
+import "example.com/app/codes"
+
+func Show(id string) (int, error) {
+	if _, err := fromCache(id); err != nil {
+		if len(id) > 3 {
+			return exitUsage, nil
+		}
+		if len(id) > 2 {
+			return codes.ExitUsage, nil
+		}
+		if len(id) > 1 {
+			return exitOK, nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+func ShowStatus(id string) (status, error) {
+	if _, err := fromCache(id); err != nil {
+		if len(id) > 1 {
+			return statusOf(err), nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+`
+	rule := NewErrorSuccessByStateRule()
+	assert.Equal(t, []int{14}, rulestest.ViolationLines(rule.AnalyzeFile(rulestest.GoFile(t, "projecta/show.go", show))))
+
+	typed := rulestest.RunRuleOnFiles(t, rule, map[string]string{
+		"go.mod":         "module example.com/app\n\ngo 1.24\n",
+		"codes/codes.go": "package codes\n\nconst ExitUsage = 2\n",
+		"projecta/decl.go": `package projecta
+
+type status int
+
+type answer struct{ text string }
+
+const (
+	exitOK = iota
+	exitUsage
+)
+
+func fromCache(string) (string, error) { return "", nil }
+func statusOf(error) status            { return 1 }
+func describe(error) answer            { return answer{} }
+`,
+		"projecta/show.go": show,
+		"projecta/answer.go": `package projecta
+
+func Describe(id string) (answer, error) {
+	if _, err := fromCache(id); err != nil {
+		if len(id) > 1 {
+			return describe(err), nil
+		}
+		return answer{}, err
+	}
+	return answer{}, nil
+}
+`,
+	})
+	assert.Equal(t, []string{"projecta/answer.go:6", "projecta/show.go:14"}, patterntest.FoundLines(typed))
 }
