@@ -468,6 +468,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -483,6 +484,19 @@ type Mark struct {
 }
 
 type Marks struct{ db *sql.DB }
+
+type Shards struct{ List []*sql.DB }
+
+type Replicas struct{ Pair [2]*sql.DB }
+
+type Tenants struct{ ByName map[string]*sql.DB }
+
+type Digest struct{ Sum [32]byte }
+
+// Preparer answers with a pointer to a client type.
+type Preparer interface {
+	Prepare(query string) (*sql.Stmt, error)
+}
 
 type Loader struct{ marks *Marks }
 
@@ -500,6 +514,16 @@ type Execer interface {
 
 type Wrapped interface{ Querier }
 
+// Cursor is the result of a query already made, though it knows its connection.
+type Cursor interface {
+	Next() bool
+	Scan(dest ...any) error
+	Conn() *sql.Conn
+}
+
+// RowScanner reads a row it is handed.
+type RowScanner interface{ ScanRow(rows *sql.Rows) error }
+
 func ByString(id string, kind *string) Mark      { return Mark{ID: id} }
 func ByInt(id string, n *int64) Mark             { return Mark{ID: id} }
 func ByBool(id string, b *bool) Mark             { return Mark{ID: id} }
@@ -511,6 +535,9 @@ func ByPointer(id string, kind **string) Mark    { return Mark{ID: id} }
 func ByStringer(id string, s fmt.Stringer) Mark  { return Mark{ID: id} }
 func ByValuer(id string, v driver.Valuer) Mark { return Mark{ID: id} }
 func ByWriter(id string, w http.ResponseWriter) Mark { return Mark{ID: id} }
+func ByCursor(id string, c Cursor) Mark { return Mark{ID: id} }
+func ByScanner(id string, s RowScanner) Mark { return Mark{ID: id} }
+func ByDigest(id string, d *Digest) Mark { return Mark{ID: id} }
 
 func FromDB(db *sql.DB, id string) error            { return db.Ping() }
 func FromTx(tx *sql.Tx, id string) error            { return tx.Commit() }
@@ -522,6 +549,11 @@ func FromMarks(marks *Marks, id string) error       { return marks.db.Ping() }
 func FromLoader(loader *Loader, id string) error    { return loader.marks.db.Ping() }
 func FromHooks(hooks *Hooks, id string) error       { return hooks.Load(id) }
 func FromSource(source *Source, id string) error    { _ = source.From.String(); return nil }
+func FromShards(s *Shards, id string) error { return s.List[0].Ping() }
+func FromReplicas(r *Replicas, id string) error { return r.Pair[0].Ping() }
+func FromTenants(t *Tenants, id string) error { return t.ByName[id].Ping() }
+func FromPreparer(p Preparer, id string) error { _, err := p.Prepare(id); return err }
+func FromFile(f *os.File, id string) error { _, err := f.WriteString(id); return err }
 `,
 		"service/service.go": `package service
 
@@ -531,6 +563,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"example.com/rulestest/repository"
@@ -548,6 +581,14 @@ type in struct {
 	str   fmt.Stringer
 	val   driver.Valuer
 	out   http.ResponseWriter
+	cur repository.Cursor
+	scan repository.RowScanner
+	dig *repository.Digest
+	shards *repository.Shards
+	reps *repository.Replicas
+	tens *repository.Tenants
+	prep repository.Preparer
+	file *os.File
 	db    *sql.DB
 	tx    *sql.Tx
 	q     repository.Querier
@@ -572,6 +613,9 @@ func run(ctx context.Context, v in, ids []string) {
 		repository.ByStringer(id, v.str)
 		repository.ByValuer(id, v.val)
 		repository.ByWriter(id, v.out)
+		repository.ByCursor(id, v.cur)
+		repository.ByScanner(id, v.scan)
+		repository.ByDigest(id, v.dig)
 
 		repository.FromDB(v.db, id)
 		repository.FromTx(v.tx, id)
@@ -583,6 +627,11 @@ func run(ctx context.Context, v in, ids []string) {
 		repository.FromLoader(v.load, id)
 		repository.FromHooks(v.hooks, id)
 		repository.FromSource(v.src, id)
+		repository.FromShards(v.shards, id)
+		repository.FromReplicas(v.reps, id)
+		repository.FromTenants(v.tens, id)
+		repository.FromPreparer(v.prep, id)
+		repository.FromFile(v.file, id)
 	}
 }
 `,
@@ -599,6 +648,7 @@ func run(ctx context.Context, v in, ids []string) {
 	for _, name := range []string{
 		"FromDB", "FromTx", "FromContext", "FromQuerier", "FromExecer", "FromWrapped",
 		"FromMarks", "FromLoader", "FromHooks", "FromSource",
+		"FromShards", "FromReplicas", "FromTenants", "FromPreparer", "FromFile",
 	} {
 		want = append(want, "repository."+name)
 	}

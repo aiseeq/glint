@@ -454,6 +454,7 @@ func dataAccessCall(call *ast.CallExpr, info *types.Info, reach storageReach) (s
 // pureRepositoryFunc reports a package-level function of a repository
 // package that takes neither a context nor a database handle - an error
 // classifier, a key builder, a constructor: it has nothing to query with.
+// One that queries through a package-level connection is taken for such.
 func pureRepositoryFunc(sel *ast.SelectorExpr, info *types.Info) bool {
 	if info == nil {
 		return false
@@ -490,9 +491,10 @@ func pureRepositoryFunc(sel *ast.SelectorExpr, info *types.Info) bool {
 	return true
 }
 
-// plainData reports a type that holds values only: no interface, function or
-// channel anywhere inside it, so nothing to reach a database through. Every
-// handle has one of them - sql.DB its connector, a client its transport.
+// plainData reports a type that holds values only: no interface, function,
+// channel or unsafe pointer anywhere inside it, so nothing to reach a database
+// through. Every handle has one of them - sql.DB its connector, a client its
+// transport.
 func plainData(t types.Type, seen map[types.Type]bool) bool {
 	if seen[t] {
 		return true // judged where it was first met
@@ -500,7 +502,7 @@ func plainData(t types.Type, seen map[types.Type]bool) bool {
 	seen[t] = true
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
-		return true
+		return u.Kind() != types.UnsafePointer
 	case *types.Pointer:
 		return plainData(u.Elem(), seen)
 	case *types.Slice:
@@ -521,42 +523,43 @@ func plainData(t types.Type, seen map[types.Type]bool) bool {
 	}
 }
 
-// connectionInterface reports an interface with a method that takes a context
-// or speaks in the types of a database client: ExecContext(ctx, ...),
-// Exec(...) (sql.Result, error).
+// connectionInterface reports an interface with a method that can send a query:
+// it takes a context, or takes arguments and answers in the types of a database
+// client - ExecContext(ctx, ...), Exec(query, ...) (sql.Result, error). A
+// method without arguments only hands out what the value holds: the rows of a
+// query already made know their connection (pgx.Rows.Conn).
 func connectionInterface(iface *types.Interface) bool {
 	for method := range iface.Methods() {
 		sig := method.Signature()
-		for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
-			for v := range tuple.Variables() {
-				if connectionType(v.Type()) {
-					return true
-				}
+		for param := range sig.Params().Variables() {
+			if helpers.IsContextType(param.Type()) {
+				return true
+			}
+		}
+		if sig.Params().Len() == 0 {
+			continue
+		}
+		for result := range sig.Results().Variables() {
+			if clientType(result.Type()) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// connectionType reports context.Context and a type of a database client that
-// can do something, also behind a pointer. Plain data of such a package
-// (http.Header) and its name for any value (driver.Value) are no connection.
-func connectionType(t types.Type) bool {
-	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
+// clientType reports a type of a database client that can do something, also
+// behind a pointer. Plain data of such a package (http.Header) and its name for
+// any value (driver.Value) are no client.
+func clientType(t types.Type) bool {
+	named, ok := types.Unalias(helpers.DerefType(t)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || !isStoragePackage(named.Obj().Pkg().Path()) {
 		return false
 	}
-	path := named.Obj().Pkg().Path()
-	if path == "context" {
-		return named.Obj().Name() == "Context"
+	if iface, ok := named.Underlying().(*types.Interface); ok {
+		return !iface.Empty()
 	}
-	if iface, ok := named.Underlying().(*types.Interface); ok && iface.Empty() {
-		return false
-	}
-	return isStoragePackage(path) && !plainData(named, map[types.Type]bool{})
+	return !plainData(named, map[types.Type]bool{})
 }
 
 // concreteReceiverPackage returns the package whose code runs for a call on
