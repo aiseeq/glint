@@ -186,5 +186,7 @@ func run(prompt string) {
 // without.
 func TestModelNotApprovedProviderInTheList(t *testing.T) {
 	ctx := rulestest.TextFile(t, "run.sh", "client --model gpt-6-luna\nclient --model openai/gpt-6-luna\nclient --model luna\nclient --model gpt-5-luna\n")
-	assert.Equal(t, []int{4}, rulestest.ViolationLines(modelRule(t, "luna openai/gpt-6-luna\n").AnalyzeFile(ctx)))
+	for _, list := range []string{"luna openai/gpt-6-luna\n", "LUNA OpenAI/GPT-6-Luna[1m]\n"} {
+		assert.Equal(t, []int{4}, rulestest.ViolationLines(modelRule(t, list).AnalyzeFile(ctx)), list)
+	}
 }
