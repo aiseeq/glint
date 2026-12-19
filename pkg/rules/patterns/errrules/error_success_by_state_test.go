@@ -132,7 +132,7 @@ func Edit(ctx context.Context, repo Repo, w *Wallet) error {
 // tells the caller about the failure: nil beside it means the message is
 // already printed. A zero code or a plain count does not.
 func TestErrorSuccessByStateExitCodes(t *testing.T) {
-	ctx := rulestest.GoFile(t, "cmd/show/show.go", `package main
+	got := errorSuccessTypedLines(t, `package projecta
 
 import (
 	"fmt"
@@ -202,7 +202,7 @@ func Count(id string) (int, error) {
 	return 5, nil
 }
 `)
-	assert.Equal(t, []int{38, 51, 61, 64}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+	assert.Equal(t, []int{38, 51, 61, 64}, got)
 }
 
 func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
@@ -234,7 +234,7 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return "", err
 	}
 	return "", nil
-}`, []int{16}},
+}`, []int{19}},
 		{"zero code", `func Show(id string) (int, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -244,7 +244,7 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return 1, err
 	}
 	return 0, nil
-}`, []int{16}},
+}`, []int{19}},
 		{"error in struct", `func Show(id string) (struct{ Message string }, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -254,7 +254,7 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return struct{ Message string }{}, err
 	}
 	return struct{ Message string }{}, nil
-}`, []int{16}},
+}`, []int{19}},
 		{"error text call", `func Show(id string) (string, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -264,7 +264,7 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return "", err
 	}
 	return "", nil
-}`, []int{16}},
+}`, []int{19}},
 		{"unrelated error", `func Show(id string) (int, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		}
 	}
 	return 0, nil
-}`, []int{17}},
+}`, []int{20}},
 		{"ticket example", `func Show(id string) (int, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -308,7 +308,31 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return "", err
 	}
 	return "", nil
-}`, []int{16}},
+}`, []int{19}},
+		{"exit code variable may be zero", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		var exitCode int
+		if len(id) > 1 { return exitCode, nil }
+		if known(id) {
+			return last().exitCode, nil
+		}
+		return 2, err
+	}
+	return 0, nil
+}`, []int{19, 21}},
+		{"two error checks at once", `func Show(id string) (int, error) {
+	_, err := fromCache(id)
+	if err != nil {
+		_, fileErr := fromFile(id)
+		_, dbErr := fromFile(id)
+		if fileErr != nil && dbErr != nil {
+			return codeOf(fileErr), nil
+		}
+		return 2, err
+	}
+	return 0, nil
+}`, nil},
 		{"error check with another condition", `func Show(id string) (int, error) {
 	_, err := fromCache(id)
 	if err != nil {
@@ -331,11 +355,11 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 		return "", 2, err
 	}
 	return "", 0, nil
-}`, []int{18}},
+}`, []int{21}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := rulestest.GoFile(t, "projecta/show.go", `package projecta
+			got := errorSuccessTypedLines(t, `package projecta
 import "errors"
 var errMissing = errors.New("missing")
 const exitMissing = 2
@@ -345,18 +369,44 @@ func known(string) bool { return false }
 func wrap(err error) error { return err }
 func codeOf(error) int { return 1 }
 func describe(error) string { return "failed" }
+type state string
+type run struct { exitCode int }
+func last() run { return run{} }
 
 `+tt.body)
-			assert.Equal(t, tt.want, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
-// The exit constants and the integer type of the result are declared in
-// another file and in another package: without types (glint check -r) the rule
-// reads their names, with types their values.
+// errorSuccessTypedLines runs the rule on one file of a typed project.
+func errorSuccessTypedLines(t *testing.T, source string) []int {
+	t.Helper()
+	return rulestest.ViolationLines(rulestest.RunRuleOnFiles(t, NewErrorSuccessByStateRule(), map[string]string{"projecta/show.go": source}))
+}
+
+// The exit constants and the type of the result are declared in another file
+// and in another package: their value and kind decide, not their names.
 func TestErrorSuccessByStateExitCodeDeclaredElsewhere(t *testing.T) {
-	const show = `package projecta
+	typed := rulestest.RunRuleOnFiles(t, NewErrorSuccessByStateRule(), map[string]string{
+		"go.mod":         "module example.com/app\n\ngo 1.24\n",
+		"codes/codes.go": "package codes\n\nconst ExitUsage = 2\n",
+		"projecta/decl.go": `package projecta
+
+type status int
+
+type answer struct{ text string }
+
+const (
+	exitAllowed = iota
+	exitUsage
+)
+
+func fromCache(string) (string, error) { return "", nil }
+func statusOf(error) status            { return 1 }
+func describe(error) answer            { return answer{} }
+`,
+		"projecta/show.go": `package projecta
 
 import "example.com/app/codes"
 
@@ -369,7 +419,7 @@ func Show(id string) (int, error) {
 			return codes.ExitUsage, nil
 		}
 		if len(id) > 1 {
-			return exitOK, nil
+			return exitAllowed, nil
 		}
 		return 1, err
 	}
@@ -385,29 +435,7 @@ func ShowStatus(id string) (status, error) {
 	}
 	return 0, nil
 }
-`
-	rule := NewErrorSuccessByStateRule()
-	assert.Equal(t, []int{14}, rulestest.ViolationLines(rule.AnalyzeFile(rulestest.GoFile(t, "projecta/show.go", show))))
-
-	typed := rulestest.RunRuleOnFiles(t, rule, map[string]string{
-		"go.mod":         "module example.com/app\n\ngo 1.24\n",
-		"codes/codes.go": "package codes\n\nconst ExitUsage = 2\n",
-		"projecta/decl.go": `package projecta
-
-type status int
-
-type answer struct{ text string }
-
-const (
-	exitOK = iota
-	exitUsage
-)
-
-func fromCache(string) (string, error) { return "", nil }
-func statusOf(error) status            { return 1 }
-func describe(error) answer            { return answer{} }
 `,
-		"projecta/show.go": show,
 		"projecta/answer.go": `package projecta
 
 func Describe(id string) (answer, error) {
@@ -422,4 +450,32 @@ func Describe(id string) (answer, error) {
 `,
 	})
 	assert.Equal(t, []string{"projecta/answer.go:6", "projecta/show.go:14"}, patterntest.FoundLines(typed))
+}
+
+// In a package without types the value beside the nil error is unknown: only a
+// bare nil is judged.
+func TestErrorSuccessByStateWithoutTypes(t *testing.T) {
+	ctx := rulestest.GoFile(t, "projecta/show.go", `package projecta
+
+func Show(id string) (int, error) {
+	if _, err := fromCache(id); err != nil {
+		if known(id) {
+			return exitUsage, nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+func Save(id string) error {
+	if err := store(id); err != nil {
+		if known(id) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+`)
+	assert.Equal(t, []int{16}, rulestest.ViolationLines(NewErrorSuccessByStateRule().AnalyzeFile(ctx)))
 }
