@@ -14,7 +14,7 @@ A false finding is a glint defect. File a glint ticket with the rule name, a min
 
 ## Exceptions
 
-Use exceptions only for deliberate design, scoped to a line, function, or file and backed by a verifiable reason. Disable a whole rule only when it does not fit the project. Never exclude your code by directory, rule category, or all tests.
+Use exceptions only for deliberate design, scoped to a line, function, or file and backed by a verifiable reason. Disable a whole rule only when it does not fit the project. Never exclude your code by directory, rule category, or all tests; the one directory line that stays is code its author froze, marked `# broad-exclusion: safe — <the author's word, when to lift it>`.
 
 In `.glint.yaml`, use `exceptions` with `file`, `files`, `line`, `pattern`, or `function`, and always give `reason`. In code, use `//nolint:<rule> <reason>` or `// <rule>: safe — <reason>`; in shell, Makefile, Dockerfile, YAML, Python and nginx `.conf`, prefix the same markers with `#`; in SQL use `--`, in Markdown and HTML `<!-- -->`. A marker starts a comment of the file's language: one inside prose or a string literal suppresses nothing. The reason is written in place of `<reason>` and needs a letter or a digit: a placeholder left as it is gives none. `//nolint:glint` is always reported. Bare `//nolint` and unknown rule names are reported when the project has no `.golangci.yml`.
 
