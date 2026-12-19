@@ -114,6 +114,11 @@ func TestRequestJSONTagCase_SnakeCase(t *testing.T) {
 	}{
 		{name: "UserID", want: true},
 		{name: "Amount", want: false},
+		{name: "IDs", want: false},
+		{name: "URLs", want: false},
+		{name: "OAuth", want: false},
+		{name: "IPv4", want: false},
+		{name: "UserIDs", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			violations, err := NewRequestJSONTagCaseRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
