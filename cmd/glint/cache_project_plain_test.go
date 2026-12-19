@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -216,6 +217,7 @@ func TestProjectCacheOfTolerantRunAfterPackageLoads(t *testing.T) {
 	write("web/web.go", `package web
 
 import (
+	"crypto/tls"
 	"database/sql"
 	"embed"
 )
@@ -239,6 +241,9 @@ func Names(db *sql.DB) ([]string, error) {
 	}
 	return names, rows.Err()
 }
+
+// Trust accepts every certificate.
+func Trust(conf *tls.Config) { conf.InsecureSkipVerify = true }
 `)
 	run := func(args ...string) string {
 		output, _ := mainSubprocess(t, append([]string{"-C", root, "check"}, args...)).CombinedOutput()
@@ -250,9 +255,16 @@ func Names(db *sql.DB) ([]string, error) {
 	write("web/dist/index.html", "payprov")
 	for _, args := range [][]string{{tolerant}, {tolerant, "-r", "sql-rows-close"}, {}, {"-r", "sql-rows-close"}} {
 		output := run(args...)
-		assert.Contains(t, output, "13: [HIGH] SQL rows not closed", args)
+		assert.Contains(t, output, "14: [HIGH] SQL rows not closed", args)
+		if !slices.Contains(args, "-r") { // a file rule that reads types
+			assert.Contains(t, output, "30: [HIGH] TLS", args)
+		}
 		assert.NotContains(t, output, "Skipped", args)
 	}
+	// With nothing left out, a tolerant run is kept like any other.
+	again := run(tolerant, "--timing")
+	assert.Contains(t, again, "1 of 1 files unchanged")
+	assert.Contains(t, again, " cached, 0 rerun")
 }
 
 // Both modes report the same on a tree whose every package loads, whichever of

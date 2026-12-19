@@ -1266,8 +1266,7 @@ type preparedRoot struct {
 	// no Go files, or the cache holds the project findings for unchanged
 	// inputs; the Go files have their syntax trees in every case.
 	project *core.GoProjectContext
-	// skipped are the packages left out of typed analysis, from the load or
-	// from the cache.
+	// skipped are the packages left out of typed analysis.
 	skipped []core.SkippedPackage
 	cache   *resultCache
 	// enabledRules excludes typed rules whose root-specific prerequisites are
