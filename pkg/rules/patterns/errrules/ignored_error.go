@@ -8,6 +8,7 @@ import (
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 func init() {
@@ -208,6 +209,21 @@ func isCloseStmt(stmt ast.Stmt) bool {
 	return ok && selector.Sel.Name == "Close"
 }
 
+// asTypeKeepsFound reports `_, ok := errors.AsType[E](err)`: the first value
+// is the error found in the chain, not a failure of the call - AsType has none -
+// and whether one was found is the second value, which is kept.
+func asTypeKeepsFound(assign *ast.AssignStmt, i int, call *ast.CallExpr, info *types.Info) bool {
+	fn := typeutil.StaticCallee(info, call)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "errors" || fn.Name() != "AsType" {
+		return false
+	}
+	if i != 0 || len(assign.Lhs) != 2 {
+		return false
+	}
+	found, ok := assign.Lhs[1].(*ast.Ident)
+	return !ok || found.Name != "_"
+}
+
 // randReadCannotFail reports crypto/rand.Read, whose documentation promises
 // it never returns an error and crashes the program instead.
 func randReadCannotFail(call *ast.CallExpr, info *types.Info) bool {
@@ -233,7 +249,7 @@ func (r *IgnoredErrorRule) ignoredAssign(fileCtx *core.FileContext, assign *ast.
 			continue
 		}
 		funcName := core.ExtractFullFunctionName(call)
-		if isKnownSafeToIgnore(funcName) || writeCannotFail(call, info) || randReadCannotFail(call, info) {
+		if isKnownSafeToIgnore(funcName) || writeCannotFail(call, info) || randReadCannotFail(call, info) || asTypeKeepsFound(assign, i, call, info) {
 			continue
 		}
 

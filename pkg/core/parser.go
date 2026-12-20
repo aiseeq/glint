@@ -88,7 +88,14 @@ func (p *Parser) ParseGoFile(path string, content []byte) (*token.FileSet, *ast.
 
 // ExtractFullFunctionName extracts the full function name (package.function)
 func ExtractFullFunctionName(call *ast.CallExpr) string {
-	switch fn := call.Fun.(type) {
+	fun := call.Fun
+	switch generic := fun.(type) { // f[T](…), f[K, V](…)
+	case *ast.IndexExpr:
+		fun = generic.X
+	case *ast.IndexListExpr:
+		fun = generic.X
+	}
+	switch fn := fun.(type) {
 	case *ast.Ident:
 		return fn.Name
 	case *ast.SelectorExpr:

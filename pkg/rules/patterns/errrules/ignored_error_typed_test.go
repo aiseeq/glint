@@ -316,3 +316,42 @@ func Save(path string, data []byte) error {
 	}
 	assert.Equal(t, []int{23, 26}, lines)
 }
+
+// errors.AsType answers with the error it found in the chain, not a failure of
+// its own: whether it found one is the second value. A blank first value with
+// the second one kept is the plain way to ask "is it there?".
+func TestIgnoredError_AsTypeFoundValue(t *testing.T) {
+	found := ignoredErrorMessages(t, map[string]string{"billing/billing.go": `package billing
+
+import "errors"
+
+type unpricedError struct{ group string }
+
+func (e unpricedError) Error() string { return "unpriced " + e.group }
+
+func IsUnpriced(err error) bool {
+	_, ok := errors.AsType[unpricedError](err)
+	return ok
+}
+
+func IsUnpricedPointer(err error) bool {
+	var ok bool
+	_, ok = errors.AsType[*unpricedError](err)
+	return ok
+}
+
+func Dropped(err error) {
+	_, _ = errors.AsType[unpricedError](err)
+}
+
+func lookup(name string) (error, bool) { return nil, name != "" }
+
+func Known(name string) bool {
+	_, ok := lookup(name)
+	return ok
+}
+`})
+	require.Len(t, found, 2, "%v", found)
+	assert.Contains(t, found[0], "AsType")
+	assert.Contains(t, found[1], "lookup")
+}
