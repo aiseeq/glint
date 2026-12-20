@@ -360,6 +360,13 @@ func Loaded() int {
 	return n
 }
 
+func Fprint[T any]() error { return nil }
+
+func Reported() {
+	_ = Fprint[int]()
+	Fprint[string]()
+}
+
 func Known(name string) bool {
 	_, ok := lookup(name)
 	return ok
@@ -369,6 +376,8 @@ func Known(name string) bool {
 	// An index into a slice of funcs has no name, and Print does not make it safe.
 	assert.Equal(t, []string{
 		"Error from  is dropped into the blank identifier",
+		"Error from billing.Fprint is dropped into the blank identifier",
+		"Error from billing.Fprint is dropped: the call stands alone and nothing reads its error",
 		"Error from billing.load is dropped into the blank identifier",
 		"Error from errors.AsType is dropped into the blank identifier",
 		"Error from lookup is dropped into the blank identifier",

@@ -103,15 +103,14 @@ func (r *IgnoredErrorRule) checkBareCall(fileCtx *core.FileContext, stmt *ast.Ex
 	if !ok || !patternkit.ReturnsError(call, info) {
 		return nil
 	}
-	funcName := core.ExtractFullFunctionName(call)
-	if isKnownSafeToIgnore(funcName) || writeCannotFail(call, info) || randReadCannotFail(call, info) {
+	if isKnownSafeToIgnore(core.ExtractFullFunctionName(call)) || writeCannotFail(call, info) || randReadCannotFail(call, info) {
 		return nil
 	}
 	pos := fileCtx.PositionFor(stmt)
 	if fileCtx.IsSuppressed(pos.Line, r.Name()) {
 		return nil
 	}
-	v := r.CreateViolation(fileCtx.RelPath, pos.Line, "Error from "+funcName+" is dropped: the call stands alone and nothing reads its error")
+	v := r.CreateViolation(fileCtx.RelPath, pos.Line, "Error from "+calleeName(call, info)+" is dropped: the call stands alone and nothing reads its error")
 	v.WithCode(strings.TrimSpace(fileCtx.GetLine(pos.Line)))
 	v.WithSuggestion("Handle the error, or return it to the caller; a deliberate drop is written as _ = with the reason")
 	return v
@@ -209,9 +208,10 @@ func isCloseStmt(stmt ast.Stmt) bool {
 	return ok && selector.Sel.Name == "Close"
 }
 
-// calleeName names the called function as written; a generic function
-// instantiated in the call, f[T](…), by the function its type information
-// resolves, so an index into a slice of funcs stays nameless.
+// calleeName names the called function for the message: as written, and a
+// generic function instantiated in the call, f[T](…), by the function its type
+// information resolves - an index into a slice of funcs stays nameless. The
+// safe list goes by the name as written only: a generic Print[T] may fail.
 func calleeName(call *ast.CallExpr, info *types.Info) string {
 	if name := core.ExtractFullFunctionName(call); name != "" {
 		return name
@@ -264,12 +264,11 @@ func (r *IgnoredErrorRule) ignoredAssign(fileCtx *core.FileContext, assign *ast.
 		if call == nil || ignored == nil || !patternkit.IsErrorType(ignored) {
 			continue
 		}
-		funcName := calleeName(call, info)
-		if isKnownSafeToIgnore(funcName) || writeCannotFail(call, info) || randReadCannotFail(call, info) || asTypeKeepsFound(assign, i, call, info) {
+		if isKnownSafeToIgnore(core.ExtractFullFunctionName(call)) || writeCannotFail(call, info) || randReadCannotFail(call, info) || asTypeKeepsFound(assign, i, call, info) {
 			continue
 		}
 
-		v := r.CreateViolation(fileCtx.RelPath, pos.Line, "Error from "+funcName+" is dropped into the blank identifier")
+		v := r.CreateViolation(fileCtx.RelPath, pos.Line, "Error from "+calleeName(call, info)+" is dropped into the blank identifier")
 		v.WithCode(strings.TrimSpace(line))
 		v.WithSuggestion("Handle the error, or return it to the caller so a failure is not read as empty data")
 		return v
