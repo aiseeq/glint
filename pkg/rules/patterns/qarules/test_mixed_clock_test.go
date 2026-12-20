@@ -34,6 +34,10 @@ func TestTestMixesFixedAndRealClock(t *testing.T) {
 	assert.Equal(t, []string{
 		"sweep/inline_test.go:14",
 		"sweep/inline_test.go:23",
+		"sweep/more_test.go:13",
+		"sweep/more_test.go:18",
+		"sweep/more_test.go:30",
+		"sweep/more_test.go:37",
 		"sweep/sweep_test.go:11",
 		"sweep/sweep_test.go:21",
 		"sweep/sweep_test.go:30",
@@ -86,6 +90,47 @@ func TestOldFileSubtest(t *testing.T) {
 			t.Fatal("old file kept")
 		}
 	})
+}
+`,
+		// The clock of another value is set back, the code's stays fixed; an
+		// expiry is data the code checks by its clock.
+		"sweep/more_test.go": `package sweep
+
+import (
+	"testing"
+	"time"
+)
+
+func TestOtherClockReset(t *testing.T) {
+	h, _ := fixture(t)
+	other := Hooks{}
+	other.Now = time.Now
+	_ = other
+	_ = Old(h, "f", time.Since(time.Now().Add(-time.Hour)))
+}
+
+func TestExpiry(t *testing.T) {
+	h, _ := fixture(t)
+	expiresAt := time.Now().Add(time.Hour)
+	_ = Fresh(h.Now, []Item{{Created: expiresAt}})
+}
+
+type runner struct{}
+
+func (runner) Run(f func()) { f() }
+
+// The data dated inside a Run closure see the fixture of the test around it.
+func TestRunnerClosure(t *testing.T) {
+	h, _ := fixture(t)
+	runner{}.Run(func() {
+		_ = Fresh(h.Now, []Item{{Created: time.Now().Add(-time.Hour)}})
+	})
+}
+
+func TestClockFieldAssigned(t *testing.T) {
+	h := Hooks{}
+	h.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	_ = Fresh(h.Now, []Item{{Created: time.Now().Add(-time.Hour)}})
 }
 `,
 		// The fixed clock is set in the test itself.
@@ -218,6 +263,27 @@ func TestExpiredMessage(t *testing.T) {
 	_ = fixedNow.Add(-time.Hour).Format(time.Kitchen)
 	_ = os.Chtimes("f", time.Now().Add(time.Hour), time.Now())
 	_ = Old(realFixture(t), "f", time.Hour)
+}
+
+// A fixture of one subtest is not the clock of its sibling.
+func TestSiblingSubtests(t *testing.T) {
+	t.Run("fixed", func(t *testing.T) {
+		h, _ := fixture(t)
+		_ = Old(h, "f", time.Hour)
+	})
+	t.Run("real", func(t *testing.T) {
+		_ = os.Chtimes("f", time.Now().Add(-time.Hour), time.Now())
+	})
+}
+
+// A moment the test holds time.Now() against bounds a wait, whatever its name.
+func TestWaitLimit(t *testing.T) {
+	h, _ := fixture(t)
+	limit := time.Now().Add(time.Second)
+	for time.Now().Before(limit) {
+		break
+	}
+	_ = Old(h, "f", time.Hour)
 }
 
 // A fixed date that is the data to parse, not the clock.

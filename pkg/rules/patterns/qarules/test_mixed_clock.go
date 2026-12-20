@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -39,11 +40,13 @@ func init() {
 // also returns the fixed moment - and throws that moment away into _. A test
 // that only holds a fixed date, or calls a helper whose clock it never asks
 // for, is left alone: the code it runs may well read the real clock. So is a
-// test that sets the clock of the code back to a moving one. The data are
-// dated by time.Now().Add or time.Now().AddDate; a deadline is no data: a
-// moment passed to a function of a Deadline, or kept in a variable named for a
-// deadline, a timeout or an end, is left alone. Date the data from the fixed
-// clock instead.
+// test that sets the clock of the value holding the fixed one back to a moving
+// one. A subtest sees the fixed clock of the test around it, not that of its
+// sibling. The data are dated by time.Now().Add or time.Now().AddDate, an
+// expiry among them; a deadline is no data: a moment passed to a function of a
+// Deadline, kept in a variable named for a deadline, a timeout or an end, or
+// in one the test holds time.Now() against, is left alone. Date the data from
+// the fixed clock instead.
 type TestMixesFixedAndRealClockRule struct {
 	*rules.BaseRule
 	// fixed maps a directory to its functions that give the code a fixed
@@ -82,7 +85,7 @@ func (r *TestMixesFixedAndRealClockRule) UseProjectFiles(files []*core.FileConte
 				continue
 			}
 			var places map[int]bool
-			if bound := fixedNames(fn.Body); givesFixedClock(fn.Body, bound) {
+			if bound := fixedNames(whole(fn.Body)); givesFixedClock(whole(fn.Body), bound) {
 				places = fixedResults(fn.Body, bound)
 			}
 			name := fn.Name.Name
@@ -122,14 +125,10 @@ func (r *TestMixesFixedAndRealClockRule) AnalyzeFile(ctx *core.FileContext) []*c
 		if !ok || fn.Body == nil || len(bodiesWithin(bodies, fn)) == 0 {
 			continue
 		}
-		bound := fixedNames(fn.Body)
-		if !givesFixedClock(fn.Body, bound) && !dropsFixedMoment(fn.Body, fixed) || resetsClock(fn.Body, bound) {
-			continue
-		}
-		deadlines := deadlineMoments(fn.Body)
+		tests := subtests(fn.Body)
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
-			if !ok || deadlines[call] || !datesFromNow(call) {
+			if !ok || !datesFromNow(call) || !mixesClocks(scopeAt(fn.Body, tests, call.Pos()), fixed, call) {
 				return true
 			}
 			line := ctx.LineFor(call)
@@ -145,11 +144,63 @@ func (r *TestMixesFixedAndRealClockRule) AnalyzeFile(ctx *core.FileContext) []*c
 	return violations
 }
 
+// scope walks the part of a test a dated moment belongs to.
+type scope func(visit func(ast.Node) bool)
+
+// whole walks all of a body.
+func whole(body *ast.BlockStmt) scope {
+	return func(visit func(ast.Node) bool) { ast.Inspect(body, visit) }
+}
+
+// scopeAt walks a test function as the moment dated at a position sees it:
+// all of it but the subtests that do not hold the position - a fixture of one
+// subtest is not the clock of its sibling.
+func scopeAt(body *ast.BlockStmt, tests map[*ast.BlockStmt]bool, at token.Pos) scope {
+	return func(visit func(ast.Node) bool) {
+		ast.Inspect(body, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok && tests[lit.Body] && (at < lit.Body.Pos() || at >= lit.Body.End()) {
+				return false
+			}
+			return visit(n)
+		})
+	}
+}
+
+// subtests returns the bodies of the subtests of a test: func literals given
+// to a Run call (t.Run, b.Run).
+func subtests(body *ast.BlockStmt) map[*ast.BlockStmt]bool {
+	bodies := make(map[*ast.BlockStmt]bool)
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || calledName(call) != "Run" {
+			return true
+		}
+		for _, arg := range call.Args {
+			if lit, isLit := ast.Unparen(arg).(*ast.FuncLit); isLit {
+				bodies[lit.Body] = true
+			}
+		}
+		return true
+	})
+	return bodies
+}
+
+// mixesClocks reports a moment dated from time.Now() in a scope that runs the
+// code on a fixed clock it does not set back to a moving one, unless the
+// moment bounds a wait.
+func mixesClocks(s scope, fixed map[string]map[int]bool, call *ast.CallExpr) bool {
+	bound := fixedNames(s)
+	if !givesFixedClock(s, bound) && !dropsFixedMoment(s, fixed) {
+		return false
+	}
+	return !resetsClock(s, bound, clockCarriers(s, bound, fixed)) && !deadlineMoments(s)[call]
+}
+
 // dropsFixedMoment reports a body that calls a function giving the code a
 // fixed clock and throws the fixed moment it returns into _.
-func dropsFixedMoment(body *ast.BlockStmt, fixed map[string]map[int]bool) bool {
+func dropsFixedMoment(s scope, fixed map[string]map[int]bool) bool {
 	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	s(func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
 		if found || !ok || len(assign.Rhs) != 1 || len(assign.Lhs) < 2 {
 			return !found
@@ -179,19 +230,22 @@ func datesFromNow(call *ast.CallExpr) bool {
 }
 
 // deadlineName matches a variable that keeps when to stop, not data.
-var deadlineName = regexp.MustCompile(`(?i)deadline|timeout|until|expire|stop|end$`)
+var deadlineName = regexp.MustCompile(`(?i)deadline|timeout|until|stop|end$`)
 
-// deadlineMoments returns the moments of a body that bound a wait: passed to a
-// function of a Deadline (context.WithDeadline, conn.SetReadDeadline) or kept
-// in a variable named for a deadline.
-func deadlineMoments(body *ast.BlockStmt) map[*ast.CallExpr]bool {
+// deadlineMoments returns the moments of a scope that bound a wait: passed to
+// a function of a Deadline (context.WithDeadline, conn.SetReadDeadline), kept
+// in a variable named for a deadline, or in one the test holds time.Now()
+// against.
+func deadlineMoments(s scope) map[*ast.CallExpr]bool {
 	moments := make(map[*ast.CallExpr]bool)
 	mark := func(e ast.Expr) {
 		if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
 			moments[call] = true
 		}
 	}
-	ast.Inspect(body, func(n ast.Node) bool {
+	waits := waitNames(s)
+	limit := func(name string) bool { return waits[name] || deadlineName.MatchString(name) }
+	s(func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			if strings.Contains(calledName(n), "Deadline") {
@@ -204,13 +258,13 @@ func deadlineMoments(body *ast.BlockStmt) map[*ast.CallExpr]bool {
 				return true
 			}
 			for i, lhs := range n.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && deadlineName.MatchString(id.Name) {
+				if id, ok := lhs.(*ast.Ident); ok && limit(id.Name) {
 					mark(n.Rhs[i])
 				}
 			}
 		case *ast.ValueSpec:
 			for i, name := range n.Names {
-				if i < len(n.Values) && deadlineName.MatchString(name.Name) {
+				if i < len(n.Values) && limit(name.Name) {
 					mark(n.Values[i])
 				}
 			}
@@ -218,6 +272,38 @@ func deadlineMoments(body *ast.BlockStmt) map[*ast.CallExpr]bool {
 		return true
 	})
 	return moments
+}
+
+// waitNames returns the names a scope compares time.Now() with:
+// time.Now().Before(limit), limit.After(time.Now()), time.Until(limit).
+func waitNames(s scope) map[string]bool {
+	names := make(map[string]bool)
+	s(func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		arg := ast.Unparen(call.Args[0])
+		switch {
+		case helpers.IsIdentNamed(sel.X, "time") && sel.Sel.Name == "Until":
+			if id, isIdent := arg.(*ast.Ident); isIdent {
+				names[id.Name] = true
+			}
+		case sel.Sel.Name == "Before" || sel.Sel.Name == "After":
+			if id, isIdent := arg.(*ast.Ident); isIdent && patternkit.IsTimeNowCall(ast.Unparen(sel.X)) {
+				names[id.Name] = true
+			}
+			if id, isIdent := ast.Unparen(sel.X).(*ast.Ident); isIdent && patternkit.IsTimeNowCall(arg) {
+				names[id.Name] = true
+			}
+		}
+		return true
+	})
+	return names
 }
 
 func calledName(call *ast.CallExpr) string {
@@ -238,9 +324,9 @@ func clockName(name string) bool {
 
 // fixedNames returns the names a body binds to a fixed date, its own
 // statements and those of its func literals alike.
-func fixedNames(body *ast.BlockStmt) map[string]bool {
+func fixedNames(s scope) map[string]bool {
 	names := make(map[string]bool)
-	ast.Inspect(body, func(n ast.Node) bool {
+	s(func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			if len(n.Lhs) == len(n.Rhs) {
@@ -282,9 +368,9 @@ func fixedClock(e ast.Expr, bound map[string]bool) bool {
 // givesFixedClock reports a body that gives the code a fixed clock: a func
 // literal returning a fixed moment, or a fixed moment set as a Now or Clock
 // field.
-func givesFixedClock(body *ast.BlockStmt, bound map[string]bool) bool {
+func givesFixedClock(s scope, bound map[string]bool) bool {
 	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	s(func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			found = found || returnsFixedMoment(n.Body, bound)
@@ -306,14 +392,15 @@ func givesFixedClock(body *ast.BlockStmt, bound map[string]bool) bool {
 	return found
 }
 
-// resetsClock reports a body that sets the clock field of the code to a
-// moving one, time.Now or a func literal of its own.
-func resetsClock(body *ast.BlockStmt, bound map[string]bool) bool {
+// resetsClock reports a scope that sets the clock field of a value holding
+// the fixed clock back to a moving one, time.Now or a func literal of its own.
+func resetsClock(s scope, bound, carriers map[string]bool) bool {
 	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	s(func(n ast.Node) bool {
 		if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
 			for i, lhs := range assign.Lhs {
-				if sel, isSel := lhs.(*ast.SelectorExpr); isSel && clockName(sel.Sel.Name) && !fixedClock(assign.Rhs[i], bound) {
+				if sel, isSel := lhs.(*ast.SelectorExpr); isSel && clockName(sel.Sel.Name) &&
+					carriers[rootName(sel.X)] && !fixedClock(assign.Rhs[i], bound) {
 					found = true
 				}
 			}
@@ -321,6 +408,81 @@ func resetsClock(body *ast.BlockStmt, bound map[string]bool) bool {
 		return !found
 	})
 	return found
+}
+
+// clockCarriers returns the names of a scope that hold the fixed clock: the
+// results of a function giving it, a value built with it, a value whose clock
+// field is set to it.
+func clockCarriers(s scope, bound map[string]bool, fixed map[string]map[int]bool) map[string]bool {
+	carriers := make(map[string]bool)
+	s(func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if len(n.Rhs) == 1 && len(n.Lhs) > 1 {
+				if call, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
+					if id, isIdent := ast.Unparen(call.Fun).(*ast.Ident); isIdent && len(fixed[id.Name]) > 0 {
+						for _, lhs := range n.Lhs {
+							carriers[rootName(lhs)] = true
+						}
+					}
+				}
+			}
+			if len(n.Lhs) == len(n.Rhs) {
+				for i, lhs := range n.Lhs {
+					sel, isSel := lhs.(*ast.SelectorExpr)
+					if holdsFixedClock(n.Rhs[i], bound) || isSel && clockName(sel.Sel.Name) && fixedClock(n.Rhs[i], bound) {
+						carriers[rootName(lhs)] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range n.Names {
+				if i < len(n.Values) && holdsFixedClock(n.Values[i], bound) {
+					carriers[name.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	delete(carriers, "_")
+	delete(carriers, "")
+	return carriers
+}
+
+// holdsFixedClock reports a value built with the fixed clock: a func literal
+// returning a fixed moment or a fixed moment set as a Now or Clock field.
+func holdsFixedClock(e ast.Expr, bound map[string]bool) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			found = found || returnsFixedMoment(n.Body, bound)
+		case *ast.KeyValueExpr:
+			if key, ok := n.Key.(*ast.Ident); ok && clockName(key.Name) && fixedMoment(n.Value, bound) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// rootName returns the variable an expression starts from: h of h.hooks.Now.
+func rootName(e ast.Expr) string {
+	for {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			return x.Name
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		default:
+			return ""
+		}
+	}
 }
 
 // returnsFixedMoment reports a function body whose single result is a fixed
