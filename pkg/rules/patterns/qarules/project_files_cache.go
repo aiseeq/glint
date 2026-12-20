@@ -17,3 +17,6 @@ func (*TestEmailRegistrableDomainRule) RootFilesOnlyProjectFiles() {}
 
 // RootFilesOnlyProjectFiles declares that TestSchemaMutationWithoutCleanupRule reads only the root files it is given.
 func (*TestSchemaMutationWithoutCleanupRule) RootFilesOnlyProjectFiles() {}
+
+// RootFilesOnlyProjectFiles declares that TestMixesFixedAndRealClockRule reads only the root files it is given.
+func (*TestMixesFixedAndRealClockRule) RootFilesOnlyProjectFiles() {}
