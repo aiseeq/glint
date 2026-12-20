@@ -36,6 +36,7 @@ func TestTestMixesFixedAndRealClock(t *testing.T) {
 		"sweep/inline_test.go:23",
 		"sweep/sweep_test.go:11",
 		"sweep/sweep_test.go:21",
+		"sweep/sweep_test.go:30",
 	}, rulestest.ProjectFilesRulePlaces(t, NewTestMixesFixedAndRealClockRule(), map[string]string{
 		"sweep/sweep.go": mixedClockCode,
 		// The fixed clock is set in a helper of another file of the package.
@@ -66,6 +67,15 @@ func TestOldFile(t *testing.T) {
 	if !Old(h, "f", 168*time.Hour) {
 		t.Fatal("old file kept")
 	}
+}
+
+func TestOldFileInSubtest(t *testing.T) {
+	t.Run("old", func(t *testing.T) {
+		h, _ := fixture(t)
+		old := time.Now().Add(-200 * time.Hour)
+		_ = os.Chtimes("f", old, old)
+		_ = Old(h, "f", 168*time.Hour)
+	})
 }
 
 func TestOldFileSubtest(t *testing.T) {
@@ -126,6 +136,16 @@ func fixture(t *testing.T) (Hooks, time.Time) {
 }
 
 func realFixture(t *testing.T) Hooks { return Hooks{Now: time.Now} }
+
+type env struct {
+	home string
+	now  time.Time
+}
+
+// fakeHome keeps a fixed moment for the tests that ask for it.
+func fakeHome(t *testing.T) env {
+	return env{home: t.TempDir(), now: time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)}
+}
 `,
 		"sweep/sweep_test.go": `package sweep
 
@@ -137,12 +157,15 @@ import (
 	"time"
 )
 
-// The data are dated from the clock the code runs on.
+// The data are dated from the clock the code runs on; a test that keeps the
+// fixed moment has chosen time.Now() for whatever else it dates by it.
 func TestOldFileFixed(t *testing.T) {
 	h, now := fixture(t)
 	old := now.Add(-200 * time.Hour)
 	_ = os.Chtimes("f", old, old)
 	_ = Old(h, "f", 168*time.Hour)
+	_, later := fixture(t)
+	_ = os.Chtimes("g", later, time.Now().Add(time.Hour))
 }
 
 // The code runs on the real clock too.
@@ -170,6 +193,33 @@ func TestWaitDeadline(t *testing.T) {
 	_ = Old(h, "f", time.Hour)
 }
 
+// The helper holds a fixed moment, but the test never asks for it: the code
+// it runs checks the data against the real clock.
+func TestFreshHeartbeat(t *testing.T) {
+	e := fakeHome(t)
+	beat := time.Now().Add(-time.Minute)
+	_ = os.Chtimes(e.home, beat, beat)
+}
+
+// The test drops the fixed moment and sets the clock of the code back to the
+// real one.
+func TestRealClockAgain(t *testing.T) {
+	h, _ := fixture(t)
+	h.Now = time.Now
+	old := time.Now().Add(-200 * time.Hour)
+	_ = os.Chtimes("f", old, old)
+	_ = Old(h, "f", 168*time.Hour)
+}
+
+// A fixed moment passed as a plain argument is the data of a message, not the
+// clock of the code.
+func TestExpiredMessage(t *testing.T) {
+	fixedNow := time.Date(2026, 11, 20, 12, 0, 0, 0, time.Local)
+	_ = fixedNow.Add(-time.Hour).Format(time.Kitchen)
+	_ = os.Chtimes("f", time.Now().Add(time.Hour), time.Now())
+	_ = Old(realFixture(t), "f", time.Hour)
+}
+
 // A fixed date that is the data to parse, not the clock.
 func TestParsedDate(t *testing.T) {
 	want := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -179,4 +229,59 @@ func TestParsedDate(t *testing.T) {
 }
 `,
 	}))
+}
+
+// A helper declared twice under build tags counts as dropping the fixed
+// moment only where every declaration returns it.
+func TestTestMixesFixedAndRealClockBuildTags(t *testing.T) {
+	fixed := `//go:build fixedclock
+
+package sweep
+
+import (
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T) (Hooks, time.Time) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	return Hooks{Now: func() time.Time { return now }}, now
+}
+`
+	moving := `//go:build !fixedclock
+
+package sweep
+
+import (
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T) (Hooks, time.Time) {
+	return Hooks{Now: func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }}, time.Now()
+}
+`
+	test := `package sweep
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestOldFile(t *testing.T) {
+	h, _ := fixture(t)
+	old := time.Now().Add(-200 * time.Hour)
+	_ = os.Chtimes("f", old, old)
+	_ = Old(h, "f", 168*time.Hour)
+}
+`
+	for _, order := range [][2]string{{fixed, moving}, {moving, fixed}} {
+		assert.Empty(t, rulestest.ProjectFilesRulePlaces(t, NewTestMixesFixedAndRealClockRule(), map[string]string{
+			"sweep/sweep.go":        mixedClockCode,
+			"sweep/clock_a_test.go": order[0],
+			"sweep/clock_b_test.go": order[1],
+			"sweep/sweep_test.go":   test,
+		}))
+	}
 }
