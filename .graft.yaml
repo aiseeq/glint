@@ -8,13 +8,21 @@ version:
 
 # graft applies limits.task to every task but the gate. consumers runs glint
 # up to three times on each consumer project (old, new, new on the old cache), so its
-# median without waits is about 6.5 minutes; it holds the 8-minute limit.
+# median without waits is about 6.5 minutes. install runs all (self-check, test,
+# test-race, lint, vet, build in a row: 7m20s by median on 20.12), then the
+# release (about 1 minute, mostly the push) and the build, so it takes about 9
+# minutes and the limit is 10. The cost sits in test: the duplication tests load
+# 1645 throwaway modules through packages.Load (91 s of their 103 s), 1124 of
+# them distinct. Tried (ticket install-over-limit): running the race packages
+# only under -race (one race run on packages.Load costs more than both runs
+# now), caching what the rule extracts from fixtures (within noise), reusing
+# a repeated load (520 repeats, 23 s at most).
 # The gate builds every test binary of the module (go test -run XXX ./...
 # alone takes about 57 s on a cold cache), then runs the slowest package (frontendrules, about
 # 25 s of external tsc runs), vet and fix: 1m29s-1m50s without waits after the
 # duplication tests were sped up, so it holds a 2-minute limit.
 limits:
-  task: 8m
+  task: 10m
   gate: 2m
 
 checks:
