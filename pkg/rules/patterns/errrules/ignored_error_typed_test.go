@@ -1,6 +1,7 @@
 package errrules
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -346,12 +347,30 @@ func Dropped(err error) {
 
 func lookup(name string) (error, bool) { return nil, name != "" }
 
+var Print []func() error
+
+func FirstPrinter() {
+	_ = Print[0]()
+}
+
+func load[T any]() (T, error) { var zero T; return zero, nil }
+
+func Loaded() int {
+	n, _ := load[int]()
+	return n
+}
+
 func Known(name string) bool {
 	_, ok := lookup(name)
 	return ok
 }
 `})
-	require.Len(t, found, 2, "%v", found)
-	assert.Contains(t, found[0], "AsType")
-	assert.Contains(t, found[1], "lookup")
+	sort.Strings(found)
+	// An index into a slice of funcs has no name, and Print does not make it safe.
+	assert.Equal(t, []string{
+		"Error from  is dropped into the blank identifier",
+		"Error from billing.load is dropped into the blank identifier",
+		"Error from errors.AsType is dropped into the blank identifier",
+		"Error from lookup is dropped into the blank identifier",
+	}, found)
 }

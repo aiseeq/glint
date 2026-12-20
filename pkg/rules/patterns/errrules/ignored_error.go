@@ -209,6 +209,22 @@ func isCloseStmt(stmt ast.Stmt) bool {
 	return ok && selector.Sel.Name == "Close"
 }
 
+// calleeName names the called function as written; a generic function
+// instantiated in the call, f[T](…), by the function its type information
+// resolves, so an index into a slice of funcs stays nameless.
+func calleeName(call *ast.CallExpr, info *types.Info) string {
+	if name := core.ExtractFullFunctionName(call); name != "" {
+		return name
+	}
+	if fn := typeutil.StaticCallee(info, call); fn != nil {
+		if fn.Pkg() != nil {
+			return fn.Pkg().Name() + "." + fn.Name()
+		}
+		return fn.Name()
+	}
+	return ""
+}
+
 // asTypeKeepsFound reports `_, ok := errors.AsType[E](err)`: the first value
 // is the error found in the chain, not a failure of the call - AsType has none -
 // and whether one was found is the second value, which is kept.
@@ -248,7 +264,7 @@ func (r *IgnoredErrorRule) ignoredAssign(fileCtx *core.FileContext, assign *ast.
 		if call == nil || ignored == nil || !patternkit.IsErrorType(ignored) {
 			continue
 		}
-		funcName := core.ExtractFullFunctionName(call)
+		funcName := calleeName(call, info)
 		if isKnownSafeToIgnore(funcName) || writeCannotFail(call, info) || randReadCannotFail(call, info) || asTypeKeepsFound(assign, i, call, info) {
 			continue
 		}
