@@ -266,6 +266,70 @@ func TestCheckFarAfterPause(t *testing.T) {
 	assert.Equal(t, []int{12, 43, 63, 73}, rulestest.ViolationLines(NewTestFixedSleepBeforeAssertRule().AnalyzeFile(ctx)))
 }
 
+// Inside a synctest bubble the clock is virtual: time.Sleep advances it once
+// every goroutine of the bubble is idle, so the pause guesses nothing.
+func TestTestFixedSleepBeforeAssertSynctest(t *testing.T) {
+	ctx := rulestest.GoFile(t, "worker/bridge_test.go", `package worker
+
+import (
+	"testing"
+	bubble "testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestBubble(t *testing.T) {
+	bubble.Test(t, func(t *testing.T) {
+		go work()
+		bubble.Wait()
+		time.Sleep(time.Minute)
+		bubble.Wait()
+		require.Equal(t, 1, hits.Load())
+		check := func(t *testing.T) {
+			time.Sleep(time.Second)
+			require.True(t, ready())
+		}
+		check(t)
+	})
+}
+
+func TestRun(t *testing.T) {
+	(bubble.Run)(func() {
+		time.Sleep(time.Minute)
+		if hits.Load() != 1 {
+			t.Fatal("no hit")
+		}
+	})
+}
+
+func TestOutsideBubble(t *testing.T) {
+	bubble.Test(t, func(t *testing.T) {})
+	go work()
+	time.Sleep(time.Second)
+	require.Equal(t, 1, hits.Load())
+}
+
+func TestNamedAlsoRunAlone(t *testing.T) {
+	time.Sleep(time.Second)
+	require.True(t, ready())
+}
+
+func TestNamedInBubble(t *testing.T) {
+	bubble.Test(t, TestNamedAlsoRunAlone)
+}
+
+func TestShadowedName(t *testing.T) {
+	bubble := t
+	bubble.Run("real", func(t *testing.T) {
+		time.Sleep(time.Second)
+		require.True(t, ready())
+	})
+}
+`)
+	assert.Equal(t, []int{38, 43, 54}, rulestest.ViolationLines(NewTestFixedSleepBeforeAssertRule().AnalyzeFile(ctx)))
+}
+
 // An accepted status range reaching 5xx passes when the server fails.
 func TestTestAcceptsServerErrorStatus(t *testing.T) {
 	ctx := rulestest.GoFile(t, "server/smoke_test.go", `package server

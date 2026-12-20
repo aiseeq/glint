@@ -295,7 +295,11 @@ func (r *TestFixedSleepBeforeAssertRule) AnalyzeFile(ctx *core.FileContext) []*c
 		return nil
 	}
 	var violations []*core.Violation
+	bubbles := synctestBubbles(ctx.GoAST)
 	for _, tb := range testingBodies(ctx.GoAST) {
+		if insideAny(tb.body, bubbles) {
+			continue
+		}
 		inLoop := loopStatements(tb.body)
 		patternkit.ForEachOwnStatementList(tb.body, func(list []ast.Stmt) {
 			for i, stmt := range list {
@@ -322,6 +326,52 @@ func (r *TestFixedSleepBeforeAssertRule) AnalyzeFile(ctx *core.FileContext) []*c
 		})
 	}
 	return violations
+}
+
+// synctestBubbles returns the bodies of the function literals a file runs in
+// a testing/synctest bubble: synctest.Test(t, func...) and
+// synctest.Run(func...). The bubble's clock is virtual — time.Sleep advances
+// it once every goroutine of the bubble is idle — so a pause there is exact,
+// not a guess. A named function is left out: go test may also run it outside
+// the bubble, on the real clock.
+func synctestBubbles(file *ast.File) []*ast.BlockStmt {
+	names := helpers.PackageAliases(file, `"testing/synctest"`, "synctest")
+	if len(names) == 0 {
+		return nil
+	}
+	arity := map[string]int{"Test": 2, "Run": 1}
+	var bubbles []*ast.BlockStmt
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if want, known := arity[sel.Sel.Name]; !known || want != len(call.Args) {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); !ok || !names[pkg.Name] {
+			return true
+		}
+		if lit, ok := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit); ok {
+			bubbles = append(bubbles, lit.Body)
+		}
+		return true
+	})
+	return bubbles
+}
+
+// insideAny reports a body that is one of the outer bodies or nested in one.
+func insideAny(body *ast.BlockStmt, outer []*ast.BlockStmt) bool {
+	for _, o := range outer {
+		if patternkit.ContainsNode(o, body) {
+			return true
+		}
+	}
+	return false
 }
 
 var expiryName = regexp.MustCompile(`(?i)expir|ttl|shortlived|stale`)
