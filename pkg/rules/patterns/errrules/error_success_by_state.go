@@ -233,7 +233,7 @@ func tellsFailure(info *types.Info, results *ast.FieldList, branch *ast.IfStmt, 
 			}
 			result := ret.Results[index]
 			index++
-			if !isIntegerType(info.TypeOf(field.Type)) {
+			if !helpers.IsIntegerType(info.TypeOf(field.Type)) {
 				continue
 			}
 			for source := range fromErr {
@@ -247,15 +247,6 @@ func tellsFailure(info *types.Info, results *ast.FieldList, branch *ast.IfStmt, 
 		}
 	}
 	return false
-}
-
-// isIntegerType reports an integer type, a named one included.
-func isIntegerType(typ types.Type) bool {
-	if typ == nil {
-		return false
-	}
-	basic, ok := typ.Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsInteger != 0
 }
 
 // failedExitCode reports an integer constant other than zero that the constant

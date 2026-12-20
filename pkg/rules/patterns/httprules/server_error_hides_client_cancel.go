@@ -356,7 +356,7 @@ func statusArgIndexes(info *types.Info, call *ast.CallExpr, statusParams map[typ
 		return []int{2}
 	}
 	if sig, isFunc := fn.Type().(*types.Signature); isFunc && sig.Recv() != nil &&
-		fn.Name() == "WriteHeader" && len(call.Args) == 1 && isIntType(info.TypeOf(call.Args[0])) {
+		fn.Name() == "WriteHeader" && len(call.Args) == 1 && helpers.IsIntegerType(info.TypeOf(call.Args[0])) {
 		// http.ResponseWriter.WriteHeader, or a wrapper's own WriteHeader(code int).
 		return []int{0}
 	}
@@ -433,22 +433,13 @@ func intParamIndexes(info *types.Info, fn *ast.FuncDecl) map[types.Object]int {
 			continue
 		}
 		for _, name := range field.Names {
-			if obj := info.Defs[name]; obj != nil && isIntType(obj.Type()) {
+			if obj := info.Defs[name]; obj != nil && helpers.IsIntegerType(obj.Type()) {
 				params[obj] = position
 			}
 			position++
 		}
 	}
 	return params
-}
-
-// isIntType reports whether t is an integer type.
-func isIntType(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	basic, ok := t.Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsInteger != 0
 }
 
 // serverErrorStatuses collects the 5xx codes the body writes as a status. A

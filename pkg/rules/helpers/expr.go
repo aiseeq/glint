@@ -95,6 +95,15 @@ func IsContextType(t types.Type) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
 }
 
+// IsIntegerType reports an integer type, a named one included.
+func IsIntegerType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0
+}
+
 // ReceiverTypeExported reports a method receiver whose base type is exported.
 func ReceiverTypeExported(recv *ast.FieldList) bool {
 	return recv != nil && len(recv.List) > 0 && ast.IsExported(ReceiverTypeName(recv.List[0].Type))
