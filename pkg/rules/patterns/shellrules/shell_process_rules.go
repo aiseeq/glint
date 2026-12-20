@@ -914,7 +914,7 @@ func checkLockInherited(r *shellRule, src *patternkit.ShellSource) []*core.Viola
 		// nil for a script outside the bash grammar (zsh, a template): its
 		// locks count as held by the whole script.
 		file, err := syntax.NewParser().Parse(strings.NewReader(strings.Join(src.Ctx.Lines, "\n")), src.Ctx.Path)
-		if err != nil {
+		if err != nil { //nolint:silent-error-handling -- see above
 			return nil
 		}
 		return file

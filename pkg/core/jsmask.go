@@ -169,36 +169,12 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 	if i+1 < len(buf) {
 		next = buf[i+1]
 	}
+	if c == '/' {
+		if end, ok := m.scanSlash(buf, i, next); ok {
+			return end
+		}
+	}
 	switch {
-	case c == '/' && next == '/':
-		end := i
-		for end < len(buf) && (jsLineTerminator(buf, end) == 0 || end == len(buf)-1) {
-			end++
-		}
-		m.record(i, end, false)
-		for j := i; j < end; j++ {
-			buf[j] = ' '
-		}
-		return end
-	case c == '/' && next == '*':
-		buf[i], buf[i+1] = ' ', ' '
-		m.mode = jsModeBlockComment
-		m.blockStart, m.blockCont = i, false
-		return i + 2
-	case c == '/' && next == '>' && m.prev == '}':
-		// "/>" of a JSX tag whose last attribute is in braces, not a regex
-		// after a block.
-		m.prev, m.prevWord = next, ""
-		return i + 2
-	case c == '/' && m.regexAllowed():
-		if end := regexLiteralEnd(buf, i); end > 0 {
-			for j := i + 1; j < end; j++ {
-				m.literal(buf, j)
-			}
-			// A regex is an operand: a '/' right after it divides.
-			m.prev, m.prevWord = 'r', ""
-			return end + 1
-		}
 	case c == '\'':
 		m.mode = jsModeSingleQuote
 		return i + 1
@@ -237,6 +213,43 @@ func (m *jsMasker) scanCode(buf []byte, i int) int {
 	}
 	m.prev, m.prevWord = c, ""
 	return i + 1
+}
+
+// scanSlash takes a '/' that opens a comment or a regex literal or ends a JSX
+// tag and returns where code goes on; false for a division.
+func (m *jsMasker) scanSlash(buf []byte, i int, next byte) (int, bool) {
+	switch {
+	case next == '/':
+		end := i
+		for end < len(buf) && (jsLineTerminator(buf, end) == 0 || end == len(buf)-1) {
+			end++
+		}
+		m.record(i, end, false)
+		for j := i; j < end; j++ {
+			buf[j] = ' '
+		}
+		return end, true
+	case next == '*':
+		buf[i], buf[i+1] = ' ', ' '
+		m.mode = jsModeBlockComment
+		m.blockStart, m.blockCont = i, false
+		return i + 2, true
+	case next == '>' && m.prev == '}':
+		// "/>" of a JSX tag whose last attribute is in braces, not a regex
+		// after a block.
+		m.prev, m.prevWord = next, ""
+		return i + 2, true
+	case m.regexAllowed():
+		if end := regexLiteralEnd(buf, i); end > 0 {
+			for j := i + 1; j < end; j++ {
+				m.literal(buf, j)
+			}
+			// A regex is an operand: a '/' right after it divides.
+			m.prev, m.prevWord = 'r', ""
+			return end + 1, true
+		}
+	}
+	return 0, false
 }
 
 // jsLineTerminator returns the length of the line terminator at buf[i] that

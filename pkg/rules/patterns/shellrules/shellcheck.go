@@ -346,8 +346,10 @@ func followedName(word *syntax.Word) string {
 				text := p.Value
 				if p.Dollar {
 					var err error
-					if text, err = expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}}); err != nil {
-						return "" // $'…' holds nothing to expand
+					// expand.Literal fails only on a parameter, command or
+					// arithmetic expansion, and $'…' holds none.
+					if text, err = expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}}); err != nil { //nolint:error-masking,silent-error-handling -- see above
+						return ""
 					}
 				}
 				name.WriteString(text)
@@ -402,14 +404,15 @@ func shellcheckConfig(script string) ([]byte, error) {
 // that cannot be read, or that is a pipe or a device, says so.
 func contentAt(path string) (content []byte, found bool) {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	// shellcheck, too, looks on past a path it cannot stat.
+	if err != nil || info.IsDir() { //nolint:masked-error-in-or-condition -- see above
 		return nil, false
 	}
 	if !info.Mode().IsRegular() {
 		return []byte(info.Mode().String()), true
 	}
 	content, err = os.ReadFile(path)
-	if err != nil {
+	if err != nil { //nolint:error-masking -- the error is the content: shellcheck stops at the file, and its text keys the cache
 		return []byte(err.Error()), true
 	}
 	return content, true

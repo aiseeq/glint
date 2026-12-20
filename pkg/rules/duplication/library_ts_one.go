@@ -73,7 +73,7 @@ func (l *tsLibrary) resolveTSImport(path, module string) *core.FileContext {
 // the nearest tsconfig.json at dir or above looks for the module.
 func tsConfigImportPaths(dir, module string) []string {
 	data, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling -- no tsconfig.json here: the nearest one above holds the paths
 		if parent := filepath.Dir(dir); parent != dir {
 			return tsConfigImportPaths(parent, module)
 		}
