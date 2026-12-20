@@ -38,6 +38,7 @@ func TestTestMixesFixedAndRealClock(t *testing.T) {
 		"sweep/more_test.go:18",
 		"sweep/more_test.go:30",
 		"sweep/more_test.go:37",
+		"sweep/more_test.go:47",
 		"sweep/sweep_test.go:11",
 		"sweep/sweep_test.go:21",
 		"sweep/sweep_test.go:30",
@@ -125,6 +126,16 @@ func TestRunnerClosure(t *testing.T) {
 	runner{}.Run(func() {
 		_ = Fresh(h.Now, []Item{{Created: time.Now().Add(-time.Hour)}})
 	})
+}
+
+// A date checked against the real clock outside a loop is still data.
+func TestCheckedFixture(t *testing.T) {
+	h, _ := fixture(t)
+	validThrough := time.Now().Add(-time.Hour)
+	if time.Until(validThrough) > 0 || !validThrough.Before(time.Now()) {
+		t.Fatal("invalid fixture")
+	}
+	_ = Fresh(h.Now, []Item{{Created: validThrough}})
 }
 
 func TestClockFieldAssigned(t *testing.T) {
@@ -263,6 +274,16 @@ func TestExpiredMessage(t *testing.T) {
 	_ = fixedNow.Add(-time.Hour).Format(time.Kitchen)
 	_ = os.Chtimes("f", time.Now().Add(time.Hour), time.Now())
 	_ = Old(realFixture(t), "f", time.Hour)
+}
+
+// A fixed clock kept under a name and then set back to the real one.
+func TestNamedClockReset(t *testing.T) {
+	fixedNow := func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	h := Hooks{Now: fixedNow}
+	h.Now = time.Now
+	stale := time.Now().Add(-time.Hour)
+	_ = os.Chtimes("f", stale, stale)
+	_ = Old(h, "f", time.Minute)
 }
 
 // A fixture of one subtest is not the clock of its sibling.

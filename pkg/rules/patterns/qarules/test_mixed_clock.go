@@ -45,8 +45,8 @@ func init() {
 // sibling. The data are dated by time.Now().Add or time.Now().AddDate, an
 // expiry among them; a deadline is no data: a moment passed to a function of a
 // Deadline, kept in a variable named for a deadline, a timeout or an end, or
-// in one the test holds time.Now() against, is left alone. Date the data from
-// the fixed clock instead.
+// in one a loop of the test holds time.Now() against, is left alone. Date
+// the data from the fixed clock instead.
 type TestMixesFixedAndRealClockRule struct {
 	*rules.BaseRule
 	// fixed maps a directory to its functions that give the code a fixed
@@ -234,7 +234,7 @@ var deadlineName = regexp.MustCompile(`(?i)deadline|timeout|until|stop|end$`)
 
 // deadlineMoments returns the moments of a scope that bound a wait: passed to
 // a function of a Deadline (context.WithDeadline, conn.SetReadDeadline), kept
-// in a variable named for a deadline, or in one the test holds time.Now()
+// in a variable named for a deadline, or in one a loop holds time.Now()
 // against.
 func deadlineMoments(s scope) map[*ast.CallExpr]bool {
 	moments := make(map[*ast.CallExpr]bool)
@@ -274,36 +274,45 @@ func deadlineMoments(s scope) map[*ast.CallExpr]bool {
 	return moments
 }
 
-// waitNames returns the names a scope compares time.Now() with:
-// time.Now().Before(limit), limit.After(time.Now()), time.Until(limit).
+// waitNames returns the names a loop of a scope compares time.Now() with:
+// time.Now().Before(limit), limit.After(time.Now()), time.Until(limit). A
+// comparison outside a loop checks the data, it waits for nothing.
 func waitNames(s scope) map[string]bool {
 	names := make(map[string]bool)
 	s(func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 {
-			return true
-		}
-		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		arg := ast.Unparen(call.Args[0])
-		switch {
-		case helpers.IsIdentNamed(sel.X, "time") && sel.Sel.Name == "Until":
-			if id, isIdent := arg.(*ast.Ident); isIdent {
-				names[id.Name] = true
-			}
-		case sel.Sel.Name == "Before" || sel.Sel.Name == "After":
-			if id, isIdent := arg.(*ast.Ident); isIdent && patternkit.IsTimeNowCall(ast.Unparen(sel.X)) {
-				names[id.Name] = true
-			}
-			if id, isIdent := ast.Unparen(sel.X).(*ast.Ident); isIdent && patternkit.IsTimeNowCall(arg) {
-				names[id.Name] = true
-			}
+		if loop, ok := n.(*ast.ForStmt); ok {
+			ast.Inspect(loop, func(m ast.Node) bool {
+				if call, isCall := m.(*ast.CallExpr); isCall {
+					comparedWithNow(call, names)
+				}
+				return true
+			})
 		}
 		return true
 	})
 	return names
+}
+
+// comparedWithNow adds the name a call compares time.Now() with.
+func comparedWithNow(call *ast.CallExpr, names map[string]bool) {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || len(call.Args) != 1 {
+		return
+	}
+	arg := ast.Unparen(call.Args[0])
+	switch {
+	case helpers.IsIdentNamed(sel.X, "time") && sel.Sel.Name == "Until":
+		if id, isIdent := arg.(*ast.Ident); isIdent {
+			names[id.Name] = true
+		}
+	case sel.Sel.Name == "Before" || sel.Sel.Name == "After":
+		if id, isIdent := arg.(*ast.Ident); isIdent && patternkit.IsTimeNowCall(ast.Unparen(sel.X)) {
+			names[id.Name] = true
+		}
+		if id, isIdent := ast.Unparen(sel.X).(*ast.Ident); isIdent && patternkit.IsTimeNowCall(arg) {
+			names[id.Name] = true
+		}
+	}
 }
 
 func calledName(call *ast.CallExpr) string {
@@ -322,28 +331,36 @@ func clockName(name string) bool {
 	return strings.Contains(lower, "now") || strings.Contains(lower, "clock")
 }
 
-// fixedNames returns the names a body binds to a fixed date, its own
-// statements and those of its func literals alike.
+// fixedNames returns the names a scope binds to a fixed date, or to a func
+// literal returning one - a fixed clock kept under a name. Its own statements
+// and those of its func literals alike.
 func fixedNames(s scope) map[string]bool {
 	names := make(map[string]bool)
-	s(func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			if len(n.Lhs) == len(n.Rhs) {
-				for i, lhs := range n.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" && fixedDate(n.Rhs[i]) {
-						names[id.Name] = true
+	bind := func(fixed func(ast.Expr) bool) {
+		s(func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) {
+					for i, lhs := range n.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" && fixed(n.Rhs[i]) {
+							names[id.Name] = true
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for i, name := range n.Names {
+					if i < len(n.Values) && name.Name != "_" && fixed(n.Values[i]) {
+						names[name.Name] = true
 					}
 				}
 			}
-		case *ast.ValueSpec:
-			for i, name := range n.Names {
-				if i < len(n.Values) && name.Name != "_" && fixedDate(n.Values[i]) {
-					names[name.Name] = true
-				}
-			}
-		}
-		return true
+			return true
+		})
+	}
+	bind(fixedDate)
+	bind(func(e ast.Expr) bool {
+		lit, ok := ast.Unparen(e).(*ast.FuncLit)
+		return ok && returnsFixedMoment(lit.Body, names)
 	})
 	return names
 }
