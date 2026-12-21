@@ -148,8 +148,8 @@ func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info, bounded
 		if other, ok := ast.Unparen(pair[1]).(*ast.SelectorExpr); ok && info.ObjectOf(other.Sel) == field {
 			continue // two values of the field ordered, as a sort does: no threshold
 		}
-		if b, ok := rangeBoundOf(pair[1], info); ok && bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.counterpart}] {
-			continue // a point placed between the two ends of a box: the bounds are the limits, the field a position
+		if b, ok := rangeBoundOf(pair[1], info); ok && bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.counterpart, above: !valueAbove(cmp, pair[0])}] {
+			continue // a point held against both ends of a box from opposite sides: the bounds are the limits, the field a position
 		}
 		if thresholdIsDuration(field.Type()) || z.guardedStructs[thresholdStruct(info.TypeOf(sel.X))] {
 			return field, true
@@ -159,11 +159,16 @@ func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info, bounded
 }
 
 // boundComparison is a value ordered against one end of a min/max pair:
-// the value as written, the box the bound belongs to, and the bound.
+// the value as written, the box the bound belongs to, the bound, and
+// whether the comparison holds the value above the bound. A point in or out
+// of a box stands on opposite sides of its two ends (x >= min && x <= max,
+// x < min || x > max); a value on one side of both is a threshold against
+// a window, not a point.
 type boundComparison struct {
 	value string
 	base  string
 	bound types.Object
+	above bool
 }
 
 // rangeBound is one end of a min/max pair and the other end beside it.
@@ -184,12 +189,22 @@ func boundComparisons(body *ast.BlockStmt, info *types.Info) map[boundComparison
 		}
 		for _, pair := range [][2]ast.Expr{{cmp.X, cmp.Y}, {cmp.Y, cmp.X}} {
 			if b, ok := rangeBoundOf(pair[1], info); ok {
-				bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.self}] = true
+				bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.self, above: valueAbove(cmp, pair[0])}] = true
 			}
 		}
 		return true
 	})
 	return bounded
+}
+
+// valueAbove reports whether an ordered comparison holds value above the
+// other side: value > x, value >= x, x < value, x <= value.
+func valueAbove(cmp *ast.BinaryExpr, value ast.Expr) bool {
+	greater := cmp.Op == token.GTR || cmp.Op == token.GEQ
+	if cmp.X == value {
+		return greater
+	}
+	return !greater
 }
 
 // rangeBoundOf returns the min/max pair expr reads one end of — a field
@@ -229,11 +244,28 @@ func rangeBoundOf(expr ast.Expr, info *types.Info) (rangeBound, bool) {
 	return rangeBound{self: self, counterpart: counterpart, base: base}, true
 }
 
-// rangeCounterpart returns the other end's name of a min/max name.
+// rangeEnds are the name prefixes of the two ends of a range; the longer
+// of two prefixes that share a start comes first (low before lo).
+var rangeEnds = [][2]string{
+	{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"},
+	{"low", "high"}, {"high", "low"}, {"Low", "High"}, {"High", "Low"},
+	{"lo", "hi"}, {"hi", "lo"}, {"Lo", "Hi"}, {"Hi", "Lo"},
+}
+
+// rangeCounterpart returns the other end's name of a range end's name:
+// minX and maxX, lo and hi, x0 and x1.
 func rangeCounterpart(name string) (string, bool) {
-	for _, swap := range [][2]string{{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"}} {
+	for _, swap := range rangeEnds {
 		if rest, ok := strings.CutPrefix(name, swap[0]); ok {
 			return swap[1] + rest, true
+		}
+	}
+	if len(name) > 1 {
+		switch stem := name[:len(name)-1]; name[len(name)-1] {
+		case '0':
+			return stem + "1", true
+		case '1':
+			return stem + "0", true
 		}
 	}
 	return "", false

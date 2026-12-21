@@ -113,6 +113,20 @@ func span(ps []Point, p Point) bool {
 	}
 	return p.Y >= minY && p.Y <= maxY
 }
+
+type area struct{ X0, Y0, X1, Y1 int32 }
+
+func clamp(a area, p Point) Point {
+	x0, y0, x1, y1 := a.X0, a.Y0, a.X1-1, a.Y1-1
+	if p.X < x0 || p.X > x1 || p.Y < y0 || p.Y > y1 {
+		return Point{X: min(max(p.X, x0), x1), Y: min(max(p.Y, y0), y1)}
+	}
+	return p
+}
+
+type span1D struct{ lo, hi int32 }
+
+func (s span1D) has(p Point) bool { return p.X >= s.lo && p.X <= s.hi }
 `,
 	}))
 	require.NoError(t, err)
@@ -145,8 +159,18 @@ func alertSamples(samples []time.Duration, t Thresholds) bool {
 	_ = minLatency
 	return maxLatency > t.Latency
 }
+
+func page(w window, t Thresholds) int {
+	if w.minLatency > t.Latency {
+		return 2
+	}
+	if w.maxLatency > t.Latency {
+		return 1
+	}
+	return 0
+}
 `,
 	}))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"latency/alert.go:12", "latency/alert.go:21"}, patterntest.FoundLines(violations))
+	assert.Equal(t, []string{"latency/alert.go:12", "latency/alert.go:21", "latency/alert.go:25", "latency/alert.go:28"}, patterntest.FoundLines(violations))
 }
