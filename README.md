@@ -184,10 +184,11 @@ Reference:
 Findings of form, style and process are advisories: printed apart from the
 issues, subject to `-s` or `min_severity`, and excluded from issue counts and
 exit status at every `fail_on` level. They cover layering, documentation and
-comments, names, copies and dead code, the form of tests, sizes, and
-suppressions and exceptions themselves. `glint rules` marks such rules
-"advisory only"; the list is `pkg/rules/advisory.go`. A migration without its
-up/down pair is an advisory of `migration-duplicate-version`.
+comments, names, copies and dead code, the form of tests, sizes, avoidable
+allocations, copies and square roots, and suppressions and exceptions
+themselves. `glint rules` marks such rules "advisory only"; the list is
+`pkg/rules/advisory.go`. A migration without its up/down pair is an advisory of
+`migration-duplicate-version`.
 
 Paths in `exclude` and `exceptions` are relative to the directory of the
 configuration file, whichever directory a run checks: with the configuration at

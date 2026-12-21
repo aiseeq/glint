@@ -11,8 +11,9 @@ var thresholdRules = helpers.StringSet([]string{
 
 // messageRules report form, style and process: where code lives, what it is
 // called, how it is documented, whether it repeats other code, how the
-// configuration is kept. Their findings are messages. A rule whose finding is
-// a plain defect (a request without a timeout, a broken link) stays out.
+// configuration is kept, where code may avoid an allocation, a copy or a
+// square root. Their findings are messages. A rule whose finding is a plain
+// defect (a request without a timeout, a broken link) stays out.
 var messageRules = helpers.StringSet([]string{
 	// architecture and structure
 	"import-direction", "layer-violation", "python-file", "response-type-in-function", "scattered-construction",
@@ -39,6 +40,10 @@ var messageRules = helpers.StringSet([]string{
 	// the form of tests
 	"go-test-without-parallel-limit", "skipped-test", "test-gate-count-threshold-instead-of-allowlist",
 	"test-without-parallel", "ts-test-outside-typecheck",
+	// avoidable allocations, copies and square roots: no measured slowdown
+	"allocation-in-hot-function", "hot-function-without-alloc-guard", "large-value-copied-per-element",
+	"nil-dst-in-loop", "reflect-in-hot-function", "small-constant-map-in-hot-function",
+	"sqrt-compared-to-threshold",
 	// suppressions and exceptions
 	"broad-exclusion", "dead-config-exception", "exception-ticket-closed", "stale-suppression",
 	"suppression-without-reason",

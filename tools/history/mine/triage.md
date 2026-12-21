@@ -17,12 +17,10 @@ and record.
 - Read the repository only: `git -C REPO show/log/diff/blame`, reading files.
   No checkout, switch, stash, restore, reset, clean, commit, add, worktree;
   do not create or change files in REPO. Do not run tests, builds, deploys or
-  project make targets. Write only to OUT, with the Write/Edit tools.
-- Do not run glint or any other tool on copies or probe files, and do not
-  write files outside OUT: every such command waits for the user's
-  permission. Decide coverage from the rule sources and tests; when they do
-  not settle it, record the candidate with covered_by=<rule> and say in
-  covered_note that coverage is unverified.
+  project make targets. Write only to OUT.
+- Decide coverage from the rule sources and tests; when they do not settle it,
+  record the candidate with covered_by=<rule> and say in covered_note that
+  coverage is unverified.
 - Do not spend time on cosmetics: a commit that is clearly about UI layout,
   texts, constant values or business formulas is NOT_RULEABLE, stop reading.
 - In a domain-heavy project (a game, trading strategies) most fixes tune
@@ -34,9 +32,8 @@ and record.
 1. `git -C REPO show --stat --format='%H%n%B' HASH` — message and files.
    Messages often explain the ROOT CAUSE — use it.
 2. If the message and file list suggest a bug class — `git -C REPO show HASH -- <file>`
-   for the key files (at most ~200 diff lines per commit; for huge diffs read
-   only code files, not tests or generated code). If no class shows from the
-   message and --stat, stop reading.
+   for the key files. If no class shows from the message and --stat, stop
+   reading.
 3. To conclude "a rule would catch it" you need the code BEFORE the fix: the
    minus lines of the diff or `git -C REPO show HASH^:<path>`.
 4. Fixes come in series on one topic (fix, revert, fix again). If a commit

@@ -6,7 +6,7 @@ This guide describes the glint version that printed it.
 
 Fix findings in code instead of hiding them. Handle high and critical findings in your task; resolve lower findings, including Low, before the ticket is done. If unfinished, record the remaining work on an open ticket. Use `glint explain <rule>` for details.
 
-Glint displays findings of form, style and process (layering, documentation, names, copies, dead code, sizes, suppressions) as advisories that never count as issues or fail a check at any `fail_on` level; `glint rules` marks these rules "advisory only".
+Glint displays findings of form, style and process (layering, documentation, names, copies, dead code, sizes, suppressions) and advice on avoidable allocations, copies and square roots as advisories that never count as issues or fail a check at any `fail_on` level; `glint rules` marks these rules "advisory only".
 
 ## False positive
 
@@ -26,7 +26,7 @@ If glint missed a defect it could detect, file a ticket with the defect class in
 
 ## Config
 
-Run `glint init` to create `.glint.yaml`; inspect it with `glint config show` and check it with `glint config validate`. Only the human owner may change the shared gate threshold; an agent must not change it.
+Run `glint init` to create `.glint.yaml`; inspect it with `glint config show` and check it with `glint config validate`. Change the shared gate threshold only on the human owner's explicit instruction.
 
 ## Marks
 
