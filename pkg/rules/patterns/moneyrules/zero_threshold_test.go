@@ -118,3 +118,35 @@ func span(ps []Point, p Point) bool {
 	require.NoError(t, err)
 	assert.Empty(t, patterntest.FoundLines(violations))
 }
+
+// A threshold of 0 against the observed peak of a window is still the
+// defect: the peak is one bound alone, no point is placed between two.
+func TestZeroThresholdNotHonoredOneBoundIsNoBox(t *testing.T) {
+	violations, err := NewZeroThresholdNotHonoredRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+		"latency/alert.go": `package latency
+
+import "time"
+
+type Thresholds struct{ Latency time.Duration }
+
+var Defaults = map[string]Thresholds{"mail": {Latency: 0}}
+
+type window struct{ minLatency, maxLatency time.Duration }
+
+func alert(w window, t Thresholds) bool {
+	return w.maxLatency > t.Latency
+}
+
+func alertSamples(samples []time.Duration, t Thresholds) bool {
+	minLatency, maxLatency := samples[0], samples[0]
+	for _, s := range samples {
+		minLatency, maxLatency = min(minLatency, s), max(maxLatency, s)
+	}
+	_ = minLatency
+	return maxLatency > t.Latency
+}
+`,
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"latency/alert.go:12", "latency/alert.go:21"}, patterntest.FoundLines(violations))
+}
