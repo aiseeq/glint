@@ -78,3 +78,43 @@ func retry(s *Status, t Thresholds) bool {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"health/monitor.go:25", "health/monitor.go:42"}, patterntest.FoundLines(violations))
 }
+
+// A point checked against the bounds of a box: the bound is the limit, and
+// a 0 coordinate of the point is a place on the map, not a threshold off.
+func TestZeroThresholdNotHonoredSkipsBoxBounds(t *testing.T) {
+	violations, err := NewZeroThresholdNotHonoredRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+		"geo/box.go": `package geo
+
+type Point struct{ X, Y int32 }
+
+var Origin = Point{X: 0, Y: 0}
+
+func (p Point) Unset() bool { return p.X == 0 && p.Y == 0 }
+
+type box struct{ minX, minY, maxX, maxY int32 }
+
+func (b box) inside(p Point) bool {
+	return p.X >= b.minX && p.X <= b.maxX && p.Y >= b.minY && p.Y <= b.maxY
+}
+
+func (b box) gapX(p Point) int64 {
+	if p.X < b.minX {
+		return int64(b.minX) - int64(p.X)
+	} else if p.X > b.maxX {
+		return int64(p.X) - int64(b.maxX)
+	}
+	return 0
+}
+
+func span(ps []Point, p Point) bool {
+	minY, maxY := ps[0].Y, ps[0].Y
+	for _, q := range ps {
+		minY, maxY = min(minY, q.Y), max(maxY, q.Y)
+	}
+	return p.Y >= minY && p.Y <= maxY
+}
+`,
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, patterntest.FoundLines(violations))
+}

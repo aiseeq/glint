@@ -147,11 +147,61 @@ func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info) (*types
 		if other, ok := ast.Unparen(pair[1]).(*ast.SelectorExpr); ok && info.ObjectOf(other.Sel) == field {
 			continue // two values of the field ordered, as a sort does: no threshold
 		}
+		if isRangeBound(pair[1], info) {
+			continue // a value placed against a min/max pair: the bound is the limit, the field a position
+		}
 		if thresholdIsDuration(field.Type()) || z.guardedStructs[thresholdStruct(info.TypeOf(sel.X))] {
 			return field, true
 		}
 	}
 	return nil, false
+}
+
+// isRangeBound reports whether expr reads one end of a min/max pair — a
+// field whose struct also has its counterpart (minX and maxX), or a variable
+// declared beside it.
+func isRangeBound(expr ast.Expr, info *types.Info) bool {
+	var ident *ast.Ident
+	var recv types.Type
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.SelectorExpr:
+		ident, recv = e.Sel, info.TypeOf(e.X)
+	case *ast.Ident:
+		ident = e
+	default:
+		return false
+	}
+	bound, ok := info.ObjectOf(ident).(*types.Var)
+	if !ok {
+		return false
+	}
+	counterpart, ok := rangeCounterpart(bound.Name())
+	if !ok {
+		return false
+	}
+	if bound.IsField() {
+		if recv == nil {
+			return false
+		}
+		other, _, _ := types.LookupFieldOrMethod(recv, true, bound.Pkg(), counterpart)
+		pair, ok := other.(*types.Var)
+		return ok && pair.IsField()
+	}
+	if bound.Parent() == nil {
+		return false
+	}
+	_, ok = bound.Parent().Lookup(counterpart).(*types.Var)
+	return ok
+}
+
+// rangeCounterpart returns the other end's name of a min/max name.
+func rangeCounterpart(name string) (string, bool) {
+	for _, swap := range [][2]string{{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"}} {
+		if rest, ok := strings.CutPrefix(name, swap[0]); ok {
+			return swap[1] + rest, true
+		}
+	}
+	return "", false
 }
 
 // zeroGuardedFields returns the fields a body compares with 0.
