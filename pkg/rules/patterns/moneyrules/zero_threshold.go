@@ -148,8 +148,12 @@ func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info, bounded
 		if other, ok := ast.Unparen(pair[1]).(*ast.SelectorExpr); ok && info.ObjectOf(other.Sel) == field {
 			continue // two values of the field ordered, as a sort does: no threshold
 		}
-		if b, ok := rangeBoundOf(pair[1], info); ok && bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.counterpart, above: !valueAbove(cmp, pair[0])}] {
-			continue // a point held against both ends of a box from opposite sides: the bounds are the limits, the field a position
+		if b, ok := rangeBoundOf(pair[1], info); ok && !thresholdIsDuration(field.Type()) && bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.counterpart, above: !valueAbove(cmp, pair[0])}] {
+			// A point held against both ends of a box from opposite sides:
+			// the bounds are the limits, the field a position. A duration is
+			// never a position, and a window checked in three states
+			// (below min, above max, between) has the same form.
+			continue
 		}
 		if thresholdIsDuration(field.Type()) || z.guardedStructs[thresholdStruct(info.TypeOf(sel.X))] {
 			return field, true
@@ -244,28 +248,13 @@ func rangeBoundOf(expr ast.Expr, info *types.Info) (rangeBound, bool) {
 	return rangeBound{self: self, counterpart: counterpart, base: base}, true
 }
 
-// rangeEnds are the name prefixes of the two ends of a range; the longer
-// of two prefixes that share a start comes first (low before lo).
-var rangeEnds = [][2]string{
-	{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"},
-	{"low", "high"}, {"high", "low"}, {"Low", "High"}, {"High", "Low"},
-	{"lo", "hi"}, {"hi", "lo"}, {"Lo", "Hi"}, {"Hi", "Lo"},
-}
-
-// rangeCounterpart returns the other end's name of a range end's name:
-// minX and maxX, lo and hi, x0 and x1.
+// rangeCounterpart returns the other end's name of a min/max name. Other
+// pairs (x0 and x1, lo and hi) also name two samples or two tiers, which
+// are no box.
 func rangeCounterpart(name string) (string, bool) {
-	for _, swap := range rangeEnds {
+	for _, swap := range [][2]string{{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"}} {
 		if rest, ok := strings.CutPrefix(name, swap[0]); ok {
 			return swap[1] + rest, true
-		}
-	}
-	if len(name) > 1 {
-		switch stem := name[:len(name)-1]; name[len(name)-1] {
-		case '0':
-			return stem + "1", true
-		case '1':
-			return stem + "0", true
 		}
 	}
 	return "", false
