@@ -79,17 +79,18 @@ func retry(s *Status, t Thresholds) bool {
 	assert.Equal(t, []string{"health/monitor.go:25", "health/monitor.go:42"}, patterntest.FoundLines(violations))
 }
 
-// A point checked against the bounds of a box: the bound is the limit, and
-// a 0 coordinate of the point is a place on the map, not a threshold off.
-func TestZeroThresholdNotHonoredSkipsBoxBounds(t *testing.T) {
+// A sign check (x < 0) says a negative value is invalid, not that 0 means
+// off: a point whose coordinates are only checked against the edge of the
+// map is a position, and 0 is a place on it. Seen as a box test.
+func TestZeroThresholdNotHonoredSignCheckIsNoOff(t *testing.T) {
 	violations, err := NewZeroThresholdNotHonoredRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
 		"geo/box.go": `package geo
 
 type Point struct{ X, Y int32 }
 
-var Origin = Point{X: 0, Y: 0}
+var steps = []Point{{X: 0, Y: -3}, {X: 2, Y: 0}}
 
-func (p Point) Unset() bool { return p.X == 0 && p.Y == 0 }
+func onMap(pt Point) bool { return !(pt.X < 0 || pt.Y < 0) && pt.X >= 0 }
 
 type box struct{ minX, minY, maxX, maxY int32 }
 
@@ -97,94 +98,52 @@ func (b box) inside(p Point) bool {
 	return p.X >= b.minX && p.X <= b.maxX && p.Y >= b.minY && p.Y <= b.maxY
 }
 
-func (b box) gapX(p Point) int64 {
-	if p.X < b.minX {
-		return int64(b.minX) - int64(p.X)
-	} else if p.X > b.maxX {
-		return int64(p.X) - int64(b.maxX)
-	}
-	return 0
+func clamp(x0, y0, x1, y1 int32, p Point) bool {
+	return p.X < x0 || p.X > x1 || p.Y < y0 || p.Y > y1
 }
-
-func span(ps []Point, p Point) bool {
-	minY, maxY := ps[0].Y, ps[0].Y
-	for _, q := range ps {
-		minY, maxY = min(minY, q.Y), max(maxY, q.Y)
-	}
-	return p.Y >= minY && p.Y <= maxY
-}
-
 `,
 	}))
 	require.NoError(t, err)
 	assert.Empty(t, patterntest.FoundLines(violations))
 }
 
-// A threshold of 0 against the observed peak of a window is still the
-// defect: the peak is one bound alone, no point is placed between two.
-func TestZeroThresholdNotHonoredOneBoundIsNoBox(t *testing.T) {
+// The window probes of the review: a threshold of 0 (off) against both
+// ends of a window is still reported once the struct checks a field for 0.
+func TestZeroThresholdNotHonoredWindowOfThreshold(t *testing.T) {
 	violations, err := NewZeroThresholdNotHonoredRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
-		"latency/alert.go": `package latency
+		"alerts/limits.go": `package alerts
 
 import "time"
 
-type Thresholds struct{ Latency time.Duration }
-
-var Defaults = map[string]Thresholds{"mail": {Latency: 0}}
-
-type window struct{ minLatency, maxLatency time.Duration }
-
-func alert(w window, t Thresholds) bool {
-	return w.maxLatency > t.Latency
+type Limits struct {
+	Errors, Warnings int
+	Latency          time.Duration
 }
 
-func alertSamples(samples []time.Duration, t Thresholds) bool {
-	minLatency, maxLatency := samples[0], samples[0]
-	for _, s := range samples {
-		minLatency, maxLatency = min(minLatency, s), max(maxLatency, s)
-	}
-	_ = minLatency
-	return maxLatency > t.Latency
+var Quiet = Limits{Errors: 0, Warnings: 0, Latency: 0}
+
+func (l Limits) Silent() bool { return l.Warnings == 0 }
+
+type window struct {
+	minErrors, maxErrors   int
+	minLatency, maxLatency time.Duration
 }
 
-func page(w window, t Thresholds) int {
-	if w.minLatency > t.Latency {
+func flapping(w window, l Limits) bool {
+	return w.minErrors <= l.Errors && w.maxErrors > l.Errors
+}
+
+func level(w window, l Limits) int {
+	if w.minLatency > l.Latency {
 		return 2
 	}
-	if w.maxLatency > t.Latency {
-		return 1
-	}
-	return 0
-}
-
-func level(w window, t Thresholds) int {
-	if w.minLatency > t.Latency {
-		return 2
-	}
-	if w.maxLatency < t.Latency {
+	if w.maxLatency < l.Latency {
 		return 0
 	}
 	return 1
 }
 `,
-		"latency/errors.go": `package latency
-
-type Limits struct{ Errors, Warnings int }
-
-var Quiet = Limits{Errors: 0, Warnings: 0}
-
-func (l Limits) Silent() bool { return l.Warnings == 0 }
-
-type sample struct{ n0, n1 int }
-
-func crossed(s sample, l Limits) bool {
-	return s.n0 < l.Errors && s.n1 >= l.Errors
-}
-`,
 	}))
 	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"latency/alert.go:12", "latency/alert.go:21", "latency/alert.go:25", "latency/alert.go:28",
-		"latency/alert.go:35", "latency/alert.go:38", "latency/errors.go:12", "latency/errors.go:12",
-	}, patterntest.FoundLines(violations))
+	assert.Equal(t, []string{"alerts/limits.go:20", "alerts/limits.go:20", "alerts/limits.go:24", "alerts/limits.go:27"}, patterntest.FoundLines(violations))
 }

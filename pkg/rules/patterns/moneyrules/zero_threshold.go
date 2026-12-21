@@ -84,13 +84,12 @@ func (r *ZeroThresholdNotHonoredRule) AnalyzeGoProject(ctx *core.GoProjectContex
 				continue
 			}
 			guarded := zeroGuardedFields(fn.Body, info)
-			bounded := boundComparisons(fn.Body, info)
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				cmp, ok := n.(*ast.BinaryExpr)
 				if !ok || !thresholdOrderedOp(cmp.Op) {
 					return true
 				}
-				field, ok := known.threshold(cmp, info, bounded)
+				field, ok := known.threshold(cmp, info)
 				if !ok || guarded[field] {
 					return true
 				}
@@ -123,7 +122,7 @@ func (z zeroThresholds) collect(file *ast.File, info *types.Info) {
 				z.setZero[field] = true
 			}
 		case *ast.BinaryExpr:
-			if sel := zeroComparedSelector(node, info); sel != nil {
+			if sel := zeroComparedSelector(node, info); sel != nil && !signCheck(node, info) {
 				if named := thresholdStruct(info.TypeOf(sel.X)); named != nil {
 					z.guardedStructs[named] = true
 				}
@@ -135,7 +134,7 @@ func (z zeroThresholds) collect(file *ast.File, info *types.Info) {
 
 // threshold returns the zero-able threshold field one side of an ordered
 // comparison reads, when the other side is not a constant.
-func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info, bounded map[boundComparison]bool) (*types.Var, bool) {
+func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info) (*types.Var, bool) {
 	for _, pair := range [][2]ast.Expr{{cmp.X, cmp.Y}, {cmp.Y, cmp.X}} {
 		sel, ok := ast.Unparen(pair[0]).(*ast.SelectorExpr)
 		if !ok || info.Types[pair[1]].Value != nil {
@@ -148,116 +147,11 @@ func (z zeroThresholds) threshold(cmp *ast.BinaryExpr, info *types.Info, bounded
 		if other, ok := ast.Unparen(pair[1]).(*ast.SelectorExpr); ok && info.ObjectOf(other.Sel) == field {
 			continue // two values of the field ordered, as a sort does: no threshold
 		}
-		if b, ok := rangeBoundOf(pair[1], info); ok && !thresholdIsDuration(field.Type()) && bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.counterpart, above: !valueAbove(cmp, pair[0])}] {
-			// A point held against both ends of a box from opposite sides:
-			// the bounds are the limits, the field a position. A duration is
-			// never a position, and a window checked in three states
-			// (below min, above max, between) has the same form.
-			continue
-		}
 		if thresholdIsDuration(field.Type()) || z.guardedStructs[thresholdStruct(info.TypeOf(sel.X))] {
 			return field, true
 		}
 	}
 	return nil, false
-}
-
-// boundComparison is a value ordered against one end of a min/max pair:
-// the value as written, the box the bound belongs to, the bound, and
-// whether the comparison holds the value above the bound. A point in or out
-// of a box stands on opposite sides of its two ends (x >= min && x <= max,
-// x < min || x > max); a value on one side of both is a threshold against
-// a window, not a point.
-type boundComparison struct {
-	value string
-	base  string
-	bound types.Object
-	above bool
-}
-
-// rangeBound is one end of a min/max pair and the other end beside it.
-type rangeBound struct {
-	self, counterpart types.Object
-	base              string
-}
-
-// boundComparisons returns the values a body orders against a range bound,
-// so that a value placed against both ends of one box is told from a value
-// against a lone peak.
-func boundComparisons(body *ast.BlockStmt, info *types.Info) map[boundComparison]bool {
-	bounded := make(map[boundComparison]bool)
-	ast.Inspect(body, func(n ast.Node) bool {
-		cmp, ok := n.(*ast.BinaryExpr)
-		if !ok || !thresholdOrderedOp(cmp.Op) {
-			return true
-		}
-		for _, pair := range [][2]ast.Expr{{cmp.X, cmp.Y}, {cmp.Y, cmp.X}} {
-			if b, ok := rangeBoundOf(pair[1], info); ok {
-				bounded[boundComparison{value: types.ExprString(pair[0]), base: b.base, bound: b.self, above: valueAbove(cmp, pair[0])}] = true
-			}
-		}
-		return true
-	})
-	return bounded
-}
-
-// valueAbove reports whether an ordered comparison holds value above the
-// other side: value > x, value >= x, x < value, x <= value.
-func valueAbove(cmp *ast.BinaryExpr, value ast.Expr) bool {
-	greater := cmp.Op == token.GTR || cmp.Op == token.GEQ
-	if cmp.X == value {
-		return greater
-	}
-	return !greater
-}
-
-// rangeBoundOf returns the min/max pair expr reads one end of — a field
-// whose struct also has its counterpart (minX and maxX), or a variable
-// declared beside it.
-func rangeBoundOf(expr ast.Expr, info *types.Info) (rangeBound, bool) {
-	var ident *ast.Ident
-	var recv types.Type
-	var base string
-	switch e := ast.Unparen(expr).(type) {
-	case *ast.SelectorExpr:
-		ident, recv, base = e.Sel, info.TypeOf(e.X), types.ExprString(e.X)
-	case *ast.Ident:
-		ident = e
-	default:
-		return rangeBound{}, false
-	}
-	self, ok := info.ObjectOf(ident).(*types.Var)
-	if !ok {
-		return rangeBound{}, false
-	}
-	name, ok := rangeCounterpart(self.Name())
-	if !ok {
-		return rangeBound{}, false
-	}
-	var other types.Object
-	switch {
-	case self.IsField() && recv != nil:
-		other, _, _ = types.LookupFieldOrMethod(recv, true, self.Pkg(), name)
-	case !self.IsField() && self.Parent() != nil:
-		other = self.Parent().Lookup(name)
-	}
-	counterpart, ok := other.(*types.Var)
-	if !ok || counterpart.IsField() != self.IsField() {
-		return rangeBound{}, false
-	}
-	return rangeBound{self: self, counterpart: counterpart, base: base}, true
-}
-
-// rangeCounterpart returns the other end's name of a min/max name. Other
-// pairs (x0 and x1, lo and hi) also name two samples or two tiers, which
-// are no box.
-func rangeCounterpart(name string) (string, bool) {
-	for _, swap := range [][2]string{{"min", "max"}, {"max", "min"}, {"Min", "Max"}, {"Max", "Min"}} {
-		if rest, ok := strings.CutPrefix(name, swap[0]); ok {
-			return swap[1] + rest, true
-		}
-	}
-	return "", false
 }
 
 // zeroGuardedFields returns the fields a body compares with 0.
@@ -291,6 +185,17 @@ func zeroComparedSelector(cmp *ast.BinaryExpr, info *types.Info) *ast.SelectorEx
 		}
 	}
 	return nil
+}
+
+// signCheck reports whether a comparison with 0 asks for the sign alone —
+// x < 0, x >= 0, 0 > x, 0 <= x. It says a negative value is invalid (or
+// that -1 is off), not that 0 is off: a coordinate checked against the edge
+// of the map so is a position, and 0 a place on it.
+func signCheck(cmp *ast.BinaryExpr, info *types.Info) bool {
+	if isNumericZero(cmp.Y, info) {
+		return cmp.Op == token.LSS || cmp.Op == token.GEQ
+	}
+	return cmp.Op == token.GTR || cmp.Op == token.LEQ
 }
 
 func thresholdOrderedOp(op token.Token) bool {
