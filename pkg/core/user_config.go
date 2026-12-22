@@ -6,7 +6,7 @@ import (
 	"io/fs"
 	"os"
 
-	"gopkg.in/yaml.v3"
+	"github.com/aiseeq/akit/v2/glintconf"
 )
 
 // UserConfigTicketsDir reads tickets_dir of the glint user config at path as
@@ -19,11 +19,9 @@ func UserConfigTicketsDir(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read glint user config %q: %w", path, err)
 	}
-	var config struct {
-		TicketsDir string `yaml:"tickets_dir"`
-	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
+	dir, err := glintconf.TicketsDir(data)
+	if err != nil {
 		return "", fmt.Errorf("parse glint user config %q: %w", path, err)
 	}
-	return config.TicketsDir, nil
+	return dir, nil
 }
