@@ -1,5 +1,5 @@
-github.com/aiseeq/akit/v2 v2.7.0 h1:9hFL43dsACwPi4PoQ8SCx5Kt+3wjBbeOkj1zaRt2Lfc=
-github.com/aiseeq/akit/v2 v2.7.0/go.mod h1:ULtoQ/EnPTyz69+V9gfVlBGSphjdkTzaImsAWW4k8jE=
+github.com/aiseeq/akit/v2 v2.7.1 h1:t1QZ+J1L2exNXpkAdW9u5BSnKNNIbtWdls5TfnQCxjM=
+github.com/aiseeq/akit/v2 v2.7.1/go.mod h1:ULtoQ/EnPTyz69+V9gfVlBGSphjdkTzaImsAWW4k8jE=
 github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
 github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
@@ -45,8 +45,8 @@ github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a h1:SJy1Pu0eH1C29X
 github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a/go.mod h1:DFSS3NAGHthKo1gTlmEcSBiZrRJXi28rLNd/1udP1c8=
 github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
-github.com/wasilibs/go-pgquery v0.0.0-20261201015026-6cf36888cb11 h1:AUz1aQeqjWePRxujRsxaIDVN608LFPsxBfbr2Dl2rEU=
-github.com/wasilibs/go-pgquery v0.0.0-20261201015026-6cf36888cb11/go.mod h1:qsL+i7YEWvAeqOvbo1ARwbB6bdgdZKyravVkGOC8BYk=
+github.com/wasilibs/go-pgquery v0.0.0-20261222014407-4422e14c08f6 h1:F4RihrA0D6L5ou1xmXqp3ePjDYmLaCMgOKVzZnkADVk=
+github.com/wasilibs/go-pgquery v0.0.0-20261222014407-4422e14c08f6/go.mod h1:auER1w6QcyFjF76OeugnhccT6GiHiMHjp2KUpg7/Dr8=
 github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb h1:gQ+ZV4wJke/EBKYciZ2MshEouEHFuinB85dY3f5s1q8=
 github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb/go.mod h1:jMeV4Vpbi8osrE/pKUxRZkVaA0EX7NZN0A9/oRzgpgY=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
