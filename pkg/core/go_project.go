@@ -749,6 +749,11 @@ func (loader *goProjectLoader) loadPackages(moduleDirs []string, overlay map[str
 	}
 	var loaded []*packages.Package
 	for _, moduleDir := range moduleDirs {
+		// Tests: true would return a package as variants (P, P [P.test],
+		// P_test [P.test]) with distinct *types.Named. types.Implements across
+		// variants is false when a method of the interface names a type of the
+		// package, so a live interface looks dead: check every variant and
+		// match implementations by the position of the declaration.
 		modulePackages, err := list(&packages.Config{
 			Mode:       packages.LoadSyntax | packages.NeedModule,
 			Dir:        moduleDir,
