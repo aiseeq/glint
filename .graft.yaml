@@ -221,6 +221,9 @@ tasks:
   # and only when HEAD, the clean tree and bin/glint did not move while it ran.
   consumers:
     desc: compare old and new glint across configured consumers (on the host when this machine is busy) and mark the commit
+    # Heavy itself, not only the comparison it starts: it builds glint and
+    # takes about 50 s of CPU on this machine.
+    heavy: true
     deps: [build]
     usage: -config PATH, -old PATH, -new PATH, -r rules, -j N, -only a,b
     run: ['go run ./tools/consumers -via consumers-compare -host-paths bin/consumers.paths {args}']
