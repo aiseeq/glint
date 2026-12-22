@@ -102,15 +102,15 @@ func TestSizeAdvisories(t *testing.T) {
 func TestAdvisoryRules(t *testing.T) {
 	// A severity override can raise any of these findings to critical.
 	var shown core.ViolationList
-	for _, name := range []string{"instruction-size", "long-function", "shell-script-size", "solid-isp",
-		"solid-srp", "cyclomatic-complexity", "deep-nesting"} {
+	for _, name := range []string{"instruction-size", "long-function", "shell-script-size", "solid-isp", "cyclomatic-complexity",
+		"solid-srp", "deep-nesting"} {
 		shown = append(shown, &core.Violation{Rule: name, Severity: core.SeverityCritical})
 	}
 	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
 	issues, err := findings.addShown("/project", shown)
 	require.NoError(t, err)
-	assert.Equal(t, shown[4:], issues)
-	assert.Equal(t, shown[:4], findings.advisories.list)
+	assert.Equal(t, shown[5:], issues)
+	assert.Equal(t, shown[:5], findings.advisories.list)
 	for _, v := range findings.advisories.list {
 		rule, ok := rules.Get(v.Rule)
 		require.True(t, ok)
@@ -131,6 +131,9 @@ func TestAdvisorySuppressions(t *testing.T) {
 		}},
 		{"long-function", "", "main.go", 100, func(n int) string {
 			return "package main\n\n//nolint:long-function\nfunc main() {\n" + strings.Repeat("\n", n-2) + "\tprintln(1)\n}\n"
+		}},
+		{"cyclomatic-complexity", "architecture", "choose.go", 20, func(n int) string {
+			return "package main\n\nfunc choose(x int) {\n" + strings.Repeat("\tif x > 0 {\n\t\tprintln(x)\n\t}\n", n-1) + "}\n"
 		}},
 		{"solid-isp", "architecture", "api.go", 25, func(n int) string {
 			var methods strings.Builder

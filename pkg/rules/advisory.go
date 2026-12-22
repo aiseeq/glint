@@ -2,11 +2,12 @@ package rules
 
 import "github.com/aiseeq/glint/pkg/rules/helpers"
 
-// thresholdRules report a size that crosses a threshold. A marker or an
-// exception of such a finding is needed on one side of the threshold and idle
-// on the other, so it is not judged stale and lends no severity.
+// thresholdRules report a size or a complexity that crosses a threshold. A
+// marker or an exception of such a finding is needed on one side of the
+// threshold and idle on the other, so it is not judged stale and lends no
+// severity.
 var thresholdRules = helpers.StringSet([]string{
-	"instruction-size", "long-function", "shell-script-size", "solid-isp",
+	"cyclomatic-complexity", "instruction-size", "long-function", "shell-script-size", "solid-isp",
 })
 
 // messageRules report form, style and process: where code lives, what it is
@@ -57,7 +58,7 @@ func IsAdvisory(r Rule) bool {
 }
 
 // HasSizeThreshold reports whether the rule's findings come and go with the
-// size of the code.
+// size or the complexity of the code.
 func HasSizeThreshold(r Rule) bool {
 	return r != nil && thresholdRules[r.Name()]
 }

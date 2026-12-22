@@ -184,11 +184,11 @@ Reference:
 Findings of form, style and process are advisories: printed apart from the
 issues, subject to `-s` or `min_severity`, and excluded from issue counts and
 exit status at every `fail_on` level. They cover layering, documentation and
-comments, names, copies and dead code, the form of tests, sizes, avoidable
-allocations, copies and square roots, and suppressions and exceptions
-themselves. `glint rules` marks such rules "advisory only"; the list is
-`pkg/rules/advisory.go`. A migration without its up/down pair is an advisory of
-`migration-duplicate-version`.
+comments, names, copies and dead code, the form of tests, sizes, cyclomatic
+complexity, avoidable allocations, copies and square roots, and suppressions
+and exceptions themselves. `glint rules` marks such rules "advisory only"; the
+list is `pkg/rules/advisory.go`. A migration without its up/down pair is an
+advisory of `migration-duplicate-version`.
 
 Paths in `exclude` and `exceptions` are relative to the directory of the
 configuration file, whichever directory a run checks: with the configuration at
@@ -273,7 +273,7 @@ To refer to a glint ticket in a suppression reason, use `glint#<slug>`. Set `tic
 
 Always add the reason after the marker. Policy rules may opt out of suppression entirely (implement `rules.SuppressionExempt`; `silent-config-error` does).
 
-Suppressing a size finding (`instruction-size`, `long-function`, `shell-script-size`, `solid-isp`) never raises the severity of `suppression-without-reason` or `broad-exclusion`, and its marker or exception is valid on either side of the threshold.
+Suppressing a size or complexity finding (`cyclomatic-complexity`, `instruction-size`, `long-function`, `shell-script-size`, `solid-isp`) never raises the severity of `suppression-without-reason` or `broad-exclusion`, and its marker or exception is valid on either side of the threshold.
 
 A marker or a finding exception that silenced nothing in the run is reported by `stale-suppression`: it would hide the next real finding on that spot unseen. The rule judges only rules the run executed; a bare `//nolint` and a name that is no glint rule are reported unless the project configures golangci-lint (`.golangci.yml` in the root or above), whose linters such names may mean. Markers are read from the comments of each file's language, the same ones that suppress (see above). `//nolint:glint` names the tool, not a rule, and is reported always: glint honors only `nolint:<rule>`, and golangci-lint takes it for an unknown linter. Exceptions are judged when the run covers the configuration's whole directory. A file-only exception (`file`/`files` and nothing else) is judged by running the rule on the files it names and keeping the findings out of the report; rules whose analysis of one file feeds their findings on others (cross-file duplication, for instance) are not run there, so their file exceptions are not judged. An exception whose files do not exist is `dead-config-exception`'s.
 

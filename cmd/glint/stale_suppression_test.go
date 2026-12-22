@@ -250,17 +250,17 @@ func TestStaleSuppressionAfterConfigMovesWithResultCache(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
 	writeModuleFile(t, root, "go.mod", "module example.com/projectA\n\ngo 1.24\n")
-	writeModuleFile(t, root, "logic.go", "package projectA\nfunc Complex(x int) int { if x > 0 { return 1 }; return 0 }\nfunc Simple() int { return 0 }\n")
+	writeModuleFile(t, root, "logic.go", "package projectA\nfunc Nested(x int) int { if x > 0 { if x > 1 { return 1 } }; return 0 }\nfunc Simple() int { return 0 }\n")
 	config := `version: 1
 categories:
   architecture:
     rules:
-      cyclomatic-complexity:
+      deep-nesting:
         settings:
-          max_complexity: 1
+          max_depth: 1
         exceptions:
           - file: logic.go
-            function: Complex
+            function: Nested
             reason: known finding
           - file: logic.go
             function: Simple
@@ -278,14 +278,14 @@ categories:
 			require.NoError(t, err)
 			cache, err := newRootCache(root, "", cfg, false)
 			require.NoError(t, err)
-			_, uncached := analyzeWithRules(t, root, nil, "cyclomatic-complexity", "stale-suppression")
-			_, cached := analyzeWithRules(t, root, cache, "cyclomatic-complexity", "stale-suppression")
+			_, uncached := analyzeWithRules(t, root, nil, "deep-nesting", "stale-suppression")
+			_, cached := analyzeWithRules(t, root, cache, "deep-nesting", "stale-suppression")
 			assert.Equal(t, []string{tc.stale}, foundAt(uncached))
 			assert.Equal(t, foundAt(uncached), foundAt(cached))
 			require.NoError(t, cache.save())
 			warm, err := newRootCache(root, "", cfg, false)
 			require.NoError(t, err)
-			_, cachedAgain := analyzeWithRules(t, root, warm, "cyclomatic-complexity", "stale-suppression")
+			_, cachedAgain := analyzeWithRules(t, root, warm, "deep-nesting", "stale-suppression")
 			assert.Equal(t, foundAt(uncached), foundAt(cachedAgain))
 			assert.Positive(t, warm.reused)
 		})
