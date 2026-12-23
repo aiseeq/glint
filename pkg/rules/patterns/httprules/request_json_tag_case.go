@@ -1,6 +1,7 @@
 package httprules
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -86,11 +87,13 @@ func (r *RequestJSONTagCaseRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 					continue
 				}
 				reported[field.Pos()] = true
-				file, err := ctx.FileForObject(field)
+				file, line, err := ctx.DeclaredAt(field)
+				if errors.Is(err, core.ErrObjectNotInRun) {
+					continue
+				}
 				if err != nil {
 					return nil, fmt.Errorf("request json tag case: %w", err)
 				}
-				line := ctx.FileSet.Position(field.Pos()).Line
 				if file.IsSuppressed(line, r.Name()) {
 					continue
 				}
