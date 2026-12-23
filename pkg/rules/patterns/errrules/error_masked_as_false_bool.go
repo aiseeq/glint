@@ -220,7 +220,7 @@ func (r *ErrorMaskedAsFalseBoolRule) findViolations(ctx *core.FileContext, info 
 		if ret == nil {
 			return true
 		}
-		if r.hasLoggingCall(ifStmt.Body, info, errName) || handsErrorToLogWrapper(ifStmt.Body, info, errName, ret) {
+		if r.hasLoggingCall(ifStmt.Body, info) || handsErrorToLogWrapper(ifStmt.Body, info, errName, ret) {
 			return true
 		}
 		if answersClient(fn, ifStmt.Body) {
@@ -331,12 +331,23 @@ func classifiesError(cond ast.Expr, errName string) bool {
 	return false
 }
 
-// printsToHandedStderr reports fmt.Fprint* of the error to the error stream a
-// tool takes from its caller, for a test to read it: a field, a parameter or a
+// printsToHandedStderr reports a statement that prints the error to the error stream a
+// tool takes from its caller for a test to read it: a field, a parameter or a
 // variable named stderr, a cobra command's ErrOrStderr(). Only the name tells
 // the stream, so the error itself has to go there, and a value known to be
 // neither an interface nor a file is a buffer that keeps the text to itself.
-func printsToHandedStderr(call *ast.CallExpr, info *types.Info, errName string) bool {
+func printsToHandedStderr(stmt ast.Stmt, info *types.Info, usesErr func(ast.Expr) bool) bool {
+	var printed ast.Expr
+	switch s := stmt.(type) {
+	case *ast.ExprStmt:
+		printed = s.X
+	case *ast.AssignStmt: // _, _ = fmt.Fprintln(...)
+		printed = s.Rhs[0]
+	}
+	call, ok := printed.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || !helpers.IsIdentNamed(sel.X, "fmt") || !strings.HasPrefix(sel.Sel.Name, "Fprint") || len(call.Args) < 2 {
 		return false
@@ -354,19 +365,19 @@ func printsToHandedStderr(call *ast.CallExpr, info *types.Info, errName string) 
 			return false
 		}
 	}
-	return slices.ContainsFunc(call.Args[1:], func(arg ast.Expr) bool { return usesVariable(arg, errName) })
+	return slices.ContainsFunc(call.Args[1:], usesErr)
 }
 
 // hasLoggingCall returns true if any statement in the block calls a logger
-// (see helpers.IsLoggerCallTyped) or prints the error to a handed stderr.
-func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *types.Info, errName string) bool {
+// (see helpers.IsLoggerCallTyped).
+func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *types.Info) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			found = helpers.IsLoggerCallTyped(call, info) || printsToHandedStderr(call, info, errName)
+		if call, ok := n.(*ast.CallExpr); ok && helpers.IsLoggerCallTyped(call, info) {
+			found = true
 		}
 		return !found
 	})
@@ -386,6 +397,9 @@ func handsErrorToLogWrapper(body *ast.BlockStmt, info *types.Info, errName strin
 	for _, stmt := range body.List {
 		if stmt.Pos() > ret.Pos() || rebindsVariable(stmt, errName) {
 			return false
+		}
+		if printsToHandedStderr(stmt, info, usesErr) {
+			return true
 		}
 		exprStmt, ok := stmt.(*ast.ExprStmt)
 		if !ok {

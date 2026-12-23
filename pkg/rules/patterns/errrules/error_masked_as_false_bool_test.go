@@ -715,6 +715,72 @@ func (r *runner) light(name string) bool {
 			expectedCount: 1,
 		},
 		{
+			name: "error written to stderr under a condition — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		if name != "" {
+			fmt.Fprintln(r.Stderr, err)
+		}
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "error written to stderr by a function nobody calls — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		_ = func() { fmt.Fprintln(r.Stderr, err) }
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "stderr gets the error after it is overwritten — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		err = nil
+		fmt.Fprintln(r.Stderr, err)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 1,
+		},
+		{
 			name: "error written to a stdout field — flagged",
 			path: "/src/cmd/tool/history.go",
 			code: `package main
