@@ -58,3 +58,22 @@ func TestInputsHashUsesTheLoadedSchemaBytes(t *testing.T) {
 	require.Same(t, schema, again)
 	require.Nil(t, again.Table("b"))
 }
+
+// The key names a migration by its place in the project: a worktree of the
+// same commit takes the findings the main checkout keeps.
+func TestInputsHashLeavesTheProjectDirectoryOut(t *testing.T) {
+	hash := func(name, text string) string {
+		root := t.TempDir()
+		path := filepath.Join(root, "migrations", name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		key, err := InputsHash(root, nil, true)
+		require.NoError(t, err)
+		return key
+	}
+	const table = "CREATE TABLE orders (id bigint);\n"
+	key := hash("001_orders.up.sql", table)
+	require.Equal(t, key, hash("001_orders.up.sql", table))
+	require.NotEqual(t, key, hash("002_orders.up.sql", table), "another file name")
+	require.NotEqual(t, key, hash("001_orders.up.sql", table+"CREATE TABLE payments (id bigint);\n"), "another text")
+}

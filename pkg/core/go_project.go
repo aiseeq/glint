@@ -382,6 +382,12 @@ func (ctx *GoProjectContext) fileForObject(object types.Object, adjusted bool) (
 	}
 	if filepath.IsAbs(position.Filename) {
 		file, ok := ctx.RunFile(position.Filename)
+		if !ok && adjusted {
+			var err error
+			if file, ok, err = ctx.cgoSource(object, position.Filename); err != nil {
+				return nil, trimmedObject{}, err
+			}
+		}
 		if !ok {
 			return nil, trimmedObject{}, fmt.Errorf("map Go object %s.%s at %s: no file context: %w", pkgPath, object.Name(), position, ErrObjectNotInRun)
 		}
@@ -414,6 +420,37 @@ func (ctx *GoProjectContext) fileForObject(object types.Object, adjusted bool) (
 		return file, trimmedObject{valid: true, pkgPath: pkgPath, packages: sources, filename: filename}, nil
 	}
 	return nil, trimmedObject{}, fmt.Errorf("map Go object %s.%s at %s: %q is not a project file: %w", pkgPath, object.Name(), position, filename, ErrObjectNotInRun)
+}
+
+// cgoSource finds the source of an object declared in a file cgo generated,
+// by the name its //line directives give. Under -trimpath the build cache
+// gives one generated file to every checkout of the package, so the directory
+// they name may be that of another checkout. Cgo's own directive stands before
+// the package clause; a file of another directory was named by the source.
+func (ctx *GoProjectContext) cgoSource(object types.Object, named string) (*FileContext, bool, error) {
+	syntax, err := SharedLoad(ctx, projectSyntaxPackagesKey{}, func() (map[string][]*packages.Package, error) {
+		return projectSyntaxPackages(ctx.Packages), nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	generated := ctx.FileSet.File(object.Pos())
+	for _, pkg := range syntax[objectPkgPath(object)] {
+		if pkg.Types != object.Pkg() || slices.Contains(pkg.GoFiles, generated.Name()) {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			if ctx.FileSet.File(file.Package) != generated {
+				continue
+			}
+			if filepath.Dir(ctx.FileSet.Position(file.Package).Filename) != filepath.Dir(named) {
+				return nil, false, nil
+			}
+			source, ok := ctx.RunFile(filepath.Join(pkg.Dir, filepath.Base(named)))
+			return source, ok, nil
+		}
+	}
+	return nil, false, nil
 }
 
 type projectSyntaxPackagesKey struct{}

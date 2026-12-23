@@ -20,12 +20,14 @@ func IsDataAccessReceiver(name string) bool {
 	if lower == "ctx" {
 		return false
 	}
-	switch lower { // короткие well-known data-access переменные
-	case "db", "dbx", "repo", "store", "dao", "querier":
+	switch lower { // имя целиком
+	case "db", "dbx", "repository", "repo", "store", "datastore", "dao", "querier":
 		return true
 	}
-	for _, suf := range []string{"repository", "repo", "store", "dao", "querier"} {
-		if strings.HasSuffix(lower, suf) { // userRepo, txReqRepo, walletStore, fooRepository
+	// userRepo, txReqRepo, walletStore, fooRepository, user_store — слово с
+	// заглавной или после подчёркивания: restore — не хранилище.
+	for _, suffix := range []string{"Repository", "Repo", "Store", "Dao", "DAO", "Querier"} {
+		if strings.HasSuffix(name, suffix) || strings.HasSuffix(lower, "_"+strings.ToLower(suffix)) {
 			return true
 		}
 	}

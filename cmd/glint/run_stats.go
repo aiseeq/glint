@@ -522,6 +522,7 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 	worktreeRoots := make(map[string]map[string]bool)
 	ruleDays := make(map[string]map[string]bool)
 	cpuMS := make(map[string]int64)
+	cpuRuns := 0
 	populated := make(map[string]bool)
 	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
 		key := day.Format("2006-01-02")
@@ -532,10 +533,18 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 		populated[key] = true
 		report.Runs += d.Runs
 		report.TempRuns += d.TempRuns
+		cpuRuns += d.Runs
 		for name, ms := range d.RuleMS {
 			cpuMS[name] += ms
 		}
 		for root, r := range d.Roots {
+			if temporaryPath(root) {
+				// Counted as a project before such paths were told apart. The
+				// day's rule times keep its share, and so do cpuRuns.
+				report.Runs -= r.Runs
+				report.TempRuns += r.Runs
+				continue
+			}
 			for _, source := range []struct {
 				findings map[string]int
 				roots    map[string]map[string]bool
@@ -606,8 +615,8 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 			share = float64(ms) / float64(total)
 		}
 		perRun := int64(0)
-		if report.Runs > 0 {
-			perRun = ms / int64(report.Runs)
+		if cpuRuns > 0 {
+			perRun = ms / int64(cpuRuns)
 		}
 		report.CPU = append(report.CPU, statsCPU{name, ms, share, perRun})
 	}

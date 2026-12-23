@@ -86,8 +86,15 @@ func resolveGitPath(base, path string) string {
 	return filepath.Clean(path)
 }
 
+// temporaryPath reports a path no project lives at: under the temporary
+// directories or the user's cache, where probes and benchmarks keep whole
+// clones. A worktree there still counts for the main checkout it belongs to.
 func temporaryPath(path string) bool {
-	for _, base := range []string{os.TempDir(), "/var/tmp"} {
+	bases := []string{os.TempDir(), "/var/tmp"}
+	if cache, err := os.UserCacheDir(); err == nil {
+		bases = append(bases, cache)
+	}
+	for _, base := range bases {
 		base, err := filepath.Abs(base)
 		if err == nil && (path == base || strings.HasPrefix(path, base+string(os.PathSeparator))) {
 			return true

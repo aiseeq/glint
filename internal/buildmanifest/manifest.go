@@ -36,12 +36,21 @@ type Package struct {
 	BuildID    string
 	Imports    []string
 	Sources    []string
+	// Opaque says the sources do not tell the whole package: the standard
+	// library, which the toolchain decides, and packages with C or assembly
+	// parts, whose included files go list does not all name. Its BuildID
+	// stands for it.
+	Opaque bool
+	// GoVersion is the language version of the package's module.
+	GoVersion string
 }
 
 type listedPackage struct {
 	ImportPath   string
 	Dir          string
 	BuildID      string
+	Standard     bool
+	Module       *struct{ GoVersion string }
 	Imports      []string
 	GoFiles      []string
 	CgoFiles     []string
@@ -52,7 +61,15 @@ type listedPackage struct {
 	SFiles       []string
 	SwigFiles    []string
 	SwigCXXFiles []string
+	SysoFiles    []string
 	EmbedFiles   []string
+}
+
+// opaque reports a package its listed sources do not tell in full, see
+// Package.Opaque.
+func (l listedPackage) opaque() bool {
+	return l.Standard || len(l.CgoFiles)+len(l.CFiles)+len(l.CXXFiles)+len(l.MFiles)+
+		len(l.SwigFiles)+len(l.SwigCXXFiles)+len(l.SFiles)+len(l.SysoFiles) > 0
 }
 
 func Capture(ctx context.Context, root string) (Snapshot, error) {
@@ -92,12 +109,16 @@ func Capture(ctx context.Context, root string) (Snapshot, error) {
 			Imports:    listed.Imports,
 			Sources: slices.Concat(listed.GoFiles, listed.CgoFiles, listed.CFiles, listed.CXXFiles, listed.MFiles,
 				listed.HFiles, listed.SFiles, listed.SwigFiles, listed.SwigCXXFiles, listed.EmbedFiles),
+			Opaque: listed.opaque(),
+		}
+		if listed.Module != nil {
+			pkg.GoVersion = listed.Module.GoVersion
 		}
 
 		packages[pkg.ImportPath] = pkg
 	}
 
-	goEnv, err := commandOutput(ctx, root, "go", "env", "-json", "GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT")
+	goEnv, err := commandOutput(ctx, root, "go", "env", "-json", "GOFLAGS", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOVERSION")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read build environment: %w", err)
 	}
@@ -113,52 +134,51 @@ func Capture(ctx context.Context, root string) (Snapshot, error) {
 }
 
 func BuildManifest(modulePath string, packages map[string]Package, environment map[string]string) (Manifest, error) {
-	ids := make(map[string]string, len(packages))
-	for path, pkg := range packages {
-		ids[path] = pkg.BuildID
-	}
+	contents := contentIDs{packages: packages, ids: make(map[string]string, len(packages))}
 	manifest := Manifest{Packages: make(map[string]string)}
 	commandPath := modulePath + "/cmd/glint"
 	linked := linkedInto(commandPath, packages)
 	coreParts := make([]string, 0, len(packages)+8)
-	for path, pkg := range packages {
+	for path := range packages {
 		if !withinModule(path, modulePath) {
 			continue
 		}
 		if isRulePackage(path, modulePath) {
-			manifest.Packages[path] = pkg.BuildID
+			id, err := contents.of(path)
+			if err != nil {
+				return Manifest{}, err
+			}
+			manifest.Packages[path] = id
 			continue
 		}
 		// Module packages the binary does not link (build tools, test
 		// helpers) cannot change what it reports.
 		if path != commandPath && linked[path] {
-			coreParts = append(coreParts, path+" "+pkg.BuildID)
+			id, err := contents.of(path)
+			if err != nil {
+				return Manifest{}, err
+			}
+			coreParts = append(coreParts, path+" "+id)
 		}
 	}
 	command, ok := packages[commandPath]
 	if !ok {
 		return Manifest{}, fmt.Errorf("go list did not include %s", commandPath)
 	}
-	sources := append([]string(nil), command.Sources...)
-	sort.Strings(sources)
-	hash := sha256.New()
-	for _, name := range sources {
-		data, err := readFile(filepath.Join(command.Dir, name))
-		if err != nil {
-			return Manifest{}, fmt.Errorf("read %s source %s: %w", commandPath, name, err)
-		}
-		_, _ = fmt.Fprintf(hash, "%s\x00", name)
-		_, _ = hash.Write(data)
-		_, _ = hash.Write([]byte{0})
+	sources, err := sourceHash(command)
+	if err != nil {
+		return Manifest{}, err
 	}
-	coreParts = append(coreParts, "cmd/glint sources "+hex.EncodeToString(hash.Sum(nil)))
+	coreParts = append(coreParts, "cmd/glint sources "+sources)
 	for _, imported := range command.Imports {
 		if isRulePackage(imported, modulePath) || isCommand(imported, modulePath) {
 			continue
 		}
-		if id := ids[imported]; id != "" {
-			coreParts = append(coreParts, "cmd/glint dependency "+imported+" "+id)
+		id, err := contents.of(imported)
+		if err != nil {
+			return Manifest{}, err
 		}
+		coreParts = append(coreParts, "cmd/glint dependency "+imported+" "+id)
 	}
 	environmentJSON, err := json.Marshal(environment)
 	if err != nil {
@@ -169,6 +189,59 @@ func BuildManifest(modulePath string, packages map[string]Package, environment m
 	coreHash := sha256.Sum256([]byte(strings.Join(coreParts, "\n")))
 	manifest.Core = hex.EncodeToString(coreHash[:])[:16]
 	return manifest, nil
+}
+
+// contentIDs names packages by what they are compiled from: their sources and
+// the packages they import. A BuildID also holds the module version, so a
+// raised dependency whose used packages did not change would throw away every
+// result kept by the previous build.
+type contentIDs struct {
+	packages map[string]Package
+	ids      map[string]string
+}
+
+func (c contentIDs) of(path string) (string, error) {
+	if id, ok := c.ids[path]; ok {
+		return id, nil
+	}
+	pkg, ok := c.packages[path]
+	if !ok {
+		return "", nil // "C" and "unsafe" are not compiled
+	}
+	if pkg.Opaque {
+		c.ids[path] = pkg.BuildID
+		return pkg.BuildID, nil
+	}
+	sources, err := sourceHash(pkg)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "%s go%s\n%s\n", path, pkg.GoVersion, sources)
+	for _, imported := range slices.Sorted(slices.Values(pkg.Imports)) {
+		id, err := c.of(imported)
+		if err != nil {
+			return "", err
+		}
+		_, _ = fmt.Fprintf(hash, "%s %s\n", imported, id)
+	}
+	id := hex.EncodeToString(hash.Sum(nil))
+	c.ids[path] = id
+	return id, nil
+}
+
+// sourceHash is the hash of the names and contents of a package's sources.
+func sourceHash(pkg Package) (string, error) {
+	hash := sha256.New()
+	for _, name := range slices.Sorted(slices.Values(pkg.Sources)) {
+		data, err := readFile(filepath.Join(pkg.Dir, name))
+		if err != nil {
+			return "", fmt.Errorf("read %s source %s: %w", pkg.ImportPath, name, err)
+		}
+		_, _ = fmt.Fprintf(hash, "%s %d\x00", name, len(data))
+		_, _ = hash.Write(data)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func VerifyStable(before, after Snapshot) error {

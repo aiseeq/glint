@@ -1,6 +1,8 @@
 package buildmanifest
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -31,6 +33,75 @@ func TestLocalReplaceChangeUpdatesRuleFingerprint(t *testing.T) {
 	after := capture(t, root)
 	require.NotEqual(t, before.Manifest.Packages["example.com/fixture/pkg/rules/check"], after.Manifest.Packages["example.com/fixture/pkg/rules/check"])
 	require.Equal(t, before.Manifest.Core, after.Manifest.Core)
+}
+
+// A raised dependency whose used package kept its text leaves every
+// fingerprint; a changed text or language version changes them, however deep
+// the package is.
+func TestDependencyVersionLeavesTheFingerprints(t *testing.T) {
+	proxy := t.TempDir()
+	dependency := func(version, value, language string) {
+		dir := "example.com/dep@" + version + "/"
+		var archive bytes.Buffer
+		files := zip.NewWriter(&archive)
+		for name, content := range map[string]string{
+			"go.mod":       "module example.com/dep\n\ngo " + language + "\n",
+			"dep.go":       "package dep\nfunc Value() int { return " + value + " }\n",
+			"new/other.go": "package other\nconst Version = \"" + version + "\"\n",
+		} {
+			file, err := files.Create(dir + name)
+			require.NoError(t, err)
+			_, err = file.Write([]byte(content))
+			require.NoError(t, err)
+		}
+		require.NoError(t, files.Close())
+		write(t, proxy, "example.com/dep/@v/"+version+".info", `{"Version":"`+version+`"}`)
+		write(t, proxy, "example.com/dep/@v/"+version+".mod", "module example.com/dep\n\ngo "+language+"\n")
+		write(t, proxy, "example.com/dep/@v/"+version+".zip", archive.String())
+	}
+	dependency("v1.0.0", "1", "1.24")
+	dependency("v1.1.0", "1", "1.24")
+	dependency("v1.2.0", "2", "1.24")
+	dependency("v1.3.0", "1", "1.21")
+	t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
+	t.Setenv("GOFLAGS", "-mod=mod -modcacherw")
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOMODCACHE", t.TempDir())
+
+	root := fixtureModule(t)
+	write(t, root, "cmd/glint/main.go", "package main\nimport _ \"example.com/fixture/pkg/core\"\nfunc main() {}\n")
+	write(t, root, "pkg/core/core.go", "package core\nimport \"example.com/dep\"\nvar Value = dep.Value()\n")
+	write(t, root, "pkg/rules/check/rule.go", "package check\nimport _ \"example.com/fixture/pkg/core\"\n")
+	with := func(version string) Manifest {
+		write(t, root, "go.mod", "module example.com/fixture\n\ngo 1.24\n\nrequire example.com/dep "+version+"\n")
+		return capture(t, root).Manifest
+	}
+	before := with("v1.0.0")
+	require.Equal(t, before, with("v1.1.0"), "the same text under another version")
+	for version, changed := range map[string]string{"v1.2.0": "another text", "v1.3.0": "another language version"} {
+		after := with(version)
+		require.NotEqual(t, before.Core, after.Core, changed)
+		require.NotEqual(t, before.Packages, after.Packages, changed)
+	}
+}
+
+// A package whose listed sources do not tell all of it goes by its BuildID:
+// assembly includes headers go list does not name, an object file is linked
+// as it is.
+func TestPackageWithUnlistedInputsGoesByItsBuildID(t *testing.T) {
+	require.False(t, listedPackage{GoFiles: []string{"a.go"}, EmbedFiles: []string{"names.txt"}}.opaque())
+	for _, listed := range []listedPackage{
+		{Standard: true}, {CgoFiles: []string{"a.go"}}, {SFiles: []string{"a.s"}}, {SysoFiles: []string{"a.syso"}},
+	} {
+		require.True(t, listed.opaque(), "%+v", listed)
+	}
+	id := func(buildID string) string {
+		contents := contentIDs{packages: map[string]Package{"p": {ImportPath: "p", BuildID: buildID, Opaque: true}}, ids: map[string]string{}}
+		id, err := contents.of("p")
+		require.NoError(t, err)
+		return id
+	}
+	require.NotEqual(t, id("first"), id("second"))
 }
 
 func TestBuildTagsChangeRuleFingerprint(t *testing.T) {

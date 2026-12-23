@@ -164,3 +164,43 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 		t.Errorf("legacy findings = %s", encoded)
 	}
 }
+
+// A clone kept in the user's cache - a probe, a benchmark - is no project,
+// and a day folded while it counted as one no longer shows its findings.
+func TestCloneInTheUserCacheIsNoProject(t *testing.T) {
+	project, err := filepath.Abs(permanentTestRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(cache, "bench", "clone")
+	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := permanentProject(clone); got != "" {
+		t.Fatalf("the clone counts as the project %q", got)
+	}
+
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.Local)
+	day := newDaily(now.Format("2006-01-02"))
+	day.Roots[clone] = &dailyRoot{Runs: 1, Findings: map[string]int{"bool-compare": 1}}
+	day.Roots[project] = &dailyRoot{Runs: 1, Findings: map[string]int{"long-function": 1}}
+	day.Runs = 2
+	day.RuleMS["bool-compare"] = 100
+	report, err := buildStats(map[string]*dailyRecord{day.Day: day}, dailyHeader{}, 1, localDay(now), localDay(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Runs != 1 || report.TempRuns != 1 {
+		t.Fatalf("runs = %d, temporary = %d, want one of each", report.Runs, report.TempRuns)
+	}
+	if len(report.CPU) != 1 || report.CPU[0].MSPerRun != 50 {
+		t.Fatalf("CPU = %+v, want 50 ms a run: the day's times cover both", report.CPU)
+	}
+	if len(report.RulesWithFindings) != 1 || report.RulesWithFindings[0].Rule != "long-function" {
+		t.Fatalf("rules with findings = %+v, want long-function alone", report.RulesWithFindings)
+	}
+}

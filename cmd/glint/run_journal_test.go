@@ -250,9 +250,10 @@ func TestPermanentRootClassification(t *testing.T) {
 
 func permanentTestRoot(t *testing.T) string {
 	t.Helper()
-	// The checkout itself may lie under TMPDIR (a merge gate's copy), where
-	// every root counts as temporary; a temp directory of its own that is not
-	// an ancestor of the checkout keeps the project root permanent.
+	// The checkout itself may lie under TMPDIR (a merge gate's copy) or in the
+	// user's cache (a worktree), where every root counts as temporary; a temp
+	// and cache directory of its own that is not an ancestor of the checkout
+	// keeps the project root permanent.
 	tmp, err := os.MkdirTemp("", "glint-run-stats-tmp-")
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +264,7 @@ func permanentTestRoot(t *testing.T) string {
 		}
 	})
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_CACHE_HOME", tmp)
 	root, err := os.MkdirTemp(".", ".run-stats-project-")
 	if err != nil {
 		t.Fatal(err)

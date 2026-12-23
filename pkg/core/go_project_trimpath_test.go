@@ -317,6 +317,32 @@ func Seven() int { return int(C.seven()) }
 	require.ErrorIs(t, err, ErrObjectNotInRun, "a declaration missing from the syntax of the run is skipped as an object outside it")
 }
 
+// Two checkouts of one cgo package share the file cgo generated for the first
+// of them, whose directives name its directory: a declaration still resolves
+// to the source of the checkout that is loaded.
+func TestDeclaredAtCgoOfAnotherCheckout(t *testing.T) {
+	requireCgo(t)
+	for _, checkout := range []string{"first", "second"} {
+		root := t.TempDir()
+		contexts := writeProjectIn(t, root, map[string]string{
+			"go.mod": "module example.com/app\n\ngo 1.24\n",
+			"request.go": "package app\n\n/*\nstatic int eight(void) { return 8; }\n*/\nimport \"C\"\n\n" +
+				"type Input struct {\n\tStrategyID string\n}\n\nfunc Eight() int { return int(C.eight()) }\n\n" +
+				"//line /outside/other.go:37\nconst Limit = 5\n",
+			"other.go": "package app\n",
+		})
+		project, err := LoadGoProject(root, contexts, GoProjectOptions{})
+		require.NoError(t, err)
+		scope := projectPackage(t, project, "example.com/app").Types.Scope()
+		input := scope.Lookup("Input").Type().Underlying().(*types.Struct)
+		file, line, err := project.DeclaredAt(input.Field(0))
+		require.NoError(t, err, checkout)
+		assert.Equal(t, "request.go:9", fmt.Sprintf("%s:%d", file.RelPath, line), checkout)
+		_, _, err = project.DeclaredAt(scope.Lookup("Limit"))
+		require.ErrorIs(t, err, ErrObjectNotInRun, "a directive of the source to a namesake outside")
+	}
+}
+
 // A //line directive tells another file and line for a declaration.
 // FileForObject names the file that holds the declaration, as FileForPosition
 // does; DeclaredAt names the file and the line of the directive, both from one

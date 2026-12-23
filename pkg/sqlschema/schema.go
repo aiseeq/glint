@@ -279,7 +279,7 @@ func load(root string, dirs []string, respectGitignore bool, skipDirs ...string)
 			return nil, "", err
 		}
 		for _, file := range files {
-			if err := schema.applyFile(file, digest); err != nil {
+			if err := schema.applyFile(root, file, digest); err != nil {
 				return nil, "", err
 			}
 			loaded = true
@@ -366,12 +366,18 @@ func compareVersions(a, b string) int {
 
 var gooseDown = regexp.MustCompile(`(?m)^--\s*\+goose\s+Down\b`)
 
-func (s *Schema) applyFile(path string, digest hash.Hash) error {
+// applyFile adds the tables of the migration at path, and to digest its text
+// and its place under root: the directory of the project is not part of it.
+func (s *Schema) applyFile(root, path string, digest hash.Hash) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return &MigrationError{Path: path, Err: err}
 	}
-	_, _ = fmt.Fprintf(digest, "%d:%s%d:", len(path), path, len(content))
+	name, err := filepath.Rel(root, path)
+	if err != nil {
+		return &MigrationError{Path: path, Err: err}
+	}
+	_, _ = fmt.Fprintf(digest, "%d:%s%d:", len(name), name, len(content))
 	_, _ = digest.Write(content)
 	text := string(content)
 	if loc := gooseDown.FindStringIndex(text); loc != nil {
