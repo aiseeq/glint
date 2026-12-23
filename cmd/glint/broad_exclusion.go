@@ -397,7 +397,7 @@ func readOversightPlaces(cfg *core.Config, scopes []string, exceptions []oneLine
 // name (getEnabledRules without --rule and --category).
 func configuredRules(cfg *core.Config) map[string]rules.Rule {
 	executed := make(map[string]rules.Rule)
-	for _, rule := range withBroadExclusion(rules.GetEnabled(cfg)) {
+	for _, rule := range withBroadExclusion(rules.GetEnabled(cfg, flagFull)) {
 		executed[rule.Name()] = rule
 	}
 	return executed

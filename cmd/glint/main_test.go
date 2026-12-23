@@ -1061,7 +1061,7 @@ func TestPrepareScopedAnalysisDefaultRulesSkipGoProjectForConfigFile(t *testing.
 	}
 	cfg := core.DefaultConfig()
 	loader := &countingGoProjectLoader{loader: core.NewGoProjectLoader()}
-	prepared, err := prepareScopedAnalysis(loader, analysisRoot{dir: root, scopes: []string{conf}}, cfg, rules.GetEnabled(cfg), false)
+	prepared, err := prepareScopedAnalysis(loader, analysisRoot{dir: root, scopes: []string{conf}}, cfg, rules.GetEnabled(cfg, false), false)
 	if err != nil {
 		t.Fatalf("prepare scoped analysis: %v", err)
 	}

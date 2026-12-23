@@ -941,7 +941,14 @@ func runGlint(bin, dir, rules, jobs, cacheDir string, useCache bool) ([]output.J
 }
 
 func runGlintWithNoCache(bin, dir, rules, jobs, cacheDir string, noCache bool) ([]output.JSONIssue, string, error) {
+	return runGlintMode(bin, dir, rules, jobs, cacheDir, noCache, true)
+}
+
+func runGlintMode(bin, dir, rules, jobs, cacheDir string, noCache, full bool) ([]output.JSONIssue, string, error) {
 	args := []string{"check", "-o", "json", "--no-color", "--timing"}
+	if full {
+		args = append(args, "--full")
+	}
 	if noCache {
 		args = append(args, "--no-cache")
 	}
@@ -961,6 +968,9 @@ func runGlintWithNoCache(bin, dir, rules, jobs, cacheDir string, noCache bool) (
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if full && err != nil && strings.Contains(stderr.String(), "unknown flag: --full") {
+		return runGlintMode(bin, dir, rules, jobs, cacheDir, noCache, false)
+	}
 	var report output.JSONReport
 	if e := json.Unmarshal(out.Bytes(), &report); e != nil {
 		if strings.Contains(stderr.String(), `unknown rule "`) {

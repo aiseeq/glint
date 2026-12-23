@@ -574,7 +574,7 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 	sort.Slice(report.RulesWithFindings, func(i, j int) bool { return report.RulesWithFindings[i].Rule < report.RulesWithFindings[j].Rule })
 	for _, rule := range rules.All() {
 		name := rule.Name()
-		if len(rootSet[name]) > 0 {
+		if len(rootSet[name]) > 0 || rules.IsFullOnly(name) {
 			continue
 		}
 		since := start.Format("2006-01-02")

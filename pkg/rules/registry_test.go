@@ -126,7 +126,7 @@ func TestRegistryGetEnabled(t *testing.T) {
 	cfg.Categories["enabled-cat"] = core.CategoryConfig{Enabled: true}
 	cfg.Categories["disabled-cat"] = core.CategoryConfig{Enabled: false}
 
-	enabled := r.GetEnabled(cfg)
+	enabled := r.GetEnabled(cfg, false)
 	assert.Len(t, enabled, 2)
 	assert.Equal(t, []string{"r1", "r3"}, []string{enabled[0].Name(), enabled[1].Name()})
 

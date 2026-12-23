@@ -316,8 +316,11 @@ func TestStatsRulesWithoutFindingsOrderAndConsoleCPULimit(t *testing.T) {
 	firstSeen := make(map[string]string, len(allRules))
 	for _, rule := range allRules {
 		name := rule.Name()
-		names = append(names, name)
 		firstSeen[name] = now.Format("2006-01-02")
+		if rules.IsFullOnly(name) {
+			continue // an ordinary check does not run it, so its silence says nothing
+		}
+		names = append(names, name)
 	}
 	sort.Strings(names)
 	firstSeen[names[0]] = start.Format("2006-01-02")

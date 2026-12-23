@@ -113,14 +113,15 @@ func (r *Registry) CountByCategory() map[string]int {
 	return counts
 }
 
-// GetEnabled returns rules that are enabled according to config
-func (r *Registry) GetEnabled(cfg *core.Config) []Rule {
+// GetEnabled returns the rules a run under config takes: with full, the
+// rules reserved for full checks too.
+func (r *Registry) GetEnabled(cfg *core.Config, full bool) []Rule {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	var enabled []Rule
 	for _, rule := range r.rules {
-		if cfg.IsRuleEnabled(rule.Category(), rule.Name()) {
+		if EnabledForRun(cfg, rule.Category(), rule.Name(), full) {
 			enabled = append(enabled, rule)
 		}
 	}
@@ -231,9 +232,9 @@ func Count() int {
 	return globalRegistry.Count()
 }
 
-// GetEnabled returns enabled rules from the global registry
-func GetEnabled(cfg *core.Config) []Rule {
-	return globalRegistry.GetEnabled(cfg)
+// GetEnabled returns the rules of the global registry a run under config takes
+func GetEnabled(cfg *core.Config, full bool) []Rule {
+	return globalRegistry.GetEnabled(cfg, full)
 }
 
 // ConfigureAll configures all rules in the global registry

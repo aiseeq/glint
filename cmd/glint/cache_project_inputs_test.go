@@ -246,7 +246,7 @@ func analyzeUncachedRootWithConfig(t *testing.T, root string, list []rules.Rule,
 	prepared, err := prepareAnalysis(core.NewGoProjectLoader(), root, cfg, list, false)
 	require.NoError(t, err)
 	require.Nil(t, prepared.cache)
-	rootRules := append(rules.GetEnabled(cfg), list...)
+	rootRules := append(rules.GetEnabled(cfg, false), list...)
 	violations, panics, err := analyzeProjectContained(prepared.contexts, prepared.rootFiles, list, rootRules, cfg, prepared.project, nil)
 	require.Empty(t, panics)
 	require.NoError(t, err)

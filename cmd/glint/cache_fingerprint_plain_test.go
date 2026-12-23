@@ -44,7 +44,7 @@ func TestRootIndexCacheIgnoresUnrelatedGoEdit(t *testing.T) {
 		cache, err := openResultCache(dir, "/project", "", "build", "stamp")
 		require.NoError(t, err)
 		cache.keyProject("", inputs, nil, list, "")
-		keyRootFileCache(cache, contexts, append(rules.GetEnabled(cfg), rule), cfg, true)
+		keyRootFileCache(cache, contexts, append(rules.GetEnabled(cfg, false), rule), cfg, true)
 		return cache
 	}
 	original := files("package a\n", "export type T = { status: string; statusGroup: string }\n")

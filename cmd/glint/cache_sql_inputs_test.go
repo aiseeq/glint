@@ -57,7 +57,7 @@ categories:
 			cache = openRootCache(root, nil, cfg, false)
 			require.NotNil(t, cache)
 		}
-		rootRules := append(rules.GetEnabled(cfg), checks[0], checks[1])
+		rootRules := append(rules.GetEnabled(cfg, false), checks[0], checks[1])
 		found, panics, err := analyzeProjectContained(contexts, contexts, []rules.Rule{checks[0], checks[1]}, rootRules, cfg, nil, cache)
 		require.NoError(t, err)
 		require.Empty(t, panics)

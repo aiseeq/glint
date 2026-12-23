@@ -1216,10 +1216,18 @@ func cacheConfigBytes(cfg *core.Config) ([]byte, error) {
 	for i := range exceptions {
 		keys = append(keys, cfg.ExceptionKey(exceptions[i].Exception))
 	}
+	var enabledFullOnly []string
+	for _, rule := range rules.GetEnabled(cfg, false) {
+		if rules.IsFullOnly(rule.Name()) {
+			enabledFullOnly = append(enabledFullOnly, rule.Name())
+		}
+	}
 	return yaml.Marshal(struct {
-		Analysis      core.Config `yaml:"analysis"`
-		ExceptionKeys []string    `yaml:"exception_keys"`
-	}{Analysis: cacheAnalysisConfig(cfg), ExceptionKeys: keys})
+		Analysis        core.Config `yaml:"analysis"`
+		ExceptionKeys   []string    `yaml:"exception_keys"`
+		Full            bool        `yaml:"full"`
+		EnabledFullOnly []string    `yaml:"enabled_full_only"`
+	}{Analysis: cacheAnalysisConfig(cfg), ExceptionKeys: keys, Full: flagFull, EnabledFullOnly: enabledFullOnly})
 }
 
 // cacheStamp identifies everything besides the file that a file-local finding

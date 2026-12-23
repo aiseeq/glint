@@ -87,6 +87,7 @@ var (
 	flagTiming        bool
 	flagCPUProfile    string
 	flagNoCache       bool
+	flagFull          bool
 	flagBaseline      string
 	flagWriteBaseline string
 	// Fix command flags
@@ -163,7 +164,7 @@ Use -C <path> to change directory before running a command; it may be repeated.`
 var checkCmd = &cobra.Command{
 	Use:   "check [paths...]",
 	Short: "Analyze code for issues",
-	Long:  "Analyze code in the specified paths (or current directory if none specified).",
+	Long:  "Analyze code in the specified paths (or current directory if none specified). Use --full to include rules reserved for full checks; explicitly named rules also run without it.",
 	RunE:  runCheck,
 }
 
@@ -249,6 +250,7 @@ func init() {
 	// Check command flags
 	checkCmd.Flags().StringVarP(&flagCategory, "category", "c", "", "Run only specified category")
 	checkCmd.Flags().StringSliceVarP(&flagRules, "rule", "r", nil, "Run only the specified rules (repeat the flag or separate names with commas)")
+	checkCmd.Flags().BoolVar(&flagFull, "full", false, "Include rules reserved for full checks")
 	checkCmd.Flags().StringVarP(&flagMinSeverity, "min-severity", "s", "", "Minimum severity (low, medium, high, critical)")
 	// Empty default: a non-empty one would be indistinguishable from an
 	// explicit -o and would override settings.output from the config.
@@ -1141,7 +1143,7 @@ func loadConfig(projectRoot string) (*core.Config, []rules.Rule, error) {
 func getEnabledRules(cfg *core.Config) ([]rules.Rule, error) {
 	// --category and --rule below replace the configured set, and with it
 	// broad-exclusion added to it.
-	enabledRules := withBroadExclusion(rules.GetEnabled(cfg))
+	enabledRules := withBroadExclusion(rules.GetEnabled(cfg, flagFull))
 
 	if flagCategory != "" {
 		categoryRules := rules.GetByCategory(flagCategory)
@@ -1154,7 +1156,7 @@ func getEnabledRules(cfg *core.Config) ([]rules.Rule, error) {
 		// stays off: it was disabled for a reason the flag does not revisit.
 		enabledRules = enabledRules[:0:0]
 		for _, rule := range categoryRules {
-			if !cfg.IsRuleDisabled(rule.Category(), rule.Name()) {
+			if !cfg.IsRuleDisabled(rule.Category(), rule.Name()) && rules.SelectedByMode(cfg, rule.Category(), rule.Name(), flagFull) {
 				enabledRules = append(enabledRules, rule)
 			}
 		}
@@ -1188,7 +1190,7 @@ func getEnabledRules(cfg *core.Config) ([]rules.Rule, error) {
 // (broadExclusionFindings).
 func withBroadExclusion(enabled []rules.Rule) []rules.Rule {
 	broad, ok := rules.Get(broadExclusionRule)
-	if !ok || slices.ContainsFunc(enabled, func(rule rules.Rule) bool { return rule.Name() == broadExclusionRule }) {
+	if !ok || (rules.IsFullOnly(broadExclusionRule) && !flagFull) || slices.ContainsFunc(enabled, func(rule rules.Rule) bool { return rule.Name() == broadExclusionRule }) {
 		return enabled
 	}
 	enabled = append(slices.Clone(enabled), broad)
@@ -2231,7 +2233,7 @@ func keyRootFileCache(cache *resultCache, rootFiles []*core.FileContext, enabled
 	if cache == nil {
 		return
 	}
-	allRules := sameRootRuleNames(enabledRules, rules.GetEnabled(cfg))
+	allRules := sameRootRuleNames(enabledRules, rules.GetEnabled(cfg, flagFull))
 	cache.rootRunComplete = fullRoot && allRules
 	cache.rootScopeComplete = cache.scopeSpecific
 	hashes := make(map[string][sha256.Size]byte, len(rootFiles))
@@ -2577,6 +2579,9 @@ func runRules(_ *cobra.Command, args []string) error {
 			autofix = " (auto-fix)"
 		}
 
+		if rules.IsFullOnly(info.Name) {
+			autofix += " (full only)"
+		}
 		fmt.Printf("  %-20s %s [%s]%s\n",
 			info.Name,
 			info.Description,
@@ -2608,6 +2613,9 @@ func showRule(name string) error {
 	}
 	info := rules.GetRuleInfo(rule)
 	fmt.Printf("RULE: %s\nCATEGORY: %s\nSEVERITY: %s\nDESCRIPTION: %s\n", info.Name, info.Category, info.Severity.Label(), info.Description)
+	if rules.IsFullOnly(name) {
+		fmt.Println("MODE: full only (unless explicitly selected)")
+	}
 	if _, ok := fix.DefaultRegistry.Get(info.Name); ok {
 		fmt.Println("AUTO-FIX: Available")
 	} else {
@@ -2822,6 +2830,16 @@ func fixProjectRoot(projectRoot string) error {
 	cfg, enabledRules, err := loadConfig(projectRoot)
 	if err != nil {
 		return err
+	}
+
+	if len(flagFixRules) > 0 {
+		enabledRules, err = requestedRules(flagFixRules)
+		if err != nil {
+			return err
+		}
+		enabledRules = slices.DeleteFunc(enabledRules, func(rule rules.Rule) bool {
+			return !cfg.IsRuleEnabled(rule.Category(), rule.Name())
+		})
 	}
 
 	// Filter to only rules that have fixers

@@ -31,7 +31,7 @@ func TestWholeRootRuleSubsetPreservesCachedRootFindings(t *testing.T) {
 		cache.keyProject("", "unchanged-go-inputs", nil, selected, "")
 		rootRules := selected
 		if all {
-			rootRules = append(rules.GetEnabled(cfg), selected...)
+			rootRules = append(rules.GetEnabled(cfg, false), selected...)
 		}
 		found, panics, err := analyzeProjectContained(contexts, contexts, selected, rootRules, cfg, nil, cache)
 		require.NoError(t, err)

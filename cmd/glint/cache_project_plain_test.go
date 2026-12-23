@@ -338,7 +338,7 @@ func TestPureTypeScriptRootRulesAreCachedWithoutProjectKey(t *testing.T) {
 		{RelPath: "b.ts", Content: []byte("export const b = 2\n")},
 	}
 	cfg := core.DefaultConfig()
-	enabled := rules.GetEnabled(cfg)
+	enabled := rules.GetEnabled(cfg, false)
 	var cachedRule rules.Rule
 	for _, rule := range enabled {
 		if rootProjectRuleCacheable(rule) {

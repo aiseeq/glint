@@ -96,8 +96,9 @@ func (c *CategoryConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // RuleConfig contains rule-specific settings
 type RuleConfig struct {
-	Enabled  bool   `yaml:"enabled"`
-	Severity string `yaml:"severity,omitempty"`
+	Enabled         bool   `yaml:"enabled"`
+	EnabledExplicit bool   `yaml:"-"`
+	Severity        string `yaml:"severity,omitempty"`
 	// any-in-public-contract: safe — user-authored YAML, see CategoryConfig.Settings.
 	Settings   map[string]any `yaml:"settings,omitempty"`
 	Exceptions []Exception    `yaml:"exceptions,omitempty"`
@@ -112,7 +113,14 @@ func (r *RuleConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&decoded); err != nil {
 		return err
 	}
+	var presence struct {
+		Enabled *bool `yaml:"enabled"`
+	}
+	if err := value.Decode(&presence); err != nil {
+		return err
+	}
 	*r = RuleConfig(decoded)
+	r.EnabledExplicit = presence.Enabled != nil
 	return nil
 }
 
@@ -642,6 +650,7 @@ func mergeRuleConfig(base, override RuleConfig) RuleConfig {
 	// Enabled has no "unset" state: UnmarshalYAML defaults it to true, so the
 	// override's value is always explicit.
 	merged.Enabled = override.Enabled
+	merged.EnabledExplicit = override.EnabledExplicit || (base.EnabledExplicit && base.Enabled)
 	if override.Severity != "" {
 		merged.Severity = override.Severity
 	}
@@ -682,6 +691,13 @@ func (c *Config) IsRuleEnabled(category, rule string) bool {
 	}
 
 	return true
+}
+
+// IsRuleExplicit reports a named enable or rule-specific settings. Exceptions
+// and severity alone do not opt a rule into the ordinary check.
+func (c *Config) IsRuleExplicit(category, rule string) bool {
+	r, ok := c.Categories[category].Rules[rule]
+	return ok && r.Enabled && (r.EnabledExplicit || r.Settings != nil)
 }
 
 // IsRuleDisabled reports whether the configuration switches the rule off by

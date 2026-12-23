@@ -71,6 +71,9 @@ Agent guidance: run `glint guide` (or `glint guide <section>`).
 
 ## Quick Start
 
+Some rules run only with `glint check --full`. They also run when selected by
+`--rule` or explicitly enabled or configured with rule-specific settings.
+
 ```bash
 # Run a command from another project directory; repeated -C values are
 # resolved one after another, like git -C. A missing directory exits 2.
