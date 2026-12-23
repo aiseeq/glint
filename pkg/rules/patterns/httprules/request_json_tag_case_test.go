@@ -204,3 +204,39 @@ func TestRequestJSONTagCase_NamesakeFieldsOnOneLine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"shared/request.go:4"}, patterntest.FoundLines(violations))
 }
+
+// A request type whose field is declared where the run has no plain file for
+// it does not stop the run: under cgo it is reported in its source file, by a
+// //line directive to a file outside the project it is skipped.
+func TestRequestJSONTagCase_FieldPositionOutsideTheSyntax(t *testing.T) {
+	style := "package app\n\ntype Style struct {\n" +
+		"A string `json:\"a_value\"`\nB string `json:\"b_value\"`\nC string `json:\"c_value\"`\nD string `json:\"d_value\"`\nE string `json:\"e_value\"`\n" +
+		"F string `json:\"f_value\"`\nG string `json:\"g_value\"`\nH string `json:\"h_value\"`\nI string `json:\"i_value\"`\nJ string `json:\"j_value\"`\n}\n"
+	handler := "package app\n\nimport (\"encoding/json\"; \"net/http\")\n\n" +
+		"func Handle(w http.ResponseWriter, r *http.Request) { var input Input; _ = json.NewDecoder(r.Body).Decode(&input) }\n"
+	for _, tc := range []struct {
+		name, request string
+		cgo           bool
+		want          []string
+	}{
+		{name: "cgo file of the module", cgo: true, want: []string{"request.go:9"},
+			request: "package app\n\n/*\nstatic int seven(void) { return 7; }\n*/\nimport \"C\"\n\n" +
+				"type Input struct {\n\tStrategyID string `json:\"StrategyID\"`\n}\n\nfunc Seven() int { return int(C.seven()) }\n"},
+		{name: "line directive to a file outside",
+			request: "package app\n\ntype Input struct {\n//line /elsewhere/request.tmpl:3\n\tStrategyID string `json:\"StrategyID\"`\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.cgo {
+				rulestest.RequireCgo(t)
+			}
+			root, contexts := rulestest.Module(t, map[string]string{
+				"go.mod": "module example.com/app\n\ngo 1.24\n", "request.go": tc.request, "style.go": style, "handler.go": handler,
+			})
+			project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{})
+			require.NoError(t, err)
+			violations, err := NewRequestJSONTagCaseRule().AnalyzeGoProject(project)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, patterntest.FoundLines(violations))
+		})
+	}
+}
