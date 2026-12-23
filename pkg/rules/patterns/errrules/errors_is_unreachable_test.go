@@ -392,3 +392,79 @@ func (h *Handler) Check() error {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"api/api.go:14"}, patterntest.FoundLines(violations))
 }
+
+// A library returns the project's error when the project handed it one: the
+// cause of a cancellation, a function under a type name of the library's, a
+// value behind the library's interface, an error itself. A plain library call
+// has no way to a sentinel of the project.
+func TestErrorsIsTargetUnreachableErrorHandedToLibrary(t *testing.T) {
+	const head = `package jobs
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+var ErrStalled = errors.New("job stalled")
+
+type Visit = fs.WalkDirFunc
+
+type Visitor fs.WalkDirFunc
+
+type Job struct {
+	visit   fs.WalkDirFunc
+	alias   Visit
+	visitor Visitor
+}
+
+func (j *Job) step(string, fs.DirEntry, error) error { return ErrStalled }
+
+type feed struct{}
+
+func (feed) Read([]byte) (int, error) { return 0, ErrStalled }
+
+type brokenFeed struct{ feed }
+
+func (brokenFeed) Error() string { return "broken" }
+
+var _ = []any{context.Cause, io.ReadAll, http.ListenAndServe, os.Remove, filepath.WalkDir}
+
+`
+	for name, test := range map[string]struct {
+		signature, assign string
+		dead              bool
+	}{
+		"cause of a cancellation":      {"ctx context.Context", "err := context.Cause(ctx)", false},
+		"field of a library func type": {"j *Job", `err := filepath.WalkDir(".", j.visit)`, false},
+		"field of an alias":            {"j *Job", `err := filepath.WalkDir(".", j.alias)`, false},
+		"field of a project func type": {"j *Job", `err := filepath.WalkDir(".", fs.WalkDirFunc(j.visitor))`, false},
+		"variable of a func type":      {"visit fs.WalkDirFunc", `err := filepath.WalkDir(".", visit)`, false},
+		"method value":                 {"j *Job", `err := filepath.WalkDir(".", j.step)`, false},
+		"interface of the library":     {"r io.WriterTo", "_, err := r.WriteTo(os.Stdout)", false},
+		"argument behind an interface": {"r io.Reader", "_, err := io.Copy(io.Discard, r)", false},
+		"error with a method":          {"", "_, err := io.ReadAll(brokenFeed{})", false},
+		"wrapped by the library":       {"feed feed", "wrapped := io.NopCloser(feed)\n\t_, err := io.ReadAll(wrapped)", false},
+		"value of the library":         {"path string", "file := http.Dir(path)\n\topened, _ := file.Open(path)\n\terr := opened.Close()", true},
+		"error handed over":            {"j *Job", `err := errors.Unwrap(j.step("", nil, nil))`, false},
+		"plain call":                   {"path string", "err := os.Remove(path)", true},
+		"call without a callback":      {"addr string", "err := http.ListenAndServe(addr, nil)", true},
+		"context is no way to a cause": {"ctx context.Context", "_, err := http.NewRequestWithContext(ctx, http.MethodGet, \"/\", nil)", true},
+		"unwrapped error of a library": {"path string", "err := errors.Unwrap(os.Remove(path))", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code := head + "func Check(" + test.signature + ") bool {\n\t" + test.assign + "\n\treturn errors.Is(err, ErrStalled)\n}\n"
+			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{"jobs/jobs.go": code}))
+			require.NoError(t, err)
+			if test.dead {
+				assert.Len(t, violations, 1)
+			} else {
+				assert.Empty(t, patterntest.FoundLines(violations))
+			}
+		})
+	}
+}

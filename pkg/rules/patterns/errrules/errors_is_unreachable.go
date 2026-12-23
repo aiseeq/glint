@@ -507,6 +507,9 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 			set.invalid = rejectedInput(fn, call, call.Args[0])
 		}
 		return set
+	case path == "context" && callee.Name() == "Cause":
+		// Whatever a CancelCauseFunc was given.
+		return unknownErrors()
 	case path == "fmt" && callee.Name() == "Errorf":
 		return f.errorfErrors(fn, call, at)
 	case path == "errors" && callee.Name() == "Join":
@@ -525,11 +528,22 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 		}
 	}
 	set := newErrorSet()
+	handed := call.Args
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && fn.Info.Selections[sel] != nil {
-		set.add(f.callbackErrors(fn.Info.TypeOf(sel.X)), nil)
+		handed = slices.Concat([]ast.Expr{sel.X}, handed)
 	}
-	for _, arg := range call.Args {
-		set.add(f.callbackErrors(fn.Info.TypeOf(arg)), nil)
+	for _, value := range handed {
+		t := fn.Info.TypeOf(value)
+		if t != nil && patternkit.IsErrorType(t) {
+			set.add(f.exprErrors(fn, value, at, 0), nil)
+		}
+		switch {
+		case t == nil:
+		case types.IsInterface(t) && f.libraryValue(fn, value):
+			// The library's own value behind its interface.
+		default:
+			set.add(f.callbackErrors(t), nil)
+		}
 	}
 	set.libraries[callee.Pkg()] = true
 	if noRows := noRowsSource(callee); noRows != nil {
@@ -539,7 +553,8 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 }
 
 // libraryValue reports a local variable every assignment of which is a call
-// into a library: its dynamic type is the library's.
+// into a library that was handed no code of the project: its dynamic type is
+// the library's.
 func (f *errorFlow) libraryValue(fn patternkit.TypedFunc, expr ast.Expr) bool {
 	v, ok := patternkit.VariableOf(fn.Info, ast.Unparen(expr)).(*types.Var)
 	if !ok || patternkit.IsPackageLevelVar(v) {
@@ -563,6 +578,11 @@ func (f *errorFlow) libraryValue(fn patternkit.TypedFunc, expr ast.Expr) bool {
 		callee, ok := typeutil.Callee(fn.Info, call).(*types.Func)
 		if !ok || callee.Pkg() == nil || f.project[callee.Pkg().Path()] {
 			library = false
+		}
+		for _, arg := range call.Args {
+			// io.NopCloser gives back the reader it was handed.
+			carried := f.callbackErrors(fn.Info.TypeOf(arg))
+			library = library && !carried.unknown && len(carried.sentinels) == 0
 		}
 		return library
 	})
@@ -591,8 +611,9 @@ func (f *errorFlow) collectCallbacks(t types.Type, seen map[types.Type]bool, dep
 	if named, ok := t.(*types.Named); ok {
 		if named.Obj().Pkg() == nil || !f.project[named.Obj().Pkg().Path()] {
 			// A library value runs the project code set in its fields: a
-			// command's Execute returns what its RunE returned.
-			if hooksProjectCode(named) {
+			// command's Execute returns what its RunE returned. A function
+			// or an interface under a name of the library's is one too.
+			if hooksProjectCode(named) || runsProjectCode(named) {
 				set.unknown = true
 			}
 			return
@@ -625,12 +646,8 @@ func (f *errorFlow) collectCallbacks(t types.Type, seen map[types.Type]bool, dep
 	case *types.Map:
 		f.collectCallbacks(u.Key(), seen, depth+1, set)
 		f.collectCallbacks(u.Elem(), seen, depth+1, set)
-	case *types.Signature:
-		set.unknown = true
-	case *types.Interface:
-		if len(errorMethods(u)) > 0 {
-			set.unknown = true
-		}
+	case *types.Signature, *types.Interface:
+		set.unknown = runsProjectCode(t)
 	case *types.Struct:
 		for field := range u.Fields() {
 			f.collectCallbacks(field.Type(), seen, depth+1, set)
@@ -649,14 +666,22 @@ func hooksProjectCode(named *types.Named) bool {
 		if !field.Exported() {
 			continue
 		}
-		switch u := field.Type().Underlying().(type) {
-		case *types.Signature:
+		if runsProjectCode(field.Type()) {
 			return true
-		case *types.Interface:
-			if len(errorMethods(u)) > 0 {
-				return true
-			}
 		}
+	}
+	return false
+}
+
+// runsProjectCode reports a function or an interface whose methods return
+// errors: behind it may stand code of the project. A context is left out: its
+// Err returns the errors of the package alone.
+func runsProjectCode(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return true
+	case *types.Interface:
+		return !helpers.IsContextType(t) && len(errorMethods(u)) > 0
 	}
 	return false
 }
