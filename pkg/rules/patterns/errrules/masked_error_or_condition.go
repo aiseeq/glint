@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -26,8 +27,8 @@ func init() {
 // The caller cannot distinguish a storage failure from an honest zero.
 // CLAUDE.md: "Fail explicitly, never degrade silently".
 //
-// Functions WITHOUT an error result are covered too, and there any return from
-// such a branch masks the failure — the error cannot even be handed back:
+// Functions WITHOUT an error result are covered too, and there a return of any
+// value but the one holding the error masks the failure:
 //
 //	func (s *S) dayYield(id string) Decimal {
 //	    share, err := s.share(id)
@@ -48,7 +49,7 @@ func init() {
 // every error of the condition (`if s.Err != nil || last { return s }`) loses
 // none of them either.
 //
-// For functions WITHOUT an error result the log IS the only error channel, so
+// Such a function that returns no holder of the error has only the log, so
 // a branch that mentions the error variable anywhere (logs it, hands it to a
 // collector) or calls an Error/Warn/Fatal-level logger is treated as handled.
 // Functions taking http.ResponseWriter are skipped entirely: an HTTP handler
@@ -85,7 +86,7 @@ func (r *MaskedErrorOrConditionRule) AnalyzeFile(ctx *core.FileContext) []*core.
 			return true
 		}
 		// Функция без error в результатах не «возвращает nil в error-слоте» —
-		// там маскировкой является любой возврат значения из такой ветки.
+		// там маскировкой является возврат значения, в котором ошибки нет.
 		returnsError := lastResultIsErrorType(results)
 		// Единственный bool-результат — зона error-masked-as-false-bool: там
 		// false может честно означать «не подходит», и предикаты уже разобраны.
@@ -126,10 +127,11 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 	recorded := false
 	var maskingReturns []*ast.ReturnStmt
 	var skips []*ast.BranchStmt
-	errOperands := errOperandsInOrCondition(ifStmt.Cond)
-	reassigned := make(map[string]bool)
+	operands := errOperands(ifStmt.Cond)
+	lost := false // the branch may have dropped the errors from their holder
 
 	patternkit.ForEachOwnStatement(ifStmt.Body, func(stmt ast.Stmt) {
+		lost = lost || mayLoseHeld(stmt, operands)
 		switch s := stmt.(type) {
 		case *ast.IfStmt:
 			// A nested check on the error variable means the branch
@@ -145,7 +147,7 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 					handled = true
 				}
 			}
-			// Для функции без error-результата лог — единственный канал ошибки:
+			// Для функции без error-результата лог — тоже канал ошибки:
 			// ветка, которая передаёт err куда-то (логгеру, коллектору) или зовёт
 			// Error/Warn/Fatal-логгер, ошибку обработала — это зона
 			// log-and-return-zero, не маскировка. С error в сигнатуре лог не
@@ -155,10 +157,6 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 				if !returnsError {
 					handled = true
 				}
-			}
-		case *ast.AssignStmt:
-			for _, target := range s.Lhs {
-				reassigned[types.ExprString(target)] = true
 			}
 		case *ast.BranchStmt:
 			// continue skips the item: the failure goes with it unless the
@@ -173,14 +171,14 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 				return
 			}
 			// С error в сигнатуре маскировка — только явный nil в error-слоте.
-			// Без error в сигнатуре деть ошибку некуда: маскирует любой возврат
-			// ЗНАЧЕНИЯ. Голый `return` (void-функция, обработчик) — ранний выход
+			// Без error в сигнатуре маскирует любой возврат ЗНАЧЕНИЯ, кроме того,
+			// чьи поля держат ошибку. Голый `return` (void-функция, обработчик) — ранний выход
 			// после обработки, а не подмена результата.
 			if returnsError {
 				if returnsNilError(s) {
 					maskingReturns = append(maskingReturns, s)
 				}
-			} else if len(s.Results) > 0 && !returnsHolder(s, errOperands, reassigned) {
+			} else if len(s.Results) > 0 && (lost || !returnsHolder(s, operands)) {
 				maskingReturns = append(maskingReturns, s)
 			}
 		}
@@ -284,32 +282,33 @@ func isSingleBoolResult(results *ast.FieldList) bool {
 // conditions are out of scope).
 func errCheckNamesInOrCondition(cond ast.Expr) map[string]bool {
 	names := make(map[string]bool)
-	for _, operand := range errOperandsInOrCondition(cond) {
-		if name, ok := patternkit.ErrLikeName(operand); ok {
-			names[name] = true
-		}
-	}
-	return names
-}
-
-// errOperandsInOrCondition returns the error-like expressions compared via
-// `!= nil` inside ||-disjunctions of the condition: err, s.Err.
-func errOperandsInOrCondition(cond ast.Expr) []ast.Expr {
-	var operands []ast.Expr
 	ast.Inspect(cond, func(n ast.Node) bool {
 		be, ok := n.(*ast.BinaryExpr)
 		if !ok || be.Op != token.LOR {
 			return true
 		}
 		for _, operand := range patternkit.FlattenOr(be) {
-			if _, ok := patternkit.ErrNotNilName(operand); !ok {
-				continue
+			if name, ok := patternkit.ErrNotNilName(operand); ok {
+				names[name] = true
 			}
-			check := operand.(*ast.BinaryExpr)
-			if helpers.IsNilIdent(check.Y) {
-				operands = append(operands, check.X)
-			} else {
-				operands = append(operands, check.Y)
+		}
+		return true
+	})
+	return names
+}
+
+// errOperands returns every error-like expression the condition compares with
+// nil via !=, inside a disjunction or not.
+func errOperands(cond ast.Expr) []ast.Expr {
+	var operands []ast.Expr
+	ast.Inspect(cond, func(n ast.Node) bool {
+		if check, ok := n.(*ast.BinaryExpr); ok {
+			if _, ok := patternkit.ErrNotNilName(check); ok {
+				if helpers.IsNilIdent(check.Y) {
+					operands = append(operands, check.X)
+				} else {
+					operands = append(operands, check.Y)
+				}
 			}
 		}
 		return true
@@ -318,9 +317,8 @@ func errOperandsInOrCondition(cond ast.Expr) []ast.Expr {
 }
 
 // returnsHolder reports a return that hands back, for every error of the
-// condition, the value holding it: s or &s for s.Err and s.db.Err. A holder
-// or an error the branch assigned before the return may hold it no more.
-func returnsHolder(ret *ast.ReturnStmt, errOperands []ast.Expr, reassigned map[string]bool) bool {
+// condition, the value holding it: s or &s for s.Err and s.db.Err.
+func returnsHolder(ret *ast.ReturnStmt, operands []ast.Expr) bool {
 	returned := make(map[string]bool)
 	for _, result := range ret.Results {
 		result = ast.Unparen(result)
@@ -329,24 +327,63 @@ func returnsHolder(ret *ast.ReturnStmt, errOperands []ast.Expr, reassigned map[s
 		}
 		returned[types.ExprString(result)] = true
 	}
-	for _, operand := range errOperands {
-		held := false
-		for expr := operand; !reassigned[types.ExprString(expr)]; {
-			sel, ok := expr.(*ast.SelectorExpr)
-			if !ok {
-				break
-			}
-			expr = sel.X
-			if holder := types.ExprString(expr); returned[holder] && !reassigned[holder] {
-				held = true
-				break
-			}
-		}
-		if !held {
+	for _, operand := range operands {
+		if !slices.ContainsFunc(holders(operand), func(holder string) bool { return returned[holder] }) {
 			return false
 		}
 	}
-	return len(errOperands) > 0
+	return len(operands) > 0
+}
+
+// holders returns the values an error is a field of, from the nearest out:
+// s.db and s for s.db.Err, none for a plain variable.
+func holders(operand ast.Expr) []string {
+	var found []string
+	for {
+		sel, ok := ast.Unparen(operand).(*ast.SelectorExpr)
+		if !ok {
+			return found
+		}
+		operand = sel.X
+		found = append(found, types.ExprString(ast.Unparen(operand)))
+	}
+}
+
+// mayLoseHeld reports a statement after which the holder may hold the error
+// no more: an assignment to the error or to a value holding it, a call that
+// mentions the holder (s.Reset()), a declaration that may shadow it.
+func mayLoseHeld(stmt ast.Stmt, operands []ast.Expr) bool {
+	held := make(map[string]bool)
+	roots := make(map[string]bool)
+	for _, operand := range operands {
+		chain := append(holders(operand), types.ExprString(operand))
+		for _, value := range chain {
+			held[value] = true
+		}
+		if len(chain) > 1 {
+			roots[chain[len(chain)-2]] = true
+		}
+	}
+	switch s := stmt.(type) {
+	case *ast.AssignStmt:
+		for _, target := range s.Lhs {
+			target = ast.Unparen(target)
+			if star, ok := target.(*ast.StarExpr); ok {
+				target = ast.Unparen(star.X)
+			}
+			if held[types.ExprString(target)] {
+				return true
+			}
+		}
+		return slices.ContainsFunc(s.Rhs, func(value ast.Expr) bool {
+			return helpers.ContainsNode[*ast.CallExpr](value, func(call *ast.CallExpr) bool { return exprMentionsAnyName(call, roots) })
+		})
+	case *ast.ExprStmt:
+		return exprMentionsAnyName(s.X, roots)
+	case *ast.DeclStmt:
+		return true
+	}
+	return false
 }
 
 // returnsNilError reports whether the return statement's last value is the

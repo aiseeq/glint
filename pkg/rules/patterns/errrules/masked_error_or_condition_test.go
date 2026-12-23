@@ -338,6 +338,14 @@ func watch(every int) sample {
 	}
 }
 
+func marked(s sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		s.total = every
+		return s
+	}
+	return s
+}
+
 func point(s sample, every int) *sample {
 	if s.AErr != nil || s.BErr != nil || every == 0 {
 		return &s
@@ -395,6 +403,39 @@ func reset(s sample, every int) sample {
 	return s
 }
 
+func both(s sample, every int, err error) sample {
+	if err != nil && (s.AErr != nil || every == 0) {
+		return s
+	}
+	return s
+}
+
+func through(s *sample, every int) *sample {
+	if s.AErr != nil || every == 0 {
+		*s = sample{}
+		return s
+	}
+	return s
+}
+
+func (s *sample) Reset() { s.AErr = nil }
+
+func byMethod(s *sample, every int) *sample {
+	if s.AErr != nil || every == 0 {
+		s.Reset()
+		return s
+	}
+	return s
+}
+
+func shadowed(s sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		var s sample
+		return s
+	}
+	return s
+}
+
 func cleared(s sample, every int) sample {
 	if s.AErr != nil || every == 0 {
 		s.AErr = nil
@@ -403,7 +444,7 @@ func cleared(s sample, every int) sample {
 	return s
 }
 `,
-			wantCount: 6,
+			wantCount: 10,
 		},
 		{
 			name: "an error result set to nil hides the error the value holds",
