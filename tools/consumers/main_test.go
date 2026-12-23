@@ -116,6 +116,7 @@ func TestDifferenceTreatsFindingsAsMultisetAndIgnoresOtherFields(t *testing.T) {
 
 func TestOldBinaryWithoutTheNewRuleCountsAsNoFindings(t *testing.T) {
 	root := t.TempDir()
+	t.Chdir(root) // outside git: the run marks the tree it stands in
 	project := filepath.Join(root, "alpha")
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
@@ -155,6 +156,7 @@ const fillsCache = `case " $* " in *" --no-cache "*) ;; *) [ -z "$GLINT_CACHE_DI
 // which is gone after the run.
 func TestNewBinaryUsesItsOwnResultCacheDirectory(t *testing.T) {
 	root := t.TempDir()
+	t.Chdir(root) // outside git: the run marks the tree it stands in
 	project := filepath.Join(root, "alpha")
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)

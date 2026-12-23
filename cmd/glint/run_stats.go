@@ -37,8 +37,9 @@ func calendarDaysSince(since, today time.Time) int {
 }
 
 type dailyRoot struct {
-	Runs     int            `json:"runs"`
-	Findings map[string]int `json:"findings"`
+	Runs             int            `json:"runs"`
+	Findings         map[string]int `json:"findings"`
+	WorktreeFindings map[string]int `json:"worktree_findings,omitempty"`
 }
 
 type dailyRecord struct {
@@ -64,9 +65,11 @@ type statsCoverage struct {
 }
 
 type statsRuleFinding struct {
-	Rule  string `json:"rule"`
-	Roots int    `json:"roots"`
-	Days  int    `json:"days"`
+	Rule          string `json:"rule"`
+	Roots         int    `json:"roots"`
+	Days          int    `json:"days"`
+	MainRoots     int    `json:"main_roots"`
+	WorktreeRoots int    `json:"worktree_roots"`
 }
 
 type statsRuleEmpty struct {
@@ -165,7 +168,7 @@ func makeStatsReport(path string, days int, now time.Time) (statsReport, error) 
 	start := localDay(now).AddDate(0, 0, -(days - 1))
 	end := localDay(now)
 	data := make(map[string]*dailyRecord)
-	rootCache := make(map[string]bool)
+	rootCache := make(map[string]string)
 	header := dailyHeader{FirstSeen: make(map[string]string)}
 	if err := readDaily(strings.TrimSuffix(path, ".jsonl")+"-daily.jsonl", data, &header); err != nil {
 		return statsReport{}, fmt.Errorf("read daily run journal: %w", err)
@@ -195,32 +198,13 @@ func localDay(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
 }
 
-func isPermanentRoot(root string) bool {
-	if root == "" {
-		return false
+func cachedProject(cache map[string]string, root string) string {
+	if project, ok := cache[root]; ok {
+		return project
 	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	abs = filepath.Clean(abs)
-	for _, base := range []string{os.TempDir(), "/var/tmp"} {
-		base, err = filepath.Abs(base)
-		if err == nil && (abs == base || strings.HasPrefix(abs, base+string(os.PathSeparator))) {
-			return false
-		}
-	}
-	info, err := os.Stat(filepath.Join(abs, ".git"))
-	return err == nil && info.IsDir()
-}
-
-func cachedPermanentRoot(cache map[string]bool, root string) bool {
-	if permanent, ok := cache[root]; ok {
-		return permanent
-	}
-	permanent := isPermanentRoot(root)
-	cache[root] = permanent
-	return permanent
+	project := permanentProject(root)
+	cache[root] = project
+	return project
 }
 
 func newDaily(day string) *dailyRecord {
@@ -230,7 +214,7 @@ func newDaily(day string) *dailyRecord {
 // addEntry adds a run to its day. firstDays, when not nil, gets the earliest
 // day each rule shows time or findings in, temporary roots included: a run
 // anywhere shows the rule existed, though only permanent roots are counted.
-func addEntry(data map[string]*dailyRecord, entry runJournalEntry, rootCache map[string]bool, firstDays map[string]string) error {
+func addEntry(data map[string]*dailyRecord, entry runJournalEntry, rootCache map[string]string, firstDays map[string]string) error {
 	t, err := time.Parse(time.RFC3339, entry.Time)
 	if err != nil {
 		return fmt.Errorf("parse run timestamp %q: %w", entry.Time, err)
@@ -249,21 +233,38 @@ func addEntry(data map[string]*dailyRecord, entry runJournalEntry, rootCache map
 		d = newDaily(day)
 		data[day] = d
 	}
-	if !cachedPermanentRoot(rootCache, entry.Root) {
+	project := entry.Project
+	if project == "" {
+		project = cachedProject(rootCache, entry.Root)
+	}
+	if project == "" {
 		d.TempRuns++
 		return nil
 	}
 	d.Runs++
 	d.WallMS += entry.WallMS
-	r := d.Roots[entry.Root]
+	r := d.Roots[project]
 	if r == nil {
 		r = &dailyRoot{Findings: make(map[string]int)}
-		d.Roots[entry.Root] = r
+		d.Roots[project] = r
 	}
 	r.Runs++
+	findings := r.Findings
+	rootAbs, rootErr := filepath.Abs(entry.Root)
+	projectAbs, projectErr := filepath.Abs(project)
+	if rootErr == nil && projectErr == nil && rootAbs != projectAbs {
+		if r.WorktreeFindings == nil {
+			r.WorktreeFindings = make(map[string]int)
+		}
+		findings = r.WorktreeFindings
+	}
+	if findings == nil {
+		r.Findings = make(map[string]int)
+		findings = r.Findings
+	}
 	for name, count := range entry.Findings {
-		if count > r.Findings[name] {
-			r.Findings[name] = count
+		if count > findings[name] {
+			findings[name] = count
 		}
 	}
 	for name, ms := range entry.RuleMS {
@@ -292,15 +293,26 @@ func mergeDaily(dst, src *dailyRecord) {
 			dst.Roots[root] = r
 		}
 		r.Runs += sr.Runs
+		if r.Findings == nil {
+			r.Findings = make(map[string]int)
+		}
 		for name, count := range sr.Findings {
 			if count > r.Findings[name] {
 				r.Findings[name] = count
 			}
 		}
+		if r.WorktreeFindings == nil {
+			r.WorktreeFindings = make(map[string]int)
+		}
+		for name, count := range sr.WorktreeFindings {
+			if count > r.WorktreeFindings[name] {
+				r.WorktreeFindings[name] = count
+			}
+		}
 	}
 }
 
-func foldRawFile(path string, data map[string]*dailyRecord, rootCache map[string]bool, firstDays map[string]string) (retErr error) {
+func foldRawFile(path string, data map[string]*dailyRecord, rootCache map[string]string, firstDays map[string]string) (retErr error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -425,7 +437,7 @@ func foldRotatedJournal(path string) error {
 		return nil
 	}
 	firstDays := make(map[string]string)
-	if err := foldRawFile(rotated, data, make(map[string]bool), firstDays); err != nil {
+	if err := foldRawFile(rotated, data, make(map[string]string), firstDays); err != nil {
 		return fmt.Errorf("fold rotated run journal: %w", err)
 	}
 	// A rule new to the map was born at most this fold ago, or earlier when
@@ -506,6 +518,8 @@ func writeDailyAtomic(path string, header dailyHeader, data map[string]*dailyRec
 func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, start, end time.Time) (statsReport, error) {
 	report := statsReport{Days: days, RulesWithFindings: []statsRuleFinding{}, RulesWithoutFindings: []statsRuleEmpty{}, CPU: []statsCPU{}, CPUNote: "CPU is a lower estimate: the journal records only rules taking at least 5 ms per run."}
 	rootSet := make(map[string]map[string]bool)
+	mainRoots := make(map[string]map[string]bool)
+	worktreeRoots := make(map[string]map[string]bool)
 	ruleDays := make(map[string]map[string]bool)
 	cpuMS := make(map[string]int64)
 	populated := make(map[string]bool)
@@ -522,12 +536,22 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 			cpuMS[name] += ms
 		}
 		for root, r := range d.Roots {
-			for name, count := range r.Findings {
-				if count > 0 {
+			for _, source := range []struct {
+				findings map[string]int
+				roots    map[string]map[string]bool
+			}{{r.Findings, mainRoots}, {r.WorktreeFindings, worktreeRoots}} {
+				for name, count := range source.findings {
+					if count <= 0 {
+						continue
+					}
 					if rootSet[name] == nil {
 						rootSet[name] = make(map[string]bool)
 					}
 					rootSet[name][root] = true
+					if source.roots[name] == nil {
+						source.roots[name] = make(map[string]bool)
+					}
+					source.roots[name][root] = true
 					if ruleDays[name] == nil {
 						ruleDays[name] = make(map[string]bool)
 					}
@@ -545,7 +569,7 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 	report.Coverage.DaysWithoutRuns = days - report.Coverage.DaysWithRuns
 	report.Coverage.Complete = report.Coverage.From == start.Format("2006-01-02") && report.Coverage.DaysWithoutRuns == 0
 	for name, roots := range rootSet {
-		report.RulesWithFindings = append(report.RulesWithFindings, statsRuleFinding{name, len(roots), len(ruleDays[name])})
+		report.RulesWithFindings = append(report.RulesWithFindings, statsRuleFinding{name, len(roots), len(ruleDays[name]), len(mainRoots[name]), len(worktreeRoots[name])})
 	}
 	sort.Slice(report.RulesWithFindings, func(i, j int) bool { return report.RulesWithFindings[i].Rule < report.RulesWithFindings[j].Rule })
 	for _, rule := range rules.All() {
@@ -610,7 +634,7 @@ func printStats(w io.Writer, report statsReport) error {
 		return fmt.Errorf("write stats run counts: %w", err)
 	}
 	for _, r := range report.RulesWithFindings {
-		if _, err := fmt.Fprintf(w, "  %s  %d roots, %d days\n", r.Rule, r.Roots, r.Days); err != nil {
+		if _, err := fmt.Fprintf(w, "  %s  %d roots, %d days (main: %d, worktree: %d)\n", r.Rule, r.Roots, r.Days, r.MainRoots, r.WorktreeRoots); err != nil {
 			return fmt.Errorf("write stats rule %s: %w", r.Rule, err)
 		}
 	}

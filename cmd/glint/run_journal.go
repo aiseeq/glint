@@ -31,6 +31,7 @@ func (e *runJournalEntry) noteCacheMiss(cache *resultCache) {
 type runJournalEntry struct {
 	Time         string         `json:"time"`
 	Root         string         `json:"root"`
+	Project      string         `json:"project,omitempty"`
 	Version      string         `json:"version"`
 	WallMS       int64          `json:"wall_ms"`
 	Files        int            `json:"files"`
@@ -91,6 +92,9 @@ func openRunJournalLock(path, operation string) (*os.File, error) {
 }
 
 func appendRunJournal(entry runJournalEntry) (retErr error) {
+	if entry.Project == "" {
+		entry.Project = permanentProject(entry.Root)
+	}
 	path, enabled, err := runLogPath()
 	if err != nil {
 		return err

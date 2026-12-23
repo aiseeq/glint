@@ -173,3 +173,16 @@ func TestSignatureTypeKey(t *testing.T) {
 		t.Error("different package paths matched")
 	}
 }
+
+// byte and rune are other names of uint8 and int32, not other types.
+func TestSignatureTypeKeyOfBasicTypes(t *testing.T) {
+	universe := func(name string) types.Type { return types.Universe.Lookup(name).Type() }
+	for alias, name := range map[string]string{"byte": "uint8", "rune": "int32"} {
+		if a, b := signatureTypeKey(types.NewSlice(universe(alias))), signatureTypeKey(types.NewSlice(universe(name))); a != b {
+			t.Errorf("%s and %s have different keys: %s, %s", alias, name, a, b)
+		}
+	}
+	if signatureTypeKey(universe("int32")) == signatureTypeKey(universe("uint8")) {
+		t.Error("different basic types matched")
+	}
+}

@@ -35,6 +35,9 @@ func signatureTypeKey(t types.Type) string {
 		return strings.Join(parts, ",")
 	}
 	switch typ := t.(type) {
+	case *types.Basic:
+		// byte and uint8 differ in name only, and so do rune and int32.
+		return types.Typ[typ.Kind()].Name()
 	case *types.Signature:
 		return fmt.Sprintf("func(%s)(%s)/%t", list(typ.Params()), list(typ.Results()), typ.Variadic())
 	case *types.Named:

@@ -587,6 +587,7 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 		return err
 	}
 	journal.Root = journalRoot(roots)
+	journal.Project = permanentProject(journal.Root)
 
 	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
 	if findings.baseline, err = runBaseline(); err != nil {
