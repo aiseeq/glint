@@ -2,6 +2,7 @@ package dbrules
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"path/filepath"
 	"regexp"
@@ -280,9 +281,15 @@ func (r *QueryInLoopRule) analyzeFile(ctx *core.FileContext, info *types.Info, r
 			// Init runs once, before the first iteration; Cond, Post and
 			// Body run on every iteration.
 			visitLoopPart(node.Init, inspect)
-			if node.Cond == nil || retryLoop(node.Init, node.Cond) {
-				// A worker's loop, a page walk, the attempts of one
-				// operation: not one query per item.
+			if node.Cond == nil || retryLoop(node.Init, node.Cond) || windowWalk(node, info, func(call *ast.CallExpr) bool {
+				if _, _, ok := dataAccessCall(call, info, reach); ok {
+					return true
+				}
+				fn := calledFunc(call, info)
+				return fn != nil && helpers[fn].call != ""
+			}) {
+				// A worker's loop, a page walk, a walk over windows, the
+				// attempts of one operation: not one query per item.
 				visitNestedLoops(node.Body, inspect)
 				return false
 			}
@@ -405,6 +412,132 @@ func retryLoop(init ast.Stmt, cond ast.Expr) bool {
 		})
 	}
 	return found
+}
+
+// windowWalk reports a loop that goes through a span window by window:
+//
+//	for next < end {
+//		stop, err := fetch(ctx, next, span)
+//		...
+//		next = stop
+//	}
+//
+// The condition compares a number with the end of the span, and the body moves
+// that number by a step it computes: there is no list of items to query at
+// once. A step of a constant and an element taken at the position (ids[next])
+// are a walk over items, and a value a query answers with (the parent of a
+// row) is a chain of queries.
+func windowWalk(loop *ast.ForStmt, info *types.Info, queries func(*ast.CallExpr) bool) bool {
+	if info == nil || loop.Post != nil {
+		return false
+	}
+	cond, ok := ast.Unparen(loop.Cond).(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	var position ast.Expr
+	switch cond.Op {
+	case token.LSS, token.LEQ:
+		position = cond.X
+	case token.GTR, token.GEQ:
+		position = cond.Y
+	default:
+		return false
+	}
+	ident, ok := ast.Unparen(position).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	cursor := info.Uses[ident]
+	if _, isVar := cursor.(*types.Var); !isVar {
+		return false
+	}
+	moved, counted := false, false
+	eachAssignment(loop.Body, func(assign *ast.AssignStmt, target, value ast.Expr) {
+		if id, ok := target.(*ast.Ident); !ok || info.Uses[id] != cursor {
+			return
+		}
+		if stepsByWindow(loop.Body, info, assign.Tok, value, cursor, queries) {
+			moved = true
+		} else {
+			counted = true
+		}
+	})
+	ast.Inspect(loop.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.IncDecStmt:
+			if id, ok := node.X.(*ast.Ident); ok && info.Uses[id] == cursor {
+				counted = true
+			}
+		case *ast.IndexExpr:
+			if id, ok := ast.Unparen(node.Index).(*ast.Ident); ok && info.Uses[id] == cursor {
+				counted = true
+			}
+		}
+		return !counted
+	})
+	return moved && !counted
+}
+
+// stepsByWindow reports an assignment to cursor that moves it by a computed
+// step: next += n, next = next + span, or next = stop, where stop was computed
+// in the loop from next.
+func stepsByWindow(body *ast.BlockStmt, info *types.Info, tok token.Token, value ast.Expr, cursor types.Object, queries func(*ast.CallExpr) bool) bool {
+	computed := func(expr ast.Expr) bool {
+		return !helpers.ContainsNode[*ast.CallExpr](expr, queries)
+	}
+	if tok == token.ADD_ASSIGN {
+		return info.Types[value].Value == nil && computed(value)
+	}
+	if tok != token.ASSIGN {
+		return false
+	}
+	if id, ok := ast.Unparen(value).(*ast.Ident); ok {
+		stop, found := info.Uses[id], false
+		eachAssignment(body, func(_ *ast.AssignStmt, target, from ast.Expr) {
+			if id, ok := target.(*ast.Ident); ok && stop != nil && info.ObjectOf(id) == stop {
+				found = found || fromCursor(info, from, cursor) && computed(from)
+			}
+		})
+		return found
+	}
+	return fromCursor(info, value, cursor) && computed(value)
+}
+
+// fromCursor reports an expression computing the next position from cursor:
+// a call given it, or its sum with a step that is no constant.
+func fromCursor(info *types.Info, expr ast.Expr, cursor types.Object) bool {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		for _, arg := range e.Args {
+			if patternkit.MentionsObject(info, arg, cursor) {
+				return true
+			}
+		}
+	case *ast.BinaryExpr:
+		return e.Op == token.ADD && info.Types[e.X].Value == nil && info.Types[e.Y].Value == nil && patternkit.MentionsObject(info, e, cursor)
+	}
+	return false
+}
+
+// eachAssignment calls visit with every target assigned in a loop body and the
+// value it gets: the call itself for each target of a call with many results.
+func eachAssignment(body *ast.BlockStmt, visit func(assign *ast.AssignStmt, target, value ast.Expr)) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		if assign, ok := n.(*ast.AssignStmt); ok {
+			for i, target := range assign.Lhs {
+				value := assign.Rhs[0]
+				if len(assign.Rhs) == len(assign.Lhs) {
+					value = assign.Rhs[i]
+				}
+				visit(assign, target, value)
+			}
+		}
+		return true
+	})
 }
 
 // visitLoopPart runs inspect over one part of a loop statement. A nested

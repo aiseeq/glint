@@ -178,7 +178,8 @@ func Routes(r router.Router, h http.HandlerFunc) {
 }
 
 // A third-party script or stylesheet with no integrity hash runs whatever
-// the CDN serves today inside the admin's origin.
+// the CDN serves today inside the admin's origin. A stylesheet of Google Fonts
+// is written for each browser anew, so no hash fits it.
 func TestCDNAssetWithoutIntegrity(t *testing.T) {
 	ctx := rulestest.TextFile(t, "web/templates/layout.html", `<!doctype html>
 <html>
@@ -189,10 +190,12 @@ func TestCDNAssetWithoutIntegrity(t *testing.T) {
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js"></script>
   <link rel="preconnect" href="https://fonts.gstatic.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sample">
+  <script src="https://fonts.googleapis.com/loader.js"></script>
 </head>
 </html>
 `)
-	assert.Equal(t, []string{"web/templates/layout.html:4", "web/templates/layout.html:5"}, patterntest.FoundLines(NewCDNAssetWithoutIntegrityRule().AnalyzeFile(ctx)))
+	assert.Equal(t, []string{"web/templates/layout.html:11", "web/templates/layout.html:4", "web/templates/layout.html:5"}, patterntest.FoundLines(NewCDNAssetWithoutIntegrityRule().AnalyzeFile(ctx)))
 	// A mockup kept with the documentation is not served by the application.
 	mockup := rulestest.TextFile(t, "docs/prototype/index.html", `<script src="https://unpkg.com/htmx.org@2.0.4"></script>`)
 	assert.Empty(t, NewCDNAssetWithoutIntegrityRule().AnalyzeFile(mockup))

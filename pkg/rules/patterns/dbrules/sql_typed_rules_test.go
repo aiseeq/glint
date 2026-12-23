@@ -259,6 +259,42 @@ func Materialize(raw []byte) int {
 	}))
 }
 
+// A field the function decoding the type computes anew loses nothing; one a
+// builder derives from the stored fields, and no reader of the copy does, is
+// lost all the same.
+func TestJSONIgnoredFieldRecomputedAfterDecode(t *testing.T) {
+	assert.Equal(t, []string{"sums/sums.go:8"}, rulestest.ProjectRulePlaces(t, httprules.NewJSONIgnoredFieldLostInRoundTripRule(), map[string]string{
+		"sums/sums.go": `package sums
+
+import "encoding/json"
+
+type Sums struct {
+	A    int ` + "`json:\"a\"`" + `
+	N    int ` + "`json:\"-\"`" + `
+	Sign int ` + "`json:\"-\"`" + `
+}
+
+func sign(a int) int { return min(1, max(-1, a)) }
+
+func Build(a int) []byte {
+	s := Sums{A: a}
+	s.Sign = sign(s.A)
+	raw, _ := json.Marshal(s)
+	return raw
+}
+
+func Apply(raw []byte) int {
+	var s Sums
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0
+	}
+	s.N = sign(s.A)
+	return s.N + s.Sign
+}
+`,
+	}))
+}
+
 // A key derived from the row into a local and looked up in a map the loop
 // fills with such keys checks the rows as well as the row's field itself
 // does; a lookup alone in a map of allowed values or owners, a tally, the

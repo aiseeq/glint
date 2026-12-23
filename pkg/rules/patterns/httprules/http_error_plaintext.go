@@ -25,6 +25,9 @@ func init() {
 // response as JSON fails on such a body with a parser exception, so the user
 // sees "Unexpected token" instead of the reason the request was rejected —
 // and the layer that rejected the request stays invisible in the client logs.
+//
+// A handler that answers with a file (http.ServeContent) and never with JSON
+// is left out: a browser shows its error to a person.
 type HTTPErrorPlaintextRule struct {
 	rules.GoFileFindingRule
 	*rules.BaseRule
@@ -107,7 +110,19 @@ func (r *HTTPErrorPlaintextRule) analyze(ctx *core.FileContext, info *types.Info
 	}
 
 	var violations []*core.Violation
-	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
+	var visit func(n ast.Node) bool
+	visit = func(n ast.Node) bool {
+		if body, _ := functionBody(n); body != nil && servesFile(ctx.GoAST, info, body) {
+			// A function literal inside it answers for itself.
+			ast.Inspect(body, func(inner ast.Node) bool {
+				if lit, ok := inner.(*ast.FuncLit); ok {
+					ast.Inspect(lit, visit)
+					return false
+				}
+				return true
+			})
+			return false
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok || !patternkit.IsPackageFuncCall(ctx.GoAST, info, call, "net/http", "Error") {
 			return true
@@ -119,7 +134,8 @@ func (r *HTTPErrorPlaintextRule) analyze(ctx *core.FileContext, info *types.Info
 		v.WithSuggestion("Reply with the same JSON error envelope the rest of the API uses")
 		violations = append(violations, v)
 		return true
-	})
+	}
+	ast.Inspect(ctx.GoAST, visit)
 	return violations
 }
 
@@ -131,6 +147,29 @@ func (r *HTTPErrorPlaintextRule) servesExternalConsumer(relPath string) bool {
 		}
 	}
 	return false
+}
+
+// servesFile reports a function body that itself, outside the function
+// literals in it, answers with a file other than a .json one and encodes no
+// JSON.
+func servesFile(file *ast.File, info *types.Info, body *ast.BlockStmt) bool {
+	serves, encodes := false, false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if patternkit.IsPackageFuncCall(file, info, call, "net/http", "ServeFile", "ServeFileFS", "ServeContent") {
+				serves = true
+				encodes = encodes || helpers.ContainsNode[*ast.BasicLit](call, func(lit *ast.BasicLit) bool {
+					return strings.Contains(lit.Value, ".json")
+				})
+			}
+			encodes = encodes || patternkit.IsPackageFuncCall(file, info, call, "encoding/json", "NewEncoder", "Marshal", "MarshalIndent")
+		}
+		return true
+	})
+	return serves && !encodes
 }
 
 // servesNonJSONBody reports whether a string literal of the file names a

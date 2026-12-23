@@ -686,3 +686,123 @@ func run(ctx context.Context, v in, ids []string) {
 		assert.Contains(t, reported[i], call)
 	}
 }
+
+// A walk over windows learns the next one from the last and saves its cursor
+// after each: there is no list to query at once. A counter over a list, a
+// queue of ids, a chain of rows and a list walked inside a window are queries
+// per item.
+func TestQueryInLoopRule_WindowWalk(t *testing.T) {
+	project := rulestest.Project(t, map[string]string{
+		"svc/svc.go": `package svc
+
+import (
+	"context"
+	"database/sql"
+)
+
+func fetchRemote(ctx context.Context, from, span int64) (int64, error) { return from + span, ctx.Err() }
+
+func parentOf(ctx context.Context, db *sql.DB, id int64) (parent int64) {
+	_ = db.QueryRowContext(ctx, "SELECT parent FROM items WHERE id = ?", id).Scan(&parent)
+	return parent
+}
+
+func remoteWindows(ctx context.Context, db *sql.DB, next, end, span int64) error {
+	for next < end {
+		stop, err := fetchRemote(ctx, next, span)
+		if err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE progress SET next = ?", stop); err != nil {
+			return err
+		}
+		next = stop
+	}
+	return nil
+}
+
+func growingWindows(ctx context.Context, db *sql.DB, next, end, span int64) {
+	for next < end {
+		stop := min(end, next+span)
+		db.ExecContext(ctx, "UPDATE progress SET next = ?", stop)
+		next = stop
+		span *= 2
+	}
+}
+
+func parts(ctx context.Context, db *sql.DB, rows []int64, size int) {
+	done := 0
+	for done < len(rows) {
+		part := rows[done:min(len(rows), done+size)]
+		db.ExecContext(ctx, "UPDATE progress SET done = ?", len(part))
+		done += len(part)
+	}
+}
+
+func counter(ctx context.Context, db *sql.DB, ids []int64) {
+	i := 0
+	for i < len(ids) {
+		db.ExecContext(ctx, "DELETE FROM items WHERE id = ?", ids[i])
+		i++
+	}
+}
+
+func counterByOne(ctx context.Context, db *sql.DB, ids []int64) {
+	i := 0
+	for i < len(ids) {
+		db.ExecContext(ctx, "DELETE FROM items WHERE id = ?", ids[i])
+		i = i + 1
+	}
+}
+
+func counterByStep(ctx context.Context, db *sql.DB, ids []int64, step int) {
+	i := 0
+	for i < len(ids) {
+		db.ExecContext(ctx, "DELETE FROM items WHERE id = ?", ids[i])
+		i += step
+	}
+}
+
+func queue(ctx context.Context, db *sql.DB, ids []int64) {
+	for len(ids) > 0 {
+		db.ExecContext(ctx, "DELETE FROM items WHERE id = ?", ids[0])
+		ids = ids[1:]
+	}
+}
+
+func chain(ctx context.Context, db *sql.DB, id int64) {
+	for id > 0 {
+		parent := parentOf(ctx, db, id)
+		id = parent
+	}
+}
+
+func chainUp(ctx context.Context, db *sql.DB, id, root int64) {
+	for id < root {
+		parent := parentOf(ctx, db, id)
+		id = parent
+	}
+}
+
+func listInWindow(ctx context.Context, db *sql.DB, next, end, span int64, ids []int64) {
+	for next < end {
+		stop := min(end, next+span)
+		for _, id := range ids {
+			db.ExecContext(ctx, "DELETE FROM items WHERE id = ? AND at < ?", id, stop)
+		}
+		next = stop
+	}
+}
+`,
+	})
+
+	violations, err := NewQueryInLoopRule().AnalyzeGoProject(project)
+	require.NoError(t, err)
+
+	var reported []string
+	for _, v := range violations {
+		reported = append(reported, v.Context["function"].(string))
+	}
+	sort.Strings(reported)
+	assert.Equal(t, []string{"chain", "chainUp", "counter", "counterByOne", "counterByStep", "listInWindow", "queue"}, reported)
+}

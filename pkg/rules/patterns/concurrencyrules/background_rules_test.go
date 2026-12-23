@@ -672,3 +672,110 @@ func (c *Cache) Once() {
 `,
 	}))
 }
+
+// A polling goroutine the starting function stops and waits for accompanies
+// one piece of work. One whose channel nobody receives from, one a service
+// keeps in its fields, and one a handler starts are left to themselves.
+func TestBackgroundGoroutineAwaitedByItsStarter(t *testing.T) {
+	assert.Equal(t, []string{"svc/notify.go:51", "svc/notify.go:68", "svc/notify.go:85"}, patterntest.TypedFuncFindings(t, NewBackgroundGoroutineWithoutRecoverRule(), map[string]string{
+		"svc/notify.go": `package svc
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+func notifyWhileRunning(log io.Writer) (stop func()) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				fmt.Fprintln(log, "still running")
+			}
+		}
+	}()
+	return func() { close(done); <-finished }
+}
+
+func work(log io.Writer, run func()) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Minute):
+				fmt.Fprintln(log, "still running")
+			}
+		}
+	}()
+	run()
+	close(done)
+	wg.Wait()
+}
+
+func startUnawaited(log io.Writer) (stop func()) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Minute):
+				fmt.Fprintln(log, "still running")
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+type Service struct{ finished, done chan struct{} }
+
+func (s *Service) Start(log io.Writer) {
+	go func() {
+		defer close(s.finished)
+		for {
+			select {
+			case <-s.done:
+				return
+			case <-time.After(time.Minute):
+				fmt.Fprintln(log, "still running")
+			}
+		}
+	}()
+}
+
+func (s *Service) Stop() { close(s.done); <-s.finished }
+
+func handle(w http.ResponseWriter, r *http.Request) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Minute):
+				fmt.Fprintln(w, "still running")
+			}
+		}
+	}()
+	close(done)
+	<-finished
+}
+`,
+	}))
+}

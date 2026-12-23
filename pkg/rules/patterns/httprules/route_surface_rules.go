@@ -407,6 +407,9 @@ var (
 	externalAsset = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']?(?:https?:)?//`)
 	stylesheetRel = regexp.MustCompile(`(?i)\brel\s*=\s*["']?(?:stylesheet|modulepreload)\b`)
 	integrityAttr = regexp.MustCompile(`(?i)\bintegrity\s*=`)
+	// perBrowserStylesheet is a stylesheet written anew for each browser: the
+	// answer depends on the User-Agent, so no hash fits it.
+	perBrowserStylesheet = regexp.MustCompile(`(?i)\bhref\s*=\s*["']?(?:https?:)?//fonts\.googleapis\.com/`)
 )
 
 // AnalyzeFile reports the external assets of a template that carry no
@@ -426,6 +429,9 @@ func (r *CDNAssetWithoutIntegrityRule) AnalyzeFile(ctx *core.FileContext) []*cor
 		tag := text[loc[0]:loc[1]]
 		kind := strings.ToLower(text[loc[2]:loc[3]])
 		if !externalAsset.MatchString(tag) || integrityAttr.MatchString(tag) || (kind != "script" && !stylesheetRel.MatchString(tag)) {
+			continue
+		}
+		if kind != "script" && perBrowserStylesheet.MatchString(tag) {
 			continue
 		}
 		line := strings.Count(text[:loc[0]], "\n") + 1

@@ -2,6 +2,7 @@ package concurrencyrules
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -28,7 +29,8 @@ func init() {
 //
 // A goroutine is guarded by a deferred recover in its body, directly or in a
 // helper the defer calls, or by a call of a helper that recovers around the
-// work it runs.
+// work it runs. A polling loop the starting function waits for lives no longer
+// than the work it accompanies and is left out: see awaitedPolling.
 func NewBackgroundGoroutineWithoutRecoverRule() *patternkit.TypedFuncRule {
 	r := &patternkit.TypedFuncRule{
 		BaseRule: rules.NewBaseRule(
@@ -55,7 +57,7 @@ func NewBackgroundGoroutineWithoutRecoverRule() *patternkit.TypedFuncRule {
 				return true
 			}
 			switch {
-			case hasPollingLoop(body):
+			case hasPollingLoop(body) && !awaitedPolling(scope.Info, fn.Body, stmt):
 				findings = append(findings, patternkit.FuncFinding{Node: stmt, Message: "A polling goroutine runs with no recover — a panic in one iteration ends the whole server"})
 			case handler:
 				findings = append(findings, patternkit.FuncFinding{Node: stmt, Message: "A goroutine the handler leaves running has no recover — outside the request the middleware guards, a panic in it ends the whole server"})
@@ -65,6 +67,72 @@ func NewBackgroundGoroutineWithoutRecoverRule() *patternkit.TypedFuncRule {
 		return findings
 	}
 	return r
+}
+
+// awaitedPolling reports a goroutine whose end the function starting it waits
+// for, itself or in a function literal (the stop it returns): a deferred close
+// of a channel the function made and receives from, or a deferred Done of its
+// own WaitGroup. Whether anyone calls the literal is not checked. A channel or a group kept in a field belongs to a service.
+func awaitedPolling(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt) bool {
+	lit, ok := ast.Unparen(stmt.Call.Fun).(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+	for _, s := range lit.Body.List {
+		if d, ok := s.(*ast.DeferStmt); ok {
+			if signal := endSignal(info, d.Call); signal != nil && signal.Pos() >= starter.Pos() && signal.Pos() < stmt.Pos() && waitsFor(info, starter, stmt, signal) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// endSignal returns the variable a deferred close(ch) or wg.Done() signals
+// through, nil for another call.
+func endSignal(info *types.Info, call *ast.CallExpr) types.Object {
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		if _, builtin := info.Uses[fun].(*types.Builtin); builtin && fun.Name == "close" && len(call.Args) == 1 {
+			return usedVar(info, call.Args[0])
+		}
+	case *ast.SelectorExpr:
+		if fun.Sel.Name == "Done" && patternkit.IsNamedType(info.TypeOf(fun.X), "sync", "WaitGroup") {
+			return usedVar(info, fun.X)
+		}
+	}
+	return nil
+}
+
+// waitsFor reports a receive from the channel or a Wait of the group signal,
+// anywhere in the function but the goroutine itself.
+func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal types.Object) bool {
+	waits := false
+	ast.Inspect(starter, func(n ast.Node) bool {
+		if n == stmt {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.UnaryExpr:
+			waits = waits || node.Op == token.ARROW && usedVar(info, node.X) == signal
+		case *ast.CallExpr:
+			if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Wait" {
+				waits = waits || usedVar(info, sel.X) == signal
+			}
+		}
+		return !waits
+	})
+	return waits
+}
+
+// usedVar returns the variable an identifier uses, nil for anything else.
+func usedVar(info *types.Info, expr ast.Expr) types.Object {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if v, ok := info.Uses[ident].(*types.Var); ok {
+			return v
+		}
+	}
+	return nil
 }
 
 // goroutineBodyOf returns the body a go statement runs and the types it is

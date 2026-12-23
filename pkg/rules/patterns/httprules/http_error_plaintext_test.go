@@ -273,3 +273,61 @@ func Health(w http.ResponseWriter, r *http.Request) {
 
 	assert.Empty(t, rule.AnalyzeFile(rulestest.TextFile(t, "app/client.ts", `http.Error(w, "nope", 403)`)))
 }
+
+// A package may serve files to a person next to its JSON routes: the browser
+// shows the text of http.Error as it is. A handler that answers with JSON or
+// with a JSON file, one that only fails, and one declared inside a file handler
+// are judged by what they answer themselves.
+func TestHTTPErrorPlaintextRule_FileHandler(t *testing.T) {
+	violations := rulestest.RunRuleOnFiles(t, NewHTTPErrorPlaintextRule(), map[string]string{"api/mux.go": `package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+)
+
+func newMux(list string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stats.json", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("day") == "" {
+			http.Error(w, "day is required", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(1)
+	})
+	mux.HandleFunc("GET /docs/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		f, err := os.Open(list)
+		if err != nil {
+			http.Error(w, "document list is unreadable", http.StatusServiceUnavailable)
+			return
+		}
+		defer f.Close()
+		info, _ := f.Stat()
+		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	})
+	mux.HandleFunc("GET /docs/index.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no index", http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
+		if list == "" {
+			http.Error(w, "no report", http.StatusServiceUnavailable)
+			return
+		}
+		http.ServeFile(w, r, "report.json")
+	})
+	return mux
+}
+
+func pageWithRoutes(w http.ResponseWriter, r *http.Request, mux *http.ServeMux) {
+	mux.HandleFunc("GET /inner", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nothing here", http.StatusNotFound)
+	})
+	http.ServeFile(w, r, "page.html")
+}`})
+	lines := make([]int, 0, len(violations))
+	for _, v := range violations {
+		lines = append(lines, v.Line)
+	}
+	assert.Equal(t, []int{13, 29, 33, 43}, lines)
+}
