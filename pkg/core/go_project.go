@@ -67,6 +67,7 @@ type GoProjectContext struct {
 	multipleModules    bool
 	objectPackagesOnce sync.Once
 	objectPackages     map[string]*types.Package
+	sourcePackages     map[*types.Package]bool
 	objectPairs        sync.Map // *types.Package -> func() map[types.Object]types.Object
 	filesByPath        map[string]*FileContext
 	reportFiles        map[*FileContext]struct{}
@@ -91,14 +92,18 @@ func (ctx *GoProjectContext) SourceObject(obj types.Object) types.Object {
 	}
 	ctx.objectPackagesOnce.Do(func() {
 		ctx.objectPackages = make(map[string]*types.Package)
+		ctx.sourcePackages = make(map[*types.Package]bool)
 		for _, pkg := range ctx.Packages {
 			if pkg != nil && pkg.Package != nil && pkg.Package.Types != nil {
 				ctx.objectPackages[pkg.Package.Types.Path()] = pkg.Package.Types
+				ctx.sourcePackages[pkg.Package.Types] = true
 			}
 		}
 	})
+	// An object of the sources is a declaration already, also when two modules
+	// of one path below the root (examples, templates) each have the package.
 	source := ctx.objectPackages[obj.Pkg().Path()]
-	if source == nil || source == obj.Pkg() {
+	if source == nil || ctx.sourcePackages[obj.Pkg()] {
 		return obj
 	}
 	// Every use of a neighbouring module asks here: the pairs of a package are

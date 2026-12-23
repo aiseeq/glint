@@ -116,6 +116,31 @@ func work(_, b context.Context) error {
 	return exec.CommandContext(b, "go", "test", "./...").Run()
 }
 
+type group struct{}
+
+func (group) Go(run func() error) {}
+
+func withContext(ctx context.Context) (*group, context.Context) { return &group{}, ctx }
+
+func grouped(pkgs []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	g, gctx := withContext(ctx)
+	for _, pkg := range pkgs {
+		g.Go(func() error { return exec.CommandContext(gctx, "go", "test", pkg).Run() })
+	}
+}
+
+func inSlice() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	return runAll(ctx, []string{"go", "test", "./..."})
+}
+
+func runAll(ctx context.Context, words []string) error {
+	return exec.CommandContext(ctx, words[0], words[1:]...).Run()
+}
+
 func queued() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
 	defer cancel()
@@ -231,6 +256,111 @@ func upload(put func(context.Context, string, string) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	return put(ctx, "scripts/deploy.sh", "/opt/deploy.sh")
+}
+`)
+}
+
+// client runs the jobs of one host.
+const jobsClient = `
+type client struct{ host string }
+
+func (c *client) run(ctx context.Context, name string, args ...string) error {
+	return exec.CommandContext(ctx, name, append(args, c.host)...).Run()
+}
+
+func (c *client) wait(ctx context.Context, id string) error { return c.run(ctx, "jobs", "wait", id) }
+
+func (c *client) stop(id string) error { return c.run(context.Background(), "jobs", "stop", id) }
+`
+
+func TestRunKilledByDeadlineGoStoppedJob(t *testing.T) {
+	goDeadlineWanted(t, jobsClient+`
+func (c *client) one(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	if err := c.wait(ctx, id); err != nil {
+		return errors.Join(err, c.stop(id))
+	}
+	return nil
+}
+
+func (c *client) deferred(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	defer c.stop(id)
+	return c.wait(ctx, id)
+}
+
+func (c *client) many(ids []string) (err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	for _, id := range ids {
+		err = errors.Join(err, c.wait(ctx, id))
+	}
+	if err != nil {
+		for _, id := range ids {
+			err = errors.Join(err, c.stop(id))
+		}
+	}
+	return err
+}
+`)
+}
+
+func TestRunKilledByDeadlineGoJobGoesOn(t *testing.T) {
+	goDeadlineWanted(t, jobsClient+`
+// Another job is stopped, by the same client.
+func (c *client) replace(old, id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	if err := c.run(context.Background(), "jobs", "stop", old); err != nil {
+		return err
+	}
+	if err := c.wait(ctx, id); err != nil {
+		return errors.Join(err, c.stop(old))
+	}
+	return nil
+}
+
+// The job is stopped before the deadline starts to matter.
+func (c *client) restart(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	if err := errors.Join(c.stop(id), c.run(ctx, "jobs", "start", id)); err != nil {
+		return err
+	}
+	return c.wait(ctx, id)
+}
+
+// Only a job that is done is cleaned up.
+func (c *client) finish(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	err := c.wait(ctx, id)
+	if err != nil {
+		return err
+	}
+	return c.stop(id)
+}
+
+// The caller asks for the limit.
+func (c *client) limited(ctx context.Context, limit time.Duration) error {
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	return exec.CommandContext(ctx, "go", "test", "./...").Run()
+}
+
+type tracer interface {
+	Start(ctx context.Context, name string) context.Context
+}
+
+func traced(t tracer) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	t.Start(ctx, "deploy.sh")
 }
 `)
 }

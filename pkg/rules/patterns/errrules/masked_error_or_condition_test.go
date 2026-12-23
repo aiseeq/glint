@@ -338,6 +338,24 @@ func watch(every int) sample {
 	}
 }
 
+func copied(s *sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		return *s
+	}
+	return *s
+}
+
+func measured(s sample, names []string, every int) sample {
+	if s.AErr != nil || every == 0 {
+		var size = len(names)
+		s.total = min(size, abs(s.total))
+		return s
+	}
+	return s
+}
+
+func abs(n int) int { return max(n, -n) }
+
 func marked(s sample, every int) sample {
 	if s.AErr != nil || every == 0 {
 		s.total = every
@@ -436,6 +454,42 @@ func shadowed(s sample, every int) sample {
 	return s
 }
 
+func ranged(s sample, all []sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		for _, s := range all {
+			return s
+		}
+	}
+	return s
+}
+
+func element(all []*sample, i, every int) *sample {
+	if all[i].AErr != nil || every == 0 {
+		all[i].Reset()
+		return all[i]
+	}
+	return all[i]
+}
+
+func inCondition(s *sample, every int) *sample {
+	if s.AErr != nil || every == 0 {
+		if reset(s) {
+			return s
+		}
+	}
+	return s
+}
+
+func reset(s *sample) bool { s.AErr = nil; return true }
+
+func deferred(s *sample, every int) *sample {
+	if s.AErr != nil || every == 0 {
+		defer s.Reset()
+		return s
+	}
+	return s
+}
+
 func cleared(s sample, every int) sample {
 	if s.AErr != nil || every == 0 {
 		s.AErr = nil
@@ -444,7 +498,7 @@ func cleared(s sample, every int) sample {
 	return s
 }
 `,
-			wantCount: 10,
+			wantCount: 14,
 		},
 		{
 			name: "an error result set to nil hides the error the value holds",

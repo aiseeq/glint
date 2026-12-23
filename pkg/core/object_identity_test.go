@@ -2,6 +2,7 @@ package core
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -90,6 +91,23 @@ func TestSourceObjectOfAnotherVersion(t *testing.T) {
 	}
 }
 
+// Two modules of one path below a root: each keeps its own declarations.
+func TestSourceObjectOfTwoModulesWithOnePath(t *testing.T) {
+	load := func() *types.Package {
+		pkg := types.NewPackage("example.com/sample", "sample")
+		pkg.Scope().Insert(types.NewConst(token.NoPos, pkg, "Limit", types.Typ[types.Int], constant.MakeInt64(1)))
+		return pkg
+	}
+	one, two := load(), load()
+	ctx := &GoProjectContext{multipleModules: true, Packages: []*GoPackageContext{
+		{Package: &packages.Package{Types: one}}, {Package: &packages.Package{Types: two}}}}
+	for _, pkg := range []*types.Package{one, two} {
+		if obj := pkg.Scope().Lookup("Limit"); ctx.SourceObject(obj) != obj {
+			t.Error("a declaration of the sources became that of another module")
+		}
+	}
+}
+
 // Fields and methods written inside other types are found through them.
 func TestSourceObjectInsideTypes(t *testing.T) {
 	const src = `package sample
@@ -97,7 +115,7 @@ type List []struct { Item struct { Deep int } }
 type Table map[string]*struct { Cell int }
 type Box[T any] struct { Value T; next *Box[T] }
 func (b *Box[T]) Get() T { return b.Value }
-type Finder interface { Find() int }
+type Finder interface { Find() int; interface { Inner() } }
 type Short = struct { Tag int }
 var Config struct { Name string }
 func Open() (result struct { Code int }) { return }`
@@ -116,7 +134,7 @@ func Open() (result struct { Code int }) { return }`
 		ast.Inspect(f, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok {
 				switch id.Name {
-				case "Item", "Deep", "Cell", "Value", "next", "Get", "Find", "Tag", "Name", "Code":
+				case "Item", "Deep", "Cell", "Value", "next", "Get", "Find", "Inner", "Tag", "Name", "Code":
 					if obj := info.Defs[id]; obj != nil {
 						objects = append(objects, obj)
 					}
@@ -128,8 +146,8 @@ func Open() (result struct { Code int }) { return }`
 	}
 	source, want := load()
 	_, imported := load()
-	if len(want) != 10 {
-		t.Fatalf("%d objects declared, want 10", len(want))
+	if len(want) != 11 {
+		t.Fatalf("%d objects declared, want 11", len(want))
 	}
 	ctx := &GoProjectContext{multipleModules: true, Packages: []*GoPackageContext{{Package: &packages.Package{Types: source}}}}
 	for i, obj := range imported {

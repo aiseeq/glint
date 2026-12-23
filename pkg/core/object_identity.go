@@ -170,6 +170,9 @@ func (pairs objectPairs) types(from, to types.Type) {
 					pairs.add(method, same)
 				}
 			}
+			for i := range min(from.NumEmbeddeds(), to.NumEmbeddeds()) {
+				pairs.types(from.EmbeddedType(i), to.EmbeddedType(i))
+			}
 		}
 	case *types.Map:
 		if to, ok := to.(*types.Map); ok {

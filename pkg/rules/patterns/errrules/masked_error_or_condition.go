@@ -317,15 +317,11 @@ func errOperands(cond ast.Expr) []ast.Expr {
 }
 
 // returnsHolder reports a return that hands back, for every error of the
-// condition, the value holding it: s or &s for s.Err and s.db.Err.
+// condition, the value holding it: s, &s or *s for s.Err and s.db.Err.
 func returnsHolder(ret *ast.ReturnStmt, operands []ast.Expr) bool {
 	returned := make(map[string]bool)
 	for _, result := range ret.Results {
-		result = ast.Unparen(result)
-		if addr, ok := result.(*ast.UnaryExpr); ok && addr.Op == token.AND {
-			result = ast.Unparen(addr.X)
-		}
-		returned[types.ExprString(result)] = true
+		returned[types.ExprString(pointed(result))] = true
 	}
 	for _, operand := range operands {
 		if !slices.ContainsFunc(holders(operand), func(holder string) bool { return returned[holder] }) {
@@ -349,39 +345,67 @@ func holders(operand ast.Expr) []string {
 	}
 }
 
+// pointed strips parentheses, & and *: what an expression is a value of or
+// points to.
+func pointed(e ast.Expr) ast.Expr {
+	for {
+		switch inner := ast.Unparen(e).(type) {
+		case *ast.StarExpr:
+			e = inner.X
+		case *ast.UnaryExpr:
+			if inner.Op != token.AND {
+				return inner
+			}
+			e = inner.X
+		default:
+			return inner
+		}
+	}
+}
+
 // mayLoseHeld reports a statement after which the holder may hold the error
-// no more: an assignment to the error or to a value holding it, a call that
-// mentions the holder (s.Reset()), a declaration that may shadow it.
+// no more: an assignment to the error or to a value holding it, a call on the
+// holder or with it as an argument (s.Reset(), reset(&s)), a variable that
+// takes its name.
 func mayLoseHeld(stmt ast.Stmt, operands []ast.Expr) bool {
-	held := make(map[string]bool)
-	roots := make(map[string]bool)
+	values := make(map[string]bool) // the holders
+	held := make(map[string]bool)   // the holders and the errors
 	for _, operand := range operands {
-		chain := append(holders(operand), types.ExprString(operand))
-		for _, value := range chain {
-			held[value] = true
+		for _, value := range holders(operand) {
+			values[value], held[value] = true, true
 		}
-		if len(chain) > 1 {
-			roots[chain[len(chain)-2]] = true
-		}
+		held[types.ExprString(operand)] = true
+	}
+	isValue := func(e ast.Expr) bool { return values[types.ExprString(pointed(e))] }
+	changes := func(exprs ...ast.Expr) bool {
+		return slices.ContainsFunc(exprs, func(e ast.Expr) bool {
+			return e != nil && helpers.ContainsNode[*ast.CallExpr](e, func(call *ast.CallExpr) bool {
+				sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+				return ok && isValue(sel.X) || slices.ContainsFunc(call.Args, isValue)
+			})
+		})
 	}
 	switch s := stmt.(type) {
 	case *ast.AssignStmt:
-		for _, target := range s.Lhs {
-			target = ast.Unparen(target)
-			if star, ok := target.(*ast.StarExpr); ok {
-				target = ast.Unparen(star.X)
-			}
-			if held[types.ExprString(target)] {
-				return true
-			}
-		}
-		return slices.ContainsFunc(s.Rhs, func(value ast.Expr) bool {
-			return helpers.ContainsNode[*ast.CallExpr](value, func(call *ast.CallExpr) bool { return exprMentionsAnyName(call, roots) })
-		})
+		return slices.ContainsFunc(s.Lhs, func(target ast.Expr) bool { return held[types.ExprString(pointed(target))] }) || changes(s.Rhs...)
 	case *ast.ExprStmt:
-		return exprMentionsAnyName(s.X, roots)
+		return changes(s.X)
+	case *ast.DeferStmt:
+		return changes(s.Call)
+	case *ast.GoStmt:
+		return changes(s.Call)
+	case *ast.IfStmt:
+		return changes(s.Cond)
+	case *ast.ForStmt:
+		return changes(s.Cond)
+	case *ast.SwitchStmt:
+		return changes(s.Tag)
+	case *ast.RangeStmt:
+		return s.Key != nil && isValue(s.Key) || s.Value != nil && isValue(s.Value) || changes(s.X)
 	case *ast.DeclStmt:
-		return true
+		return helpers.ContainsNode[*ast.ValueSpec](s, func(spec *ast.ValueSpec) bool {
+			return slices.ContainsFunc(spec.Names, func(name *ast.Ident) bool { return values[name.Name] }) || changes(spec.Values...)
+		})
 	}
 	return false
 }
