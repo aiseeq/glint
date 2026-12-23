@@ -44,6 +44,19 @@ func TestBuildTagsChangeRuleFingerprint(t *testing.T) {
 	require.NotEqual(t, blue.Manifest.Packages["example.com/fixture/pkg/rules/check"], red.Manifest.Packages["example.com/fixture/pkg/rules/check"])
 }
 
+// The same source in two directories is one build: a new worktree takes the
+// compiled packages of another one.
+func TestDirectoryLeavesTheBuildIDs(t *testing.T) {
+	var manifests []Manifest
+	for range 2 {
+		root := fixtureModule(t)
+		write(t, root, "pkg/rules/check/rule.go", "package check\nimport _ \"example.com/fixture/pkg/core\"\n")
+		manifests = append(manifests, capture(t, root).Manifest)
+	}
+	require.NotEmpty(t, manifests[0].Packages)
+	require.Equal(t, manifests[0], manifests[1])
+}
+
 func TestVerifyStableRejectsChangedBuildID(t *testing.T) {
 	before := Snapshot{Packages: map[string]Package{"example.com/fixture/pkg/rules/check": {BuildID: "before"}}}
 	after := Snapshot{Packages: map[string]Package{"example.com/fixture/pkg/rules/check": {BuildID: "after"}}}

@@ -56,7 +56,7 @@ type listedPackage struct {
 }
 
 func Capture(ctx context.Context, root string) (Snapshot, error) {
-	listed, err := commandOutput(ctx, root, "go", "list", "-export", "-deps", "-json", "./...")
+	listed, err := commandOutput(ctx, root, "go", "list", "-trimpath", "-export", "-deps", "-json", "./...")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("go list -export: %w", err)
 	}

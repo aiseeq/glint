@@ -47,8 +47,10 @@ func build(ctx context.Context, version string) error {
 		return fmt.Errorf("create bin: %w", err)
 	}
 	ldflags := buildLDFlags(version, manifest)
+	// -trimpath, here and in Capture: without it a package's build ID holds the
+	// directory, and every new worktree compiles all packages again.
 	link := func(out string) error {
-		cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", out, "./cmd/glint")
+		cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags", ldflags, "-o", out, "./cmd/glint")
 		cmd.Dir, cmd.Stdout, cmd.Stderr = root, os.Stdout, os.Stderr
 		if err := proc.CancelByStop(cmd, time.Second, syscall.SIGTERM); err != nil {
 			return fmt.Errorf("configure build cancellation: %w", err)
