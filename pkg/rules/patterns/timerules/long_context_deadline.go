@@ -39,7 +39,7 @@ func NewLongContextDeadlineRule() *patternkit.TypedFuncRule {
 		BaseRule: rules.NewBaseRule("long-context-deadline", "patterns",
 			"Detects a context deadline of 30 minutes or longer — it covers a run of work, and a run that is only slow loses what it has done",
 			core.SeverityHigh),
-		Suggestion: "Let the run go on: at the limit only log that it takes long, save each finished part, and leave the stop to whoever has looked into it; put a deadline on a single request or command. If the work done by then is kept, say so in a nolint reason",
+		Suggestion: "Let the run go on: at the limit only log that it takes long, save each finished part, and leave the stop to whoever has looked into it; put a deadline under 30 minutes on a single request or command. If the work done by then is kept, say so in a nolint reason",
 		Check:      longContextDeadline,
 	}
 }

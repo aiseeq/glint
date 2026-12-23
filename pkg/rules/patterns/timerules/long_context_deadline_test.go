@@ -65,6 +65,21 @@ func until(ctx context.Context) error {
 	return wait(next, "all")
 }
 
+func declared(ctx context.Context) error {
+	var limit = 2 * time.Hour
+	ctx, cancel := context.WithTimeout(ctx, limit) // want
+	defer cancel()
+	return wait(ctx, "all")
+}
+
+func lowered(ctx context.Context) error {
+	var limit = 35 * time.Minute
+	limit -= 30 * time.Minute
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return wait(ctx, "one")
+}
+
 func short(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, testsLimit)
 	defer cancel()
