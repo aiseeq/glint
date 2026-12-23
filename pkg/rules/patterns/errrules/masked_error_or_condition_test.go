@@ -315,6 +315,112 @@ func (s *S) calculateItemValue(userID string, cumulative Decimal) Decimal {
 			wantCount: 1,
 		},
 		{
+			name: "no error result: the returned value holds every error of the condition",
+			code: `package p
+
+type probe struct{ Err error }
+
+type sample struct {
+	AErr, BErr error
+	db         probe
+	total      int
+}
+
+func watch(every int) sample {
+	var s sample
+	for {
+		if s.AErr != nil && (s.BErr != nil || every == 0) {
+			return s
+		}
+		if s.db.Err != nil || every == 1 {
+			return s
+		}
+	}
+}
+
+func point(s sample, every int) *sample {
+	if s.AErr != nil || s.BErr != nil || every == 0 {
+		return &s
+	}
+	return nil
+}
+`,
+			wantCount: 0,
+		},
+		{
+			name: "no error result: the returned value holds not every error, not the checked one, or a part of it only",
+			code: `package p
+
+type sample struct {
+	AErr, BErr error
+	total      int
+}
+
+func local(every int, load func() error) sample {
+	var s sample
+	err := load()
+	if err != nil || every == 0 {
+		return s
+	}
+	return s
+}
+
+func one(s sample, every int, load func() error) sample {
+	err := load()
+	if err != nil || s.AErr != nil {
+		return s
+	}
+	return s
+}
+
+func other(s, t sample, every int) sample {
+	if t.AErr != nil || every == 0 {
+		return s
+	}
+	return t
+}
+
+func part(s sample, every int) int {
+	if s.AErr != nil || every == 0 {
+		return s.total
+	}
+	return 0
+}
+
+func reset(s sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		s = sample{}
+		return s
+	}
+	return s
+}
+
+func cleared(s sample, every int) sample {
+	if s.AErr != nil || every == 0 {
+		s.AErr = nil
+		return s
+	}
+	return s
+}
+`,
+			wantCount: 6,
+		},
+		{
+			name: "an error result set to nil hides the error the value holds",
+			code: `package p
+
+type sample struct{ Err error }
+
+func load(s sample, every int) (sample, error) {
+	if s.Err != nil || every == 0 {
+		return s, nil
+	}
+	return s, nil
+}
+`,
+			wantCount: 1,
+		},
+		{
 			// Единственный bool-результат — зона error-masked-as-false-bool,
 			// которое само отличает предикат от маскировки. Репро: собственный
 			// self-check glint на isSecretQuerySet, где false означает
