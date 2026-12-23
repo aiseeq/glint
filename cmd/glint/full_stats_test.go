@@ -19,7 +19,7 @@ func TestFullOnlyRulesAreMarkedAndNotCountedSilent(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := false
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		if strings.Contains(line, "interface-any") && strings.Contains(line, "full") {
 			found = true
 		}
