@@ -1,25 +1,13 @@
 package errrules
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/aiseeq/glint/pkg/rules/security"
 )
-
-func analyzeGoSnippet(t *testing.T, rule *ErrorCauseDroppedRule, code string) []*core.Violation {
-	t.Helper()
-	ctx := core.NewFileContext("/src/handler.go", "/src", []byte(code), core.DefaultConfig())
-	parser := core.NewParser()
-	fset, astFile, err := parser.ParseGoFile("/src/handler.go", []byte(code))
-	require.NoError(t, err)
-	ctx.SetGoAST(fset, astFile)
-	return rule.AnalyzeFile(ctx)
-}
 
 func TestErrorCauseDropped_Go(t *testing.T) {
 	rule := NewErrorCauseDroppedRule()
@@ -251,36 +239,10 @@ func (s *Svc) Load() error {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeGoSnippet(t, rule, tt.code)
+			violations := patterntest.AnalyzeGoSnippet(t, rule, tt.code)
 			assert.Len(t, violations, tt.expected, "code:\n%s", tt.code)
 		})
 	}
-}
-
-func TestErrorCauseDropped5xxLogged(t *testing.T) {
-	code := `package h
-import (
-	"log/slog"
-	"net/http"
-	"os"
-)
-type Handler struct{ path string }
-func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(h.path)
-	if err != nil {
-		slog.Error("read page", "err", err)
-		http.Error(w, "could not render the page", http.StatusInternalServerError)
-		return
-	}
-	w.Write(data)
-}`
-
-	rule := NewErrorCauseDroppedRule()
-	assert.Empty(t, analyzeGoSnippet(t, rule, code))
-	assert.Empty(t, analyzeSecurityRule(t, security.NewErrorDetailIn5xxResponseRule(), code))
-
-	withoutLog := strings.Replace(code, "\t\tslog.Error(\"read page\", \"err\", err)\n", "", 1)
-	assert.Len(t, analyzeGoSnippet(t, rule, withoutLog), 1)
 }
 
 func TestErrorCauseDropped5xxLogPaths(t *testing.T) {
@@ -494,7 +456,7 @@ func load() error { return nil }`
 func plain() {}
 type hooks struct { logIt func() }
 func run(func()) {}`
-			assert.Len(t, analyzeGoSnippet(t, rule, code), tt.expected, "code:\n%s", code)
+			assert.Len(t, patterntest.AnalyzeGoSnippet(t, rule, code), tt.expected, "code:\n%s", code)
 		})
 	}
 }
@@ -581,21 +543,9 @@ func handle(w http.ResponseWriter, err error, retry bool) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, analyzeGoSnippet(t, NewErrorCauseDroppedRule(), tt.code), 1)
+			assert.Len(t, patterntest.AnalyzeGoSnippet(t, NewErrorCauseDroppedRule(), tt.code), 1)
 		})
 	}
-}
-
-func analyzeSecurityRule(t *testing.T, rule interface {
-	AnalyzeFile(*core.FileContext) []*core.Violation
-}, code string) []*core.Violation {
-	t.Helper()
-	ctx := core.NewFileContext("/src/handler.go", "/src", []byte(code), core.DefaultConfig())
-	parser := core.NewParser()
-	fset, astFile, err := parser.ParseGoFile("/src/handler.go", []byte(code))
-	require.NoError(t, err)
-	ctx.SetGoAST(fset, astFile)
-	return rule.AnalyzeFile(ctx)
 }
 
 func TestErrorCauseDropped_GoSkipsTests(t *testing.T) {

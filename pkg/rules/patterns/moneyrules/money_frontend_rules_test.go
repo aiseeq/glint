@@ -4,101 +4,52 @@ import (
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
-	"github.com/aiseeq/glint/pkg/rules/patterns/gorules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 )
 
-type lineRuleCase struct {
-	name     string
-	filename string
-	code     string
-	want     []int // reported lines
-}
-
-func runLineRuleCases(t *testing.T, rule interface {
-	AnalyzeFile(*core.FileContext) []*core.Violation
-}, cases []lineRuleCase) {
-	t.Helper()
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := core.NewFileContext(tc.filename, ".", []byte(tc.code), nil)
-			patterntest.AssertLines(t, rule.AnalyzeFile(ctx), tc.want)
-		})
-	}
-}
-
-func TestHardcodedABISelectorRule(t *testing.T) {
-	runLineRuleCases(t, gorules.NewHardcodedABISelectorRule(), []lineRuleCase{
-		{"selector that does not match its signature", "web/static/pool.js",
-			"const stakeSignature = '0x07836a45'; // stake(uint256) - from ABI\n", []int{1}},
-		{"selector matching its signature", "web/static/pool.js",
-			"const stakeSignature = '0xa694fc3a'; // stake(uint256)\n", nil},
-		{"signature on the line above", "web/src/pool.ts",
-			"// unstake(uint256)\nconst unstakeSelector = '0xbcf68c9a'\n", []int{2}},
-		{"signature as the key of a map", "web/src/pool.ts",
-			"const selectors = {\n  'stake(uint256)': '0x07836a45',\n}\n", []int{2}},
-		{"selector of another party's contract kept as observed data", "web/src/classify.ts",
-			"const claimRewardsSelector = '0x12345678'\n", nil},
-		{"uint without its size", "web/src/pool.ts",
-			"const stakeSelector = '0xa694fc3a' // stake(uint)\n", nil},
-		{"error code compared, not a selector", "web/src/pool.ts",
-			"if (error.message.includes('0xfb8f41b2')) { retry() }\n", nil},
-		{"value of another kind", "web/src/theme.ts",
-			"const overlayColor = '0xff00ff00'\nconst txHash = '0x12345678'\n", nil},
-		{"commented-out code", "web/src/pool.ts",
-			"// const stakeSelector = '0x07836a45' // stake(uint256)\n", nil},
-		{"test file", "web/src/pool.test.ts",
-			"const stakeSelector = '0x07836a45' // stake(uint256)\n", nil},
-		{"Go constant that does not match", "chain/pool.go",
-			"package chain\n\nconst claimSelector = \"0xdeadbeef\" // claim(uint256)\n", []int{3}},
-		{"Go selector matching its signature", "chain/token.go",
-			"package chain\n\nfunc f() {\n\ttransferSig := \"0xa9059cbb\" // transfer(address,uint256)\n\t_ = transferSig\n}\n", nil},
-	})
-}
-
 func TestFloatToTokenUnitsRule(t *testing.T) {
-	runLineRuleCases(t, NewFloatToTokenUnitsRule(), []lineRuleCase{
-		{"floor of amount times a million", "web/static/pool.js",
-			"const amountWei = Math.floor(amount * 1000000); // 6 decimals\n", []int{1}},
-		{"floor of amount times a power of ten", "web/static/pool.js",
-			"const amountWei = Math.floor(amount * Math.pow(10, 6))\n", []int{1}},
-		{"exponent operator with the token decimals", "web/src/send.ts",
-			"const units = BigInt(Math.round(amount * 10 ** decimals))\n", []int{1}},
-		{"wei through a float", "web/src/send.ts",
-			"const wei = Math.floor(depositAmount * 1e18)\n", []int{1}},
-		{"cents grid belongs to financial-fp-rounding", "web/src/send.ts",
-			"const v = Math.floor(balance * 100) / 100\n", nil},
-		{"truncation to a precision, divided back", "web/src/send.ts",
-			"const v = Math.floor(amount * 1e6) / 1e6\n", nil},
-		{"round to micro units is exact at this scale", "web/src/send.ts",
-			"const units = Math.round(amount * 1e6)\n", nil},
-		{"not money", "web/src/clock.ts",
-			"const micros = Math.floor(elapsed * 1000000)\nconst n = Math.floor(count * 1e6)\n", nil},
-		{"parsed from the string", "web/src/send.ts",
-			"const units = parseUnits(amount.toString(), 6)\n", nil},
-		{"test file", "web/src/send.test.ts",
-			"const amountWei = Math.floor(amount * 1000000)\n", nil},
+	patterntest.RunLineRuleCases(t, NewFloatToTokenUnitsRule(), []patterntest.LineRuleCase{
+		{Name: "floor of amount times a million", Filename: "web/static/pool.js",
+			Code: "const amountWei = Math.floor(amount * 1000000); // 6 decimals\n", Want: []int{1}},
+		{Name: "floor of amount times a power of ten", Filename: "web/static/pool.js",
+			Code: "const amountWei = Math.floor(amount * Math.pow(10, 6))\n", Want: []int{1}},
+		{Name: "exponent operator with the token decimals", Filename: "web/src/send.ts",
+			Code: "const units = BigInt(Math.round(amount * 10 ** decimals))\n", Want: []int{1}},
+		{Name: "wei through a float", Filename: "web/src/send.ts",
+			Code: "const wei = Math.floor(depositAmount * 1e18)\n", Want: []int{1}},
+		{Name: "cents grid belongs to financial-fp-rounding", Filename: "web/src/send.ts",
+			Code: "const v = Math.floor(balance * 100) / 100\n", Want: nil},
+		{Name: "truncation to a precision, divided back", Filename: "web/src/send.ts",
+			Code: "const v = Math.floor(amount * 1e6) / 1e6\n", Want: nil},
+		{Name: "round to micro units is exact at this scale", Filename: "web/src/send.ts",
+			Code: "const units = Math.round(amount * 1e6)\n", Want: nil},
+		{Name: "not money", Filename: "web/src/clock.ts",
+			Code: "const micros = Math.floor(elapsed * 1000000)\nconst n = Math.floor(count * 1e6)\n", Want: nil},
+		{Name: "parsed from the string", Filename: "web/src/send.ts",
+			Code: "const units = parseUnits(amount.toString(), 6)\n", Want: nil},
+		{Name: "test file", Filename: "web/src/send.test.ts",
+			Code: "const amountWei = Math.floor(amount * 1000000)\n", Want: nil},
 	})
 }
 
 func TestMoneyMaxRoundedHalfUpRule(t *testing.T) {
-	runLineRuleCases(t, NewMoneyMaxRoundedHalfUpRule(), []lineRuleCase{
-		{"maximum rounded half up into the amount state", "web/src/Withdraw.tsx",
-			"<button onClick={() => maxWithdraw !== null && setWithdrawalAmount(maxWithdraw.toFixed(2))}>Max</button>\n", []int{1}},
-		{"maximum rounded down first", "web/src/Withdraw.tsx",
-			"<button onClick={() => maxWithdraw !== null && setWithdrawalAmount(floorToCent(maxWithdraw).toFixed(2))}>Max</button>\n", nil},
-		{"input value from a maximum", "web/static/pool.js",
-			"const maxAmount = Math.max(0, usdcBalance - 1);\ninput.value = maxAmount.toFixed(2);\n", []int{2}},
-		{"input value from a maximum floored on the line before", "web/static/pool.js",
-			"const maxAmount = Math.floor(usdcBalance * 100) / 100;\ninput.value = maxAmount.toFixed(2);\n", nil},
-		{"available balance into a form field", "web/src/Send.tsx",
-			"setValue('amount', availableBalance.toFixed(2))\nsetAmount(balance.toFixed(6))\n", []int{1, 2}},
-		{"maximum shown, not entered", "web/src/Withdraw.tsx",
-			"<span>{maxWithdraw.toFixed(2)}</span>\n", nil},
-		{"maximum of something other than money", "web/src/Table.tsx",
-			"setPageSize(maxRows.toFixed(0))\nsetSlippage(maxSlippage.toFixed(2))\n", nil},
-		{"test file", "web/src/Withdraw.test.tsx",
-			"setWithdrawalAmount(maxWithdraw.toFixed(2))\n", nil},
+	patterntest.RunLineRuleCases(t, NewMoneyMaxRoundedHalfUpRule(), []patterntest.LineRuleCase{
+		{Name: "maximum rounded half up into the amount state", Filename: "web/src/Withdraw.tsx",
+			Code: "<button onClick={() => maxWithdraw !== null && setWithdrawalAmount(maxWithdraw.toFixed(2))}>Max</button>\n", Want: []int{1}},
+		{Name: "maximum rounded down first", Filename: "web/src/Withdraw.tsx",
+			Code: "<button onClick={() => maxWithdraw !== null && setWithdrawalAmount(floorToCent(maxWithdraw).toFixed(2))}>Max</button>\n", Want: nil},
+		{Name: "input value from a maximum", Filename: "web/static/pool.js",
+			Code: "const maxAmount = Math.max(0, usdcBalance - 1);\ninput.value = maxAmount.toFixed(2);\n", Want: []int{2}},
+		{Name: "input value from a maximum floored on the line before", Filename: "web/static/pool.js",
+			Code: "const maxAmount = Math.floor(usdcBalance * 100) / 100;\ninput.value = maxAmount.toFixed(2);\n", Want: nil},
+		{Name: "available balance into a form field", Filename: "web/src/Send.tsx",
+			Code: "setValue('amount', availableBalance.toFixed(2))\nsetAmount(balance.toFixed(6))\n", Want: []int{1, 2}},
+		{Name: "maximum shown, not entered", Filename: "web/src/Withdraw.tsx",
+			Code: "<span>{maxWithdraw.toFixed(2)}</span>\n", Want: nil},
+		{Name: "maximum of something other than money", Filename: "web/src/Table.tsx",
+			Code: "setPageSize(maxRows.toFixed(0))\nsetSlippage(maxSlippage.toFixed(2))\n", Want: nil},
+		{Name: "test file", Filename: "web/src/Withdraw.test.tsx",
+			Code: "setWithdrawalAmount(maxWithdraw.toFixed(2))\n", Want: nil},
 	})
 }
 
