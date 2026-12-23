@@ -803,7 +803,7 @@ func (r *replay) checkRoot(commit, tree, root string, files, rules []string, who
 			return nil, "", err
 		}
 	}
-	glintArgs := []string{"check", "--tolerate-broken-packages", "--output=json", "--min-severity=low"}
+	glintArgs := []string{"check", "--full", "--tolerate-broken-packages", "--output=json", "--min-severity=low"}
 	if len(rules) > 0 {
 		glintArgs = append(glintArgs, "--rule="+strings.Join(rules, ","))
 	}

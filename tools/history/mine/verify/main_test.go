@@ -142,6 +142,7 @@ func fixture(t *testing.T) (repo, fix, glint string) {
 	glint = filepath.Join(t.TempDir(), "glint")
 	// The project configuration must be gone before glint runs.
 	script := `#!/bin/sh
+case "$*" in check*--full*|rules*) ;; *) echo "an ordinary check: $*" >&2; exit 4 ;; esac
 [ -e .glint.yaml ] && { echo 'project config left in place' >&2; exit 2; }
 if [ -e a.go ]; then
   echo '{"stats":{},"issues":[{"rule":"r1","file":"a.go","line":4},{"rule":"r9","file":"a.go","line":1}]}'

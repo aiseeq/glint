@@ -9,11 +9,10 @@ import (
 // FullOnlyRules, sorted by name, run only with glint check --full, named with
 // --rule or turned on in the project's configuration. They found nothing for
 // weeks in the projects glint checks, and none guards money, access, secrets,
-// migrations or data. A rule that finds a defect in a full check leaves the
-// list.
+// migrations or data, or waits for a mark the project puts in its code. A rule
+// that finds a defect in a full check leaves the list.
 var FullOnlyRules = []string{
 	"action-link-sent-fire-and-forget",
-	"allocation-in-hot-function",
 	"alternate-sync-path-drops-fields",
 	"async-iife-result-unawaited",
 	"attempt-marker-written-before-work",
@@ -31,7 +30,6 @@ var FullOnlyRules = []string{
 	"content-type-exact-compare",
 	"context-key-unpaired",
 	"csv-cell-display-formatter",
-	"csv-formula-guard-mangles-negative-number",
 	"decimal-product-unrounded",
 	"decl-group-trailing-comment",
 	"default-tag-unread",
@@ -95,10 +93,8 @@ var FullOnlyRules = []string{
 	"printf-w-outside-errorf",
 	"query-value-falls-back-to-default",
 	"react-callback-depends-on-state-it-sets",
-	"react-fetched-amount-starts-at-zero",
 	"react-render-branches-on-window",
 	"react-setstate-updater-side-effect",
-	"reflect-in-hot-function",
 	"relative-fetch-url-resolves-against-page-path",
 	"request-json-tag-case",
 	"response-cast-untyped",
@@ -142,7 +138,6 @@ var FullOnlyRules = []string{
 	"shell-ssh-double-quoted-argument",
 	"shell-variable-unset-under-nounset",
 	"silent-config-error",
-	"small-constant-map-in-hot-function",
 	"smoke-check-greps-renamed-ui-text",
 	"sql-char-column-pads-value",
 	"sql-check-constraint-input-unvalidated",

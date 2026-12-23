@@ -72,7 +72,9 @@ Agent guidance: run `glint guide` (or `glint guide <section>`).
 ## Quick Start
 
 Some rules run only with `glint check --full`. They also run when selected by
-`--rule` or explicitly enabled or configured with rule-specific settings.
+`--rule`, turned on with `enabled: true` in `.glint.yaml` or given `settings`
+there. `glint rules` marks them `(full only)`. Before v1.86.0 an ordinary check
+ran them too.
 
 ```bash
 # Run a command from another project directory; repeated -C values are

@@ -224,7 +224,7 @@ func analyzeSlice(repo, hash, glint string) (*record, error) {
 	var check hist.Check
 	var categories map[string]string
 	for range maxAttempts {
-		check, err = hist.RunCheck(glint, wt, "check", "--tolerate-broken-packages", "-o", "json", ".")
+		check, err = hist.RunCheck(glint, wt, "check", "--full", "--tolerate-broken-packages", "-o", "json", ".")
 		if err != nil {
 			return nil, err
 		}

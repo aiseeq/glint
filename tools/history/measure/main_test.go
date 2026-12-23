@@ -118,6 +118,7 @@ func TestAnalyzeSliceDisablesACrashingRule(t *testing.T) {
 	report := `{"stats":{"rulesRun":3},"issues":[{"rule":"ok-rule","category":"patterns","severity":"high","file":"a.go","line":1}]}`
 	glint := filepath.Join(t.TempDir(), "glint")
 	script := `#!/bin/sh
+case "$*" in check*--full*|rules*) ;; *) echo "an ordinary check: $*" >&2; exit 4 ;; esac
 if [ "$1" = rules ]; then printf '[naming]\n  bad-rule   crashes [LOW]\n'; exit 0; fi
 grep -q 'bad-rule:' .glint.yaml 2>/dev/null || { echo 'panic: rule "bad-rule" crashed' >&2; exit 3; }
 echo '` + report + `'

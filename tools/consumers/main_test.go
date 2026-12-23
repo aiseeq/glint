@@ -437,7 +437,7 @@ func assertConfirmationCachePolicy(t *testing.T, noCache bool) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	var stdout, stderr strings.Builder
 	cacheBase := t.TempDir()
-	_, errs, projects, _ := compareTargets([]string{project}, old, newer, "", "", "", cacheBase, nil, noCache, &stdout, &stderr)
+	_, errs, projects, _ := compareTargets([]string{project}, old, newer, "", "", "", cacheBase, nil, modeMoves{}, noCache, &stdout, &stderr)
 	if errs != 0 {
 		t.Fatalf("errors = %d, stderr %q", errs, stderr.String())
 	}
@@ -868,9 +868,9 @@ func parseNoCacheCall(t *testing.T, line string) (dir, args, empty string) {
 }
 
 func TestParseOldRuleNames(t *testing.T) {
-	got, err := parseRuleNames("glint rules\n  alpha  Detects alpha [HIGH]\n  beta  Detects beta [LOW]\n")
-	if err != nil || !got["alpha"] || !got["beta"] || got["glint"] {
-		t.Fatalf("rule names = %#v, err %v", got, err)
+	got, fullOnly, err := parseRuleNames("glint rules\n  alpha  Detects alpha [HIGH]\n  beta  Detects beta [LOW] (full only)\n")
+	if err != nil || !got["alpha"] || !got["beta"] || got["glint"] || fullOnly["alpha"] || !fullOnly["beta"] {
+		t.Fatalf("rule names = %#v, full only %#v, err %v", got, fullOnly, err)
 	}
 }
 

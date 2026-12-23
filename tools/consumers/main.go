@@ -205,7 +205,12 @@ func compareAll(cfg config, targets []string, oldAbs, newAbs, rules, jobs, marke
 	if !noMark {
 		sent = snapshotHere(newAbs)
 	}
-	oldRuleNames, oldRulesErr := listRuleNames(oldAbs)
+	oldRuleNames, oldFullOnly, oldRulesErr := listRuleNames(oldAbs)
+	newRuleNames, newFullOnly, newRulesErr := listRuleNames(newAbs)
+	if newRulesErr != nil {
+		_, _ = fmt.Fprintf(stderr, "consumers: rules that changed between the ordinary and the full check are not told apart: %v\n", newRulesErr)
+	}
+	moved := movedRules(oldRuleNames, oldFullOnly, newRuleNames, newFullOnly)
 	_, _ = fmt.Fprintf(stdout, "new glint: %s\n", reason)
 
 	userCache, err := os.UserCacheDir()
@@ -219,7 +224,7 @@ func compareAll(cfg config, targets []string, oldAbs, newAbs, rules, jobs, marke
 	cacheBase := filepath.Join(userCache, "glint")
 	newCache := filepath.Join(cacheBase, "consumers-new")
 
-	diffs, errs, slowerByProject, newestRule := compareTargets(targets, oldAbs, newAbs, rules, jobs, newCache, cacheBase, oldRuleNames, noCache, stdout, stderr)
+	diffs, errs, slowerByProject, newestRule := compareTargets(targets, oldAbs, newAbs, rules, jobs, newCache, cacheBase, oldRuleNames, moved, noCache, stdout, stderr)
 	printTimingComparison(stdout, slowerByProject, newestRule, oldRulesErr)
 	skipped := slices.Sorted(maps.Keys(cfg.skips))
 	_, _ = fmt.Fprintf(stdout, "%d projects, %d with differences, %d errors, skipped: %s\n", len(targets), diffs, errs, strings.Join(skipped, ", "))
@@ -395,7 +400,7 @@ func changedToolcachePackages(repo, rev string, packages []string) ([]string, er
 	return slices.Sorted(maps.Keys(changedSet)), nil
 }
 
-func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, oldRuleNames map[string]bool, noCache bool, stdout, stderr io.Writer) (int, int, []projectTimings, slowRule) {
+func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, oldRuleNames map[string]bool, moved modeMoves, noCache bool, stdout, stderr io.Writer) (int, int, []projectTimings, slowRule) {
 	diffs, errs := 0, 0
 	var slowerByProject []projectTimings
 	var newestRule slowRule
@@ -447,7 +452,10 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 			slowestNew.project = name
 			newestRule = slowestNew
 		}
-		added, removed := difference(oldIssues, newIssues)
+		// Both ran in full mode. A build with a rule in the full check alone
+		// would not report it in the consumer's gate, unless the project turns
+		// the rule on itself: there the difference is a line too many.
+		added, removed := difference(withoutRules(oldIssues, moved.fullInOld), withoutRules(newIssues, moved.fullInNew))
 		if len(added)+len(removed) == 0 {
 			continue
 		}
@@ -1038,34 +1046,62 @@ func parseRuleTimings(report string) map[string]time.Duration {
 	return got
 }
 
-func listRuleNames(bin string) (map[string]bool, error) {
+// listRuleNames returns the rules of a build and those of them only a full
+// check runs.
+func listRuleNames(bin string) (names, fullOnly map[string]bool, err error) {
 	cmd := exec.Command(bin, "rules")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("run %s rules: %w", bin, err)
+		return nil, nil, fmt.Errorf("run %s rules: %w", bin, err)
 	}
-	got, err := parseRuleNames(string(out))
+	names, fullOnly, err = parseRuleNames(string(out))
 	if err != nil {
-		return nil, fmt.Errorf("%s rules: %w", bin, err)
+		return nil, nil, fmt.Errorf("%s rules: %w", bin, err)
 	}
-	return got, nil
+	return names, fullOnly, nil
 }
 
-func parseRuleNames(report string) (map[string]bool, error) {
-	got := make(map[string]bool)
+func parseRuleNames(report string) (names, fullOnly map[string]bool, err error) {
+	names, fullOnly = make(map[string]bool), make(map[string]bool)
 	for line := range strings.SplitSeq(report, "\n") {
 		if len(line) == 0 || line[0] != ' ' && line[0] != '\t' {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) > 0 {
-			got[fields[0]] = true
+		if len(fields) == 0 {
+			continue
+		}
+		names[fields[0]] = true
+		if strings.HasSuffix(line, " (full only)") {
+			fullOnly[fields[0]] = true
 		}
 	}
-	if len(got) == 0 {
-		return nil, errors.New("returned no rule names")
+	if len(names) == 0 {
+		return nil, nil, errors.New("returned no rule names")
 	}
-	return got, nil
+	return names, fullOnly, nil
+}
+
+// modeMoves are the rules both builds have, one in the ordinary check and the
+// other in the full check alone.
+type modeMoves struct{ fullInOld, fullInNew map[string]bool }
+
+func movedRules(oldNames, oldFullOnly, newNames, newFullOnly map[string]bool) modeMoves {
+	moves := modeMoves{fullInOld: make(map[string]bool), fullInNew: make(map[string]bool)}
+	for name := range oldNames {
+		switch {
+		case !newNames[name] || oldFullOnly[name] == newFullOnly[name]:
+		case oldFullOnly[name]:
+			moves.fullInOld[name] = true
+		default:
+			moves.fullInNew[name] = true
+		}
+	}
+	return moves
+}
+
+func withoutRules(issues []output.JSONIssue, rules map[string]bool) []output.JSONIssue {
+	return slices.DeleteFunc(slices.Clone(issues), func(issue output.JSONIssue) bool { return rules[issue.Rule] })
 }
 
 func compareRuleTimings(old map[string]time.Duration, oldRuleNames map[string]bool, current map[string]time.Duration) ([]slowRule, slowRule) {
