@@ -595,7 +595,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	if fn == nil {
 		return
 	}
-	fn = a.ctx.SourceObject(fn.Origin()).(*types.Func)
+	fn = core.SourceOf(a.ctx, fn.Origin())
 	if params, ok := a.decoderWrappers[fn]; ok {
 		for _, i := range params {
 			if i < len(call.Args) {

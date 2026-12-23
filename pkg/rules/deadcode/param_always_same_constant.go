@@ -79,7 +79,7 @@ func buildParamCallIndex(ctx *core.GoProjectContext) (*paramCallIndex, error) {
 	}
 	if ctx.MultipleModules() {
 		for fn := range fixed.funcValues {
-			fixed.funcValues[ctx.SourceObject(fn.Origin()).(*types.Func)] = true
+			fixed.funcValues[core.SourceOf(ctx, fn.Origin())] = true
 		}
 	}
 	index.fixed = fixed
@@ -99,7 +99,7 @@ func buildParamCallIndex(ctx *core.GoProjectContext) (*paramCallIndex, error) {
 				if fn == nil {
 					return true
 				}
-				fn = ctx.SourceObject(fn.Origin()).(*types.Func)
+				fn = core.SourceOf(ctx, fn.Origin())
 				if call.Ellipsis.IsValid() || isMethodExpression(call.Fun, info) {
 					index.uncertain[fn] = true
 					return true

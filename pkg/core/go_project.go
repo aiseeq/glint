@@ -111,8 +111,21 @@ func (ctx *GoProjectContext) SourceObject(obj types.Object) types.Object {
 	built, _ := ctx.objectPairs.LoadOrStore(obj.Pkg(), sync.OnceValue(func() map[types.Object]types.Object {
 		return pairObjects(obj.Pkg(), source)
 	}))
-	if found, ok := built.(func() map[types.Object]types.Object)()[obj]; ok {
+	pairs, ok := built.(func() map[types.Object]types.Object)
+	if !ok {
+		return obj
+	}
+	if found, ok := pairs()[obj]; ok {
 		return found
+	}
+	return obj
+}
+
+// SourceOf is SourceObject for an object of a known kind: an object is paired
+// only with one of its own kind.
+func SourceOf[T types.Object](ctx *GoProjectContext, obj T) T {
+	if source, ok := ctx.SourceObject(obj).(T); ok {
+		return source
 	}
 	return obj
 }

@@ -551,7 +551,7 @@ func promotedMethodOwners(ctx *core.GoProjectContext) map[*types.Func][]types.Ty
 			for _, owner := range []types.Type{named, types.NewPointer(named)} {
 				for selection := range types.NewMethodSet(owner).Methods() {
 					if fn, ok := selection.Obj().(*types.Func); ok && len(selection.Index()) > 1 {
-						key := ctx.SourceObject(fn.Origin()).(*types.Func)
+						key := core.SourceOf(ctx, fn.Origin())
 						owners[key] = append(owners[key], owner)
 					}
 				}
