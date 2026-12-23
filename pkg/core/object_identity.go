@@ -80,3 +80,116 @@ func signatureTypeKey(t types.Type) string {
 	}
 	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
 }
+
+// pairObjects maps the package-level objects of one load of a package, their
+// methods and their fields to those of the same name and kind in another load.
+func pairObjects(from, to *types.Package) map[types.Object]types.Object {
+	pairs := objectPairs{}
+	for _, name := range from.Scope().Names() {
+		pairs.add(from.Scope().Lookup(name), to.Scope().Lookup(name))
+	}
+	return pairs
+}
+
+type objectPairs map[types.Object]types.Object
+
+func (pairs objectPairs) add(from, to types.Object) {
+	switch from := from.(type) {
+	case *types.Const:
+		if to, ok := to.(*types.Const); ok {
+			pairs[from] = to
+		}
+	case *types.Var:
+		if to, ok := to.(*types.Var); ok {
+			pairs[from] = to
+			pairs.types(from.Type(), to.Type())
+		}
+	case *types.Func:
+		if to, ok := to.(*types.Func); ok {
+			pairs[from] = to
+			pairs.types(from.Type(), to.Type())
+		}
+	case *types.TypeName:
+		if to, ok := to.(*types.TypeName); ok {
+			pairs[from] = to
+			pairs.declared(from, to)
+		}
+	}
+}
+
+// declared pairs what a type declaration holds.
+func (pairs objectPairs) declared(from, to *types.TypeName) {
+	if from.IsAlias() || to.IsAlias() {
+		pairs.types(types.Unalias(from.Type()), types.Unalias(to.Type()))
+		return
+	}
+	fromNamed, ok := from.Type().(*types.Named)
+	if !ok {
+		return
+	}
+	toNamed, ok := to.Type().(*types.Named)
+	if !ok {
+		return
+	}
+	methods := make(map[string]*types.Func, toNamed.NumMethods())
+	for method := range toNamed.Methods() {
+		methods[method.Name()] = method
+	}
+	for method := range fromNamed.Methods() {
+		if same, ok := methods[method.Name()]; ok {
+			pairs.add(method, same)
+		}
+	}
+	pairs.types(fromNamed.Underlying(), toNamed.Underlying())
+}
+
+// types pairs the fields and the interface methods written out in a type. A
+// named type is paired by its own declaration, which also ends the recursion.
+func (pairs objectPairs) types(from, to types.Type) {
+	switch from := from.(type) {
+	case *types.Struct:
+		if to, ok := to.(*types.Struct); ok {
+			fields := make(map[string]*types.Var, to.NumFields())
+			for field := range to.Fields() {
+				fields[field.Name()] = field
+			}
+			for field := range from.Fields() {
+				if same, ok := fields[field.Name()]; ok {
+					pairs.add(field, same)
+				}
+			}
+		}
+	case *types.Interface:
+		if to, ok := to.(*types.Interface); ok {
+			methods := make(map[string]*types.Func, to.NumExplicitMethods())
+			for method := range to.ExplicitMethods() {
+				methods[method.Name()] = method
+			}
+			for method := range from.ExplicitMethods() {
+				if same, ok := methods[method.Name()]; ok {
+					pairs.add(method, same)
+				}
+			}
+		}
+	case *types.Map:
+		if to, ok := to.(*types.Map); ok {
+			pairs.types(from.Key(), to.Key())
+			pairs.types(from.Elem(), to.Elem())
+		}
+	case *types.Signature:
+		if to, ok := to.(*types.Signature); ok {
+			pairs.tuples(from.Params(), to.Params())
+			pairs.tuples(from.Results(), to.Results())
+		}
+	case interface{ Elem() types.Type }: // pointer, slice, array, channel
+		if to, ok := to.(interface{ Elem() types.Type }); ok {
+			pairs.types(from.Elem(), to.Elem())
+		}
+	}
+}
+
+func (pairs objectPairs) tuples(from, to *types.Tuple) {
+	for i := range min(from.Len(), to.Len()) {
+		pairs.types(from.At(i).Type(), to.At(i).Type())
+	}
+}

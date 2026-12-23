@@ -59,8 +59,8 @@ func TestSourceObject(t *testing.T) {
 	}
 }
 
-// A module that imports another version of the package sees declarations its
-// source no longer has in the same place: they stay what they are.
+// A module may import another version of the package: a declaration is paired
+// with the one of its name and kind, wherever it stands, or stays what it is.
 func TestSourceObjectOfAnotherVersion(t *testing.T) {
 	load := func(src string) *types.Package {
 		fset := token.NewFileSet()
@@ -75,12 +75,66 @@ func TestSourceObjectOfAnotherVersion(t *testing.T) {
 		return pkg
 	}
 	source := load("package sample\ntype Render int\ntype T struct { Added, Old int }")
-	imported := load("package sample\nfunc Render() {}\ntype T struct { Old int }")
+	imported := load("package sample\nfunc Render() {}\nfunc Gone() {}\ntype T struct { Old, Dropped int }")
 	ctx := &GoProjectContext{multipleModules: true, Packages: []*GoPackageContext{{Package: &packages.Package{Types: source}}}}
-	field := imported.Scope().Lookup("T").Type().Underlying().(*types.Struct).Field(0)
-	for _, obj := range []types.Object{imported.Scope().Lookup("Render"), field} {
+	field := func(pkg *types.Package, i int) types.Object {
+		return pkg.Scope().Lookup("T").Type().Underlying().(*types.Struct).Field(i)
+	}
+	for _, obj := range []types.Object{imported.Scope().Lookup("Render"), imported.Scope().Lookup("Gone"), field(imported, 1)} {
 		if got := ctx.SourceObject(obj); got != obj {
 			t.Errorf("%v became %v", obj, got)
+		}
+	}
+	if got, want := ctx.SourceObject(field(imported, 0)), field(source, 1); got != want {
+		t.Errorf("Old: got %v, want %v", got, want)
+	}
+}
+
+// Fields and methods written inside other types are found through them.
+func TestSourceObjectInsideTypes(t *testing.T) {
+	const src = `package sample
+type List []struct { Item struct { Deep int } }
+type Table map[string]*struct { Cell int }
+type Box[T any] struct { Value T; next *Box[T] }
+func (b *Box[T]) Get() T { return b.Value }
+type Finder interface { Find() int }
+type Short = struct { Tag int }
+var Config struct { Name string }
+func Open() (result struct { Code int }) { return }`
+	load := func() (*types.Package, []types.Object) {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "sample.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := &types.Info{Defs: map[*ast.Ident]types.Object{}}
+		pkg, err := new(types.Config).Check("example.com/sample", fset, []*ast.File{f}, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var objects []types.Object
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				switch id.Name {
+				case "Item", "Deep", "Cell", "Value", "next", "Get", "Find", "Tag", "Name", "Code":
+					if obj := info.Defs[id]; obj != nil {
+						objects = append(objects, obj)
+					}
+				}
+			}
+			return true
+		})
+		return pkg, objects
+	}
+	source, want := load()
+	_, imported := load()
+	if len(want) != 10 {
+		t.Fatalf("%d objects declared, want 10", len(want))
+	}
+	ctx := &GoProjectContext{multipleModules: true, Packages: []*GoPackageContext{{Package: &packages.Package{Types: source}}}}
+	for i, obj := range imported {
+		if got := ctx.SourceObject(obj); got != want[i] {
+			t.Errorf("%s: not paired with its declaration", obj.Name())
 		}
 	}
 }

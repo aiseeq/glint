@@ -13,7 +13,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
-	"golang.org/x/tools/go/types/objectpath"
 )
 
 // GoProjectOptions controls how the typed project is loaded.
@@ -69,6 +67,7 @@ type GoProjectContext struct {
 	multipleModules    bool
 	objectPackagesOnce sync.Once
 	objectPackages     map[string]*types.Package
+	objectPairs        sync.Map // *types.Package -> func() map[types.Object]types.Object
 	filesByPath        map[string]*FileContext
 	reportFiles        map[*FileContext]struct{}
 	reportFileList     []*FileContext
@@ -102,17 +101,15 @@ func (ctx *GoProjectContext) SourceObject(obj types.Object) types.Object {
 	if source == nil || source == obj.Pkg() {
 		return obj
 	}
-	path, err := objectpath.For(obj)
-	if err != nil {
-		return obj
+	// Every use of a neighbouring module asks here: the pairs of a package are
+	// found once, not searched for each object.
+	built, _ := ctx.objectPairs.LoadOrStore(obj.Pkg(), sync.OnceValue(func() map[types.Object]types.Object {
+		return pairObjects(obj.Pkg(), source)
+	}))
+	if found, ok := built.(func() map[types.Object]types.Object)()[obj]; ok {
+		return found
 	}
-	found, err := objectpath.Object(source, path)
-	// A module may import another version of the package, where the path, which
-	// counts fields and methods by index, leads to another declaration.
-	if err != nil || found == nil || found.Name() != obj.Name() || reflect.TypeOf(found) != reflect.TypeOf(obj) {
-		return obj
-	}
-	return found
+	return obj
 }
 
 // MultipleModules reports whether the project was loaded in separate module loads.
