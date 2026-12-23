@@ -58,7 +58,7 @@ func (r *OrphanedInterfaceRule) typedOrphans(ctx *core.GoProjectContext, candida
 	for _, pkg := range ctx.Packages {
 		info := pkg.Package.TypesInfo
 		for ident, obj := range info.Uses {
-			candidate, ok := byObj[obj]
+			candidate, ok := byObj[ctx.SourceObject(obj)]
 			if !ok {
 				continue
 			}
@@ -77,7 +77,7 @@ func (r *OrphanedInterfaceRule) typedOrphans(ctx *core.GoProjectContext, candida
 
 	var violations []*core.Violation
 	for _, candidate := range candidates {
-		if used[candidate] || implementedByAny(candidate.obj, named) {
+		if used[candidate] || implementedByAny(candidate.obj, named, ctx.MultipleModules()) {
 			continue
 		}
 		if v := r.report(candidate.file, candidate.info, "the project"); v != nil {
@@ -101,7 +101,7 @@ func isImplementationCandidate(typeName *types.TypeName) bool {
 // implementedByAny reports whether some type T or *T among named satisfies
 // the interface. Uninstantiated generic types (on either side) cannot be
 // checked with types.Implements and are matched by method names instead.
-func implementedByAny(obj *types.TypeName, named []*types.TypeName) bool {
+func implementedByAny(obj *types.TypeName, named []*types.TypeName, crossModule bool) bool {
 	iface, ok := obj.Type().Underlying().(*types.Interface)
 	if !ok || iface.NumMethods() == 0 || !iface.IsMethodSet() {
 		// Empty or constraint-only interface: not a contract a type implements.
@@ -116,7 +116,7 @@ func implementedByAny(obj *types.TypeName, named []*types.TypeName) bool {
 			}
 			continue
 		}
-		if types.Implements(typ, iface) || types.Implements(types.NewPointer(typ), iface) {
+		if types.Implements(typ, iface) || types.Implements(types.NewPointer(typ), iface) || crossModule && core.ImplementsBySignature(types.NewPointer(typ), iface) {
 			return true
 		}
 	}

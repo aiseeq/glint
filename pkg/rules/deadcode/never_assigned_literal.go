@@ -19,6 +19,7 @@ import (
 // methods go through (h.errorHandler.Handle(), *h.cfg, h.hook()), and to the
 // fields a method compares with nil: those are optional.
 type constructorFields struct {
+	ctx      *core.GoProjectContext
 	set      map[*types.Named]map[*types.Var]bool
 	used     map[*types.Named]map[*types.Var]bool
 	optional map[*types.Named]map[*types.Var]bool
@@ -49,6 +50,7 @@ func testHelperPackages(ctx *core.GoProjectContext) (map[*core.GoPackageContext]
 // outside the test-helper packages.
 func collectConstructorFields(ctx *core.GoProjectContext, testHelpers map[*core.GoPackageContext]bool) constructorFields {
 	fields := constructorFields{
+		ctx:      ctx,
 		set:      make(map[*types.Named]map[*types.Var]bool),
 		used:     make(map[*types.Named]map[*types.Var]bool),
 		optional: make(map[*types.Named]map[*types.Var]bool),
@@ -97,7 +99,37 @@ func collectConstructorFields(ctx *core.GoProjectContext, testHelpers map[*core.
 			}
 		}
 	}
+	if ctx.MultipleModules() {
+		for _, index := range []map[*types.Named]map[*types.Var]bool{fields.set, fields.used, fields.optional} {
+			for named, entries := range index {
+				source := fields.sourceNamed(named)
+				if index[source] == nil {
+					index[source] = make(map[*types.Var]bool)
+				}
+				for field := range entries {
+					index[source][fields.sourceField(field)] = true
+				}
+			}
+		}
+	}
 	return fields
+}
+
+func (c constructorFields) sourceNamed(named *types.Named) *types.Named {
+	obj, ok := c.ctx.SourceObject(named.Obj()).(*types.TypeName)
+	if ok {
+		if source, ok := obj.Type().(*types.Named); ok {
+			return source
+		}
+	}
+	return named
+}
+
+func (c constructorFields) sourceField(field *types.Var) *types.Var {
+	if source, ok := c.ctx.SourceObject(field.Origin()).(*types.Var); ok {
+		return source
+	}
+	return field
 }
 
 // collectMethodUses records the fields of the receiver a method goes through
@@ -178,12 +210,24 @@ func (r *NeverAssignedFieldRule) bypassingLiterals(fileCtx *core.FileContext, in
 				return true
 			}
 			named := literalNamed(lit, info)
-			if named == nil || results[named] || len(ctors.set[named]) == 0 {
+			if named == nil || results[named] {
+				return true
+			}
+			named = ctors.sourceNamed(named)
+			if len(ctors.set[named]) == 0 {
 				return true
 			}
 			set := literalFields(lit, info)
 			if set == nil {
 				return true // positional: every field is given
+			}
+			if ctors.ctx.MultipleModules() {
+				for field := range set {
+					set[ctors.sourceField(field)] = true
+				}
+				for field := range assigned {
+					assigned[ctors.sourceField(field)] = true
+				}
 			}
 			var missing []string
 			for field := range ctors.set[named] {

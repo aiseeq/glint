@@ -19,6 +19,7 @@ import (
 // *types.Var: a field reached through an instantiated generic type is a
 // different object than the one its declaration defines.
 type fieldAccess struct {
+	ctx *core.GoProjectContext
 	// read: the value is consumed — a selector that is not the target of an
 	// assignment or of ++/--, including &x.f, which hands the value out.
 	read map[token.Pos]bool
@@ -100,6 +101,7 @@ func projectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error) {
 
 func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error) {
 	access := newFieldAccess()
+	access.ctx = ctx
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || pkg.Package.TypesInfo == nil {
 			return nil, errors.New("package has no typed syntax")
@@ -111,6 +113,17 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 	for _, pkg := range ctx.Packages {
 		for _, file := range pkg.Package.Syntax {
 			access.collect(file, pkg.Package.TypesInfo)
+		}
+	}
+	if ctx.MultipleModules() {
+		for _, set := range []map[*types.Named]bool{access.decoded, access.encoded, access.boxed, access.requestDecoded} {
+			for named := range set {
+				if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
+					if source, ok := obj.Type().(*types.Named); ok {
+						set[source] = true
+					}
+				}
+			}
 		}
 	}
 	return access, nil
@@ -198,12 +211,12 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 		case *ast.UnaryExpr:
 			// &x.f hands the address out: assume the callee writes through it.
 			if node.Op == token.AND {
-				if pos, ok := selectedField(info, node.X); ok {
+				if pos, ok := a.selectedField(info, node.X); ok {
 					a.markWritten(pos, true)
 				}
 			}
 		case *ast.StarExpr:
-			if pos, ok := selectedField(info, node.X); ok {
+			if pos, ok := a.selectedField(info, node.X); ok {
 				a.dereferenced[pos] = true
 			}
 		case *ast.CompositeLit:
@@ -215,7 +228,7 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 				a.markHashed(info.TypeOf(node.Y))
 			}
 		case *ast.CallExpr:
-			if pos, ok := selectedField(info, node.Fun); ok {
+			if pos, ok := a.selectedField(info, node.Fun); ok {
 				a.called[pos] = true
 			}
 			a.serialization(node, info)
@@ -225,7 +238,7 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 			// x.(type) of a type switch and a comma-ok assertion take a nil
 			// interface without panicking.
 			if node.Type != nil && !commaOKAssertions[node] {
-				if pos, ok := selectedField(info, node.X); ok {
+				if pos, ok := a.selectedField(info, node.X); ok {
 					a.dereferenced[pos] = true
 				}
 			}
@@ -376,10 +389,10 @@ func commaOKTypeAssertions(file *ast.File) map[*ast.TypeAssertExpr]bool {
 func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets, nilTargets map[ast.Expr]bool) {
 	if selection, ok := info.Selections[sel]; ok {
 		for _, embeddedField := range embeddedSelectionFields(sel, selection, info) {
-			a.dereferenced[embeddedField.Pos()] = true
+			a.dereferenced[a.ctx.SourceObject(embeddedField.Origin()).Pos()] = true
 		}
 	}
-	if pos, ok := selectedField(info, sel); ok {
+	if pos, ok := a.selectedField(info, sel); ok {
 		if targets[sel] {
 			a.markWritten(pos, !nilTargets[sel])
 		} else {
@@ -387,7 +400,7 @@ func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets,
 		}
 	}
 	// x.f.y / x.f.M() goes through x.f.
-	if pos, ok := selectedField(info, sel.X); ok {
+	if pos, ok := a.selectedField(info, sel.X); ok {
 		a.dereferenced[pos] = true
 	}
 }
@@ -465,7 +478,7 @@ func (a *fieldAccess) literal(lit *ast.CompositeLit, info *types.Info) {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
 			for field := range structType.Fields() {
-				a.markWritten(field.Origin().Pos(), true)
+				a.markWritten(a.ctx.SourceObject(field.Origin()).Pos(), true)
 			}
 			return
 		}
@@ -474,7 +487,7 @@ func (a *fieldAccess) literal(lit *ast.CompositeLit, info *types.Info) {
 			continue
 		}
 		if v, ok := info.Uses[ident].(*types.Var); ok && v.IsField() {
-			a.markWritten(v.Origin().Pos(), !helpers.IsNilValue(kv.Value, info))
+			a.markWritten(a.ctx.SourceObject(v.Origin()).Pos(), !helpers.IsNilValue(kv.Value, info))
 		}
 	}
 }
@@ -499,7 +512,7 @@ func (a *fieldAccess) markHashed(t types.Type) {
 	switch typ := t.Underlying().(type) {
 	case *types.Struct:
 		for field := range typ.Fields() {
-			pos := field.Origin().Pos()
+			pos := a.ctx.SourceObject(field.Origin()).Pos()
 			if a.hashed[pos] {
 				continue
 			}
@@ -523,7 +536,7 @@ func (a *fieldAccess) target(expr ast.Expr, info *types.Info, targets map[ast.Ex
 	if !ok {
 		return
 	}
-	pos, ok := selectedField(info, index.X)
+	pos, ok := a.selectedField(info, index.X)
 	if !ok {
 		return
 	}
@@ -534,7 +547,7 @@ func (a *fieldAccess) target(expr ast.Expr, info *types.Info, targets map[ast.Ex
 
 // selectedField returns the declaration position of the field an expression
 // selects, or false when it is not a field selector.
-func selectedField(info *types.Info, expr ast.Expr) (token.Pos, bool) {
+func (a *fieldAccess) selectedField(info *types.Info, expr ast.Expr) (token.Pos, bool) {
 	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
 		return token.NoPos, false
@@ -547,7 +560,7 @@ func selectedField(info *types.Info, expr ast.Expr) (token.Pos, bool) {
 	if !ok {
 		return token.NoPos, false
 	}
-	return v.Origin().Pos(), true
+	return a.ctx.SourceObject(v.Origin()).Pos(), true
 }
 
 // underlyingMap returns the map behind a type, seeing through pointers.
@@ -582,11 +595,12 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	if fn == nil {
 		return
 	}
-	if params, ok := a.decoderWrappers[fn.Origin()]; ok {
+	fn = a.ctx.SourceObject(fn.Origin()).(*types.Func)
+	if params, ok := a.decoderWrappers[fn]; ok {
 		for _, i := range params {
 			if i < len(call.Args) {
 				addReachableStructs(a.decoded, info.TypeOf(call.Args[i]))
-				if a.requestWrappers[fn.Origin()] {
+				if a.requestWrappers[fn] {
 					addReachableStructs(a.requestDecoded, info.TypeOf(call.Args[i]))
 				}
 			}

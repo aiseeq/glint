@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
+	"golang.org/x/tools/go/types/objectpath"
 )
 
 // GoProjectOptions controls how the typed project is loaded.
@@ -64,10 +66,13 @@ type GoProjectContext struct {
 	// TypeScript generated from Go types (GeneratedTSImports).
 	GeneratedTSImports map[string]bool
 
-	filesByPath     map[string]*FileContext
-	reportFiles     map[*FileContext]struct{}
-	reportFileList  []*FileContext
-	reportTypesInfo map[*FileContext]*types.Info
+	multipleModules    bool
+	objectPackagesOnce sync.Once
+	objectPackages     map[string]*types.Package
+	filesByPath        map[string]*FileContext
+	reportFiles        map[*FileContext]struct{}
+	reportFileList     []*FileContext
+	reportTypesInfo    map[*FileContext]*types.Info
 
 	// shared holds values built once for this project; loadShared holds
 	// values built once for the load behind it, which other roots of the same
@@ -75,6 +80,43 @@ type GoProjectContext struct {
 	shared     sharedCache
 	loadShared *sharedCache
 }
+
+// SourceObject returns the declaration from the project's source package when
+// obj came from a separately loaded module. Objects without a source match are
+// unchanged. A module may import another version of the package: what it does
+// with a declaration counts for the one of the same name in the source, which
+// it meets with the next update.
+func (ctx *GoProjectContext) SourceObject(obj types.Object) types.Object {
+	if ctx == nil || !ctx.multipleModules || obj == nil || obj.Pkg() == nil {
+		return obj
+	}
+	ctx.objectPackagesOnce.Do(func() {
+		ctx.objectPackages = make(map[string]*types.Package)
+		for _, pkg := range ctx.Packages {
+			if pkg != nil && pkg.Package != nil && pkg.Package.Types != nil {
+				ctx.objectPackages[pkg.Package.Types.Path()] = pkg.Package.Types
+			}
+		}
+	})
+	source := ctx.objectPackages[obj.Pkg().Path()]
+	if source == nil || source == obj.Pkg() {
+		return obj
+	}
+	path, err := objectpath.For(obj)
+	if err != nil {
+		return obj
+	}
+	found, err := objectpath.Object(source, path)
+	// A module may import another version of the package, where the path, which
+	// counts fields and methods by index, leads to another declaration.
+	if err != nil || found == nil || found.Name() != obj.Name() || reflect.TypeOf(found) != reflect.TypeOf(obj) {
+		return obj
+	}
+	return found
+}
+
+// MultipleModules reports whether the project was loaded in separate module loads.
+func (ctx *GoProjectContext) MultipleModules() bool { return ctx != nil && ctx.multipleModules }
 
 // SetReportFiles limits findings from rules that analyze files independently
 // to the files selected for this run. Project indexes must still use all files.
@@ -560,6 +602,7 @@ func (l *GoProjectLoader) Load(root string, contexts []*FileContext, opts GoProj
 		TolerateBrokenPackages: opts.TolerateBrokenPackages,
 		GeneratedTSImports:     GeneratedTSImports(contexts),
 		filesByPath:            filesByPath,
+		multipleModules:        len(moduleDirs) > 1,
 		loadShared:             &load.shared,
 	}
 	compiled, err := attachLoadedGoPackages(project, load.loaded, load.loader.parsed)

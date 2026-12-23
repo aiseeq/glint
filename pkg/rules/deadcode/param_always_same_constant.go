@@ -44,9 +44,10 @@ func (r *ParamAlwaysSameConstantRule) RequiresSSA() bool { return false }
 type constantParamCallsKey struct{}
 
 type paramCallIndex struct {
-	calls     map[*types.Func][][]constant.Value
-	uncertain map[*types.Func]bool
-	fixed     *fixedSignatures
+	calls       map[*types.Func][][]constant.Value
+	uncertain   map[*types.Func]bool
+	fixed       *fixedSignatures
+	crossModule bool
 }
 
 // AnalyzeGoProject indexes typed calls once across the loaded module, then
@@ -68,12 +69,18 @@ func (r *ParamAlwaysSameConstantRule) AnalyzeGoProject(ctx *core.GoProjectContex
 
 func buildParamCallIndex(ctx *core.GoProjectContext) (*paramCallIndex, error) {
 	index := &paramCallIndex{
-		calls:     make(map[*types.Func][][]constant.Value),
-		uncertain: make(map[*types.Func]bool),
+		crossModule: ctx.MultipleModules(),
+		calls:       make(map[*types.Func][][]constant.Value),
+		uncertain:   make(map[*types.Func]bool),
 	}
 	fixed, err := collectFixedSignatures(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if ctx.MultipleModules() {
+		for fn := range fixed.funcValues {
+			fixed.funcValues[ctx.SourceObject(fn.Origin()).(*types.Func)] = true
+		}
 	}
 	index.fixed = fixed
 	for _, pkg := range ctx.Packages {
@@ -92,7 +99,7 @@ func buildParamCallIndex(ctx *core.GoProjectContext) (*paramCallIndex, error) {
 				if fn == nil {
 					return true
 				}
-				fn = fn.Origin()
+				fn = ctx.SourceObject(fn.Origin()).(*types.Func)
 				if call.Ellipsis.IsValid() || isMethodExpression(call.Fun, info) {
 					index.uncertain[fn] = true
 					return true
@@ -150,6 +157,26 @@ func calledFunc(fun ast.Expr, info *types.Info) *types.Func {
 	return nil
 }
 
+func (index *paramCallIndex) signatureIsFixed(fn *types.Func) bool {
+	if index.fixed.signatureIsFixed(fn) {
+		return true
+	}
+	if !index.crossModule {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	for _, method := range index.fixed.interfaceMethods[fn.Name()] {
+		iface := types.NewInterfaceType([]*types.Func{method}, nil).Complete()
+		if core.ImplementsBySignature(sig.Recv().Type(), iface) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *ParamAlwaysSameConstantRule) analyzeFile(fileCtx *core.FileContext, info *types.Info, index *paramCallIndex) []*core.Violation {
 	if info == nil || fileCtx.GoAST == nil || fileCtx.IsTestFile() {
 		return nil
@@ -161,7 +188,7 @@ func (r *ParamAlwaysSameConstantRule) analyzeFile(fileCtx *core.FileContext, inf
 			continue
 		}
 		fn, ok := info.Defs[fnDecl.Name].(*types.Func)
-		if !ok || index.uncertain[fn.Origin()] || index.fixed.signatureIsFixed(fn) || exportedLibraryFunction(fn) {
+		if !ok || index.uncertain[fn.Origin()] || index.signatureIsFixed(fn) || exportedLibraryFunction(fn) {
 			continue
 		}
 		calls := index.calls[fn.Origin()]

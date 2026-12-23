@@ -95,11 +95,15 @@ func receiverTypeObject(method *types.Func) types.Object {
 // countOutsideUses adds to counts, for every object already present in it,
 // the references info records outside the object's own declaration.
 func countOutsideUses(info *types.Info, own ownDeclarations, counts map[types.Object]int) {
+	countOutsideUsesCanonical(info, own, counts, func(obj types.Object) types.Object { return obj })
+}
+
+func countOutsideUsesCanonical(info *types.Info, own ownDeclarations, counts map[types.Object]int, canonical func(types.Object) types.Object) {
 	for ident, obj := range info.Uses {
 		if obj == nil {
 			continue
 		}
-		obj = originObject(obj)
+		obj = canonical(originObject(obj))
 		if _, tracked := counts[obj]; !tracked {
 			continue
 		}

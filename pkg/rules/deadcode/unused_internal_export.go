@@ -157,7 +157,7 @@ func (r *UnusedInternalExportRule) AnalyzeGoProject(ctx *core.GoProjectContext) 
 		own.addPackage(pkgCtx.Package.Syntax, pkgCtx.Package.TypesInfo)
 	}
 	for _, pkgCtx := range ctx.Packages {
-		countOutsideUses(pkgCtx.Package.TypesInfo, own, uses)
+		countOutsideUsesCanonical(pkgCtx.Package.TypesInfo, own, uses, ctx.SourceObject)
 	}
 
 	// Тестовые файлы не входят в типизированную загрузку (Tests: false), поэтому
@@ -199,7 +199,7 @@ func (r *UnusedInternalExportRule) collectGoCandidates(ctx *core.GoProjectContex
 				continue
 			}
 			for _, usage := range exportedDeclarations(fileCtx.GoAST, pkgCtx.Package.TypesInfo) {
-				include, err := r.includeGoCandidate(usage, pkgCtx, internal, closedModule, interfaces, owners, templateTypes, templateNames)
+				include, err := r.includeGoCandidate(usage, pkgCtx, internal, closedModule, interfaces, owners, templateTypes, templateNames, ctx.MultipleModules())
 				if err != nil {
 					return nil, nil, err
 				}
@@ -219,8 +219,8 @@ func (r *UnusedInternalExportRule) collectGoCandidates(ctx *core.GoProjectContex
 	return byFile, candidates, nil
 }
 
-func (r *UnusedInternalExportRule) includeGoCandidate(usage *exportUsage, pkgCtx *core.GoPackageContext, internal, closedModule bool, interfaces []interfaceType, owners map[*types.Func][]types.Type, templateTypes map[types.Object]bool, templateNames map[string]bool) (bool, error) {
-	include, err := includeExportCandidate(usage, pkgCtx, internal, closedModule, interfaces)
+func (r *UnusedInternalExportRule) includeGoCandidate(usage *exportUsage, pkgCtx *core.GoPackageContext, internal, closedModule bool, interfaces []interfaceType, owners map[*types.Func][]types.Type, templateTypes map[types.Object]bool, templateNames map[string]bool, crossModule bool) (bool, error) {
+	include, err := includeExportCandidate(usage, pkgCtx, internal, closedModule, interfaces, crossModule)
 	if err != nil || !include {
 		return include, err
 	}
@@ -229,7 +229,7 @@ func (r *UnusedInternalExportRule) includeGoCandidate(usage *exportUsage, pkgCtx
 		if !ok || templateTypes[receiverTypeObject(method)] || templateNames[method.Name()] {
 			return false, nil
 		}
-		if promotedIntoInterface(method, owners[method.Origin()], interfaces) {
+		if promotedIntoInterface(method, owners[method.Origin()], interfaces, crossModule) {
 			return false, nil
 		}
 	}
@@ -331,13 +331,13 @@ func templateSelectorFiles(root string, respectGitignore bool, skipDirs ...strin
 	return files, err
 }
 
-func includeExportCandidate(usage *exportUsage, pkgCtx *core.GoPackageContext, internal, closedModule bool, interfaces []interfaceType) (bool, error) {
+func includeExportCandidate(usage *exportUsage, pkgCtx *core.GoPackageContext, internal, closedModule bool, interfaces []interfaceType, crossModule bool) (bool, error) {
 	if fn, ok := usage.object.(*types.Func); ok {
 		if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
 			if !isInternalPackage(pkgCtx.Package.PkgPath) && !closedModule || methodHasConventionalUse(fn) {
 				return false, nil
 			}
-			required, err := methodRequiredByInterface(fn, interfaces)
+			required, err := methodRequiredByInterface(fn, interfaces, crossModule)
 			return !required, err
 		}
 	}
@@ -475,7 +475,7 @@ func templateMethodTypes(ctx *core.GoProjectContext) map[types.Object]bool {
 					t = types.Unalias(pointer.Elem())
 				}
 				if named, ok := t.(*types.Named); ok {
-					typesInTemplates[named.Origin().Obj()] = true
+					typesInTemplates[ctx.SourceObject(named.Origin().Obj())] = true
 				}
 				return true
 			})
@@ -484,7 +484,7 @@ func templateMethodTypes(ctx *core.GoProjectContext) map[types.Object]bool {
 	return typesInTemplates
 }
 
-func methodRequiredByInterface(method *types.Func, interfaces []interfaceType) (bool, error) {
+func methodRequiredByInterface(method *types.Func, interfaces []interfaceType, crossModule bool) (bool, error) {
 	typeName, ok := receiverTypeObject(method).(*types.TypeName)
 	if !ok {
 		return false, nil
@@ -521,7 +521,7 @@ func methodRequiredByInterface(method *types.Func, interfaces []interfaceType) (
 			if ifaceMethod.Name() != method.Name() {
 				continue
 			}
-			if types.Implements(concrete, iface) || types.Implements(types.NewPointer(concrete), iface) {
+			if types.Implements(concrete, iface) || types.Implements(types.NewPointer(concrete), iface) || crossModule && core.ImplementsBySignature(types.NewPointer(concrete), iface) {
 				return true, nil
 			}
 		}
@@ -551,7 +551,8 @@ func promotedMethodOwners(ctx *core.GoProjectContext) map[*types.Func][]types.Ty
 			for _, owner := range []types.Type{named, types.NewPointer(named)} {
 				for selection := range types.NewMethodSet(owner).Methods() {
 					if fn, ok := selection.Obj().(*types.Func); ok && len(selection.Index()) > 1 {
-						owners[fn.Origin()] = append(owners[fn.Origin()], owner)
+						key := ctx.SourceObject(fn.Origin()).(*types.Func)
+						owners[key] = append(owners[key], owner)
 					}
 				}
 			}
@@ -562,13 +563,13 @@ func promotedMethodOwners(ctx *core.GoProjectContext) map[*types.Func][]types.Ty
 
 // promotedIntoInterface reports a method promoted into a type that
 // implements an interface naming it.
-func promotedIntoInterface(method *types.Func, owners []types.Type, interfaces []interfaceType) bool {
+func promotedIntoInterface(method *types.Func, owners []types.Type, interfaces []interfaceType, crossModule bool) bool {
 	for _, candidate := range interfaces {
 		if candidate.named.TypeParams().Len() > 0 || !helpers.InterfaceDeclaresMethod(candidate.iface, method.Name()) {
 			continue
 		}
 		for _, owner := range owners {
-			if types.Implements(owner, candidate.iface) {
+			if types.Implements(owner, candidate.iface) || crossModule && core.ImplementsBySignature(owner, candidate.iface) {
 				return true
 			}
 		}

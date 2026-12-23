@@ -71,6 +71,7 @@ func (r *ResponseFieldNeverSetRule) RequiresSSA() bool { return false }
 
 // fillSources are the ways a struct is filled other than field by field.
 type fillSources struct {
+	ctx *core.GoProjectContext
 	// converted holds the structs a conversion from another struct builds.
 	converted map[*types.Named]bool
 	// reflected holds the structs handed by pointer to an interface parameter
@@ -205,6 +206,7 @@ func (r *ResponseFieldNeverSetRule) jsonFields(structType *ast.StructType, info 
 // the reflection calls and the string constants.
 func collectFillSources(ctx *core.GoProjectContext) fillSources {
 	sources := fillSources{
+		ctx:             ctx,
 		converted:       make(map[*types.Named]bool),
 		reflected:       make(map[*types.Named]bool),
 		allColumns:      make(map[*types.Named]bool),
@@ -246,6 +248,17 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 			})
 		}
 	}
+	if ctx.MultipleModules() {
+		for _, set := range []map[*types.Named]bool{sources.converted, sources.reflected, sources.allColumns} {
+			for named := range set {
+				if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
+					if source, ok := obj.Type().(*types.Named); ok {
+						set[source] = true
+					}
+				}
+			}
+		}
+	}
 	return sources
 }
 
@@ -261,7 +274,7 @@ func (s fillSources) subfieldWrite(target ast.Expr, info *types.Info) {
 		if !ok {
 			return
 		}
-		if pos, isField := selectedField(info, inner); isField {
+		if pos, isField := (&fieldAccess{ctx: s.ctx}).selectedField(info, inner); isField {
 			s.throughSubfield[pos] = true
 		}
 		sel = inner
