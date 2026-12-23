@@ -15,12 +15,25 @@ import (
 
 // runDeadlineRule reports a deadline that kills tests, a build or a deploy:
 // the work done by then is lost, and a run slowed by a busy machine fails.
-type runDeadlineRule struct{ *rules.BaseRule }
+// AnalyzeFile reads shell text, the typed check the contexts of Go code.
+type runDeadlineRule struct{ *patternkit.TypedFuncRule }
 
 func init() {
-	rules.Register(&runDeadlineRule{rules.NewBaseRule("run-killed-by-deadline", "patterns",
-		"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml and shell scripts: go test without -timeout 0 (its default is 10 minutes), timeout N around the run — the deadline throws away the work done and fails a run slowed by a busy machine",
-		core.SeverityHigh)})
+	rules.Register(&runDeadlineRule{&patternkit.TypedFuncRule{
+		BaseRule: rules.NewBaseRule("run-killed-by-deadline", "patterns",
+			"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml, shell scripts and Go: go test without -timeout 0 (its default is 10 minutes), timeout N around the run, a context.WithTimeout its command gets or that stops the jobs waited for — the deadline throws away the work done and fails a run slowed by a busy machine",
+			core.SeverityHigh),
+		Suggestion: goDeadlineFix,
+		Check:      goDeadlines,
+	}})
+}
+
+// ReadsNonGoFiles lets the check flow analyze shell text alongside Go.
+func (r *runDeadlineRule) ReadsNonGoFiles() {}
+
+// ReportsOn includes Go files, shell scripts and .graft.yaml.
+func (r *runDeadlineRule) ReportsOn(ctx *core.FileContext) bool {
+	return ctx.IsGoFile() || ctx.IsShellFile() || ctx.IsGraftConfig()
 }
 
 const (
