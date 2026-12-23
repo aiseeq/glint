@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A parameter named after an imported logging package is not that package.
 func TestNonCanonicalLoggerTellsShadowingParameterFromPackage(t *testing.T) {
 	code := `package app
 

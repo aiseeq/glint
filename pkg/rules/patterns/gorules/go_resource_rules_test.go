@@ -301,17 +301,6 @@ func Loop() {
 `))
 }
 
-// Repro from a real project: -parallel 0 started no worker, the jobs waited in
-// the buffer and the run reported an empty successful sample; -progress 0
-// panicked in time.NewTicker; -cols 0 sliced with a negative bound.
-
-// A flag compared with a constant after parsing is checked; a flag used only
-// for text needs no check.
-
-// Repro from a real project: a difficulty typed wrong on the command line was
-// looked up in a map without ok, and the zero value silently turned the
-// computer opponent into a second bot slot.
-
 // Repro from a real project: a batch of orders was sent and the per-order
 // results were dropped; orders the server refused were taken as given.
 func TestBatchStatusResultsDropped(t *testing.T) {
@@ -373,10 +362,6 @@ func Send(list []int) (int, error) {
 }
 `))
 }
-
-// False positives from a real project: the flag was validated by a comma-ok
-// lookup of the same map elsewhere, or the looked-up value is tested for nil
-// right away.
 
 // A failed teardown after the work is done - leaving a game, closing a
 // connection - is logged at Info on purpose.
@@ -487,7 +472,3 @@ func Backup(path string) error {
 }
 `)
 }
-
-// Repro from a real project: a program loaded its result log when a run
-// started and wrote the loaded list plus its own record back when it ended;
-// two runs at once kept only the later writer's record.

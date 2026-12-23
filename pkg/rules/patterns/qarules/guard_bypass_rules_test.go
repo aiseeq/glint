@@ -9,9 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A request field named as a credential that the handler only tests for
-// presence: any non-empty signature passes, nothing verifies it.
-
 // A validator that waves through a value marked as test data: in
 // production anyone can send that marker.
 func TestTestValueBypass(t *testing.T) {
@@ -124,11 +121,3 @@ func recovery(cfg config.Interface, c *config.Config) []time.Duration {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"server/server.go:11", "server/server.go:12"}, patterntest.FoundLines(violations))
 }
-
-// A rejection that runs only while an optional dependency is set: with the
-// dependency missing, the dangerous value goes through.
-
-// A safety guard that lists the environments where it refuses lets every
-// other value through — an unset or misspelled environment included; and a
-// switch that takes an empty setting for development skips the restriction
-// when the setting is missing.

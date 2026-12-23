@@ -431,9 +431,6 @@ func (r *Released) check(ctx context.Context) {
 	}))
 }
 
-// A feed read page by page from a cursor that rejects the whole page for one
-// record the converter refuses never moves past that record.
-
 // An event marked processed in its duplicate check, before the processing,
 // stays marked when the processing fails: the sender's redelivery of the
 // failed event is dropped as a duplicate.

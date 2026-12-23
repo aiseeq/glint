@@ -8,6 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// Repro from a real project: the opponent's slot defaulted to 2 and was
+// replaced only when the name was found, so an unknown name analysed the
+// wrong player.
 func TestNotFoundIndexDefaultedPreassigned(t *testing.T) {
 	violations := rulestest.GoFileRuleLines(t, errrules.NewNotFoundIndexDefaultedRule(), "app.go", `package app
 

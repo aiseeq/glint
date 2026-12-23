@@ -7,6 +7,8 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 )
 
+// Repro from a real project: a client without a membership row was shown as
+// a member "since" the moment of the request.
 func TestMissingTimestampNotFoundRowAsQueryMoment(t *testing.T) {
 	patterntest.DecimalWanted(t, gorules.NewMissingTimestampDefaultedToNowRule(), `package ledger
 

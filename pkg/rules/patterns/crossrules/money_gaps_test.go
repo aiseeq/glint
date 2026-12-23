@@ -10,6 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A display formatter whose parameter admits a missing value and that
+// coerces it with Number(x) || 0 renders a missing amount as a real "$0.00"
+// or "+0.00%". A formatter that answers the missing value with a dash, and
+// one that treats a zero as missing, are fine.
 func TestMissingAmountCoercedToZero_DisplayFormatter(t *testing.T) {
 	rule := frontendrules.NewMissingAmountCoercedToZeroRule()
 	assert.Equal(t, []string{"src/lib/format.ts:11", "src/lib/format.ts:2", "src/lib/format.ts:20"}, patterntest.LinesOf(t, rule, "src/lib/format.ts", `/** Format as currency. */
@@ -55,6 +59,9 @@ function pnlColor(value: unknown): string {
 `))
 }
 
+// A money local initialized to zero and never assigned again, that still
+// enters a calculation and the result: a placeholder for an amount nobody
+// computes, stored as a real zero.
 func TestSQLMetricLiteralZero_GoZeroPlaceholder(t *testing.T) {
 	found := rulestest.ProjectRulePlaces(t, gorules.NewSQLMetricLiteralZeroRule(), map[string]string{
 		"nav/nav.go": `package nav

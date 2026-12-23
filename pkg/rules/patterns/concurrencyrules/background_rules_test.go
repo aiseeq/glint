@@ -153,20 +153,6 @@ func Lookup(name string) *Logger {
 	}))
 }
 
-// A calendar date cut from a time in the process's zone shifts by a day
-// around midnight depending on where the binary runs; a date stored or
-// compared with UTC-based dates takes it UTC.
-
-// A validator that fills defaults into the zero fields of what it checks
-// restores the default over the operator's choice when an update path calls
-// it: a cleared field comes back.
-
-// A date glued into a reference or a file name, or only logged, carries the
-// host's day harmlessly.
-
-// An update handler that decodes value fields and builds the entity from
-// scratch overwrites every field the request left out with its zero value.
-
 // A fee sized for one period and dated today, written from a polling loop
 // with no check that today's entry exists, is booked on every tick: several
 // times a day.

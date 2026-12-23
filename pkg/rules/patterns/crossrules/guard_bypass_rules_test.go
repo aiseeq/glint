@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A request field named as a credential that the handler only tests for
+// presence: any non-empty signature passes, nothing verifies it.
 func TestCredentialPresenceOnly(t *testing.T) {
 	file := rulestest.GoFile(t, "api/auth.go", `package api
 
@@ -85,6 +87,8 @@ func notCredential(r *http.Request, s service) {
 	assert.Equal(t, []string{"api/auth.go:21"}, patterntest.FoundLines(httprules.NewCredentialPresenceOnlyRule().AnalyzeFile(file)))
 }
 
+// A rejection that runs only while an optional dependency is set: with the
+// dependency missing, the dangerous value goes through.
 func TestNilDependencySkipsRejection(t *testing.T) {
 	file := rulestest.GoFile(t, "deposit/provider.go", `package deposit
 
@@ -178,6 +182,10 @@ func (f *Factory) register() error {
 		patterntest.FoundLines(errrules.NewNilDependencySkipsRejectionRule().AnalyzeFile(file)))
 }
 
+// A safety guard that lists the environments where it refuses lets every
+// other value through — an unset or misspelled environment included; and a
+// switch that takes an empty setting for development skips the restriction
+// when the setting is missing.
 func TestEnvironmentCheckFailsOpen(t *testing.T) {
 	file := rulestest.GoFile(t, "store/reset.go", `package store
 

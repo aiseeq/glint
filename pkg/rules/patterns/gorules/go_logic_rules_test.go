@@ -241,10 +241,6 @@ func TestNoBadLines(t *testing.T) {
 	assert.Equal(t, []int{21}, violations)
 }
 
-// Repro from a real project: the opponent's slot defaulted to 2 and was
-// replaced only when the name was found, so an unknown name analysed the
-// wrong player.
-
 // Repro from a real project: the game returned our player id, the code only
 // logged it and went on to scan players 1 and 2 by literal - wrong when the
 // game seated us second.

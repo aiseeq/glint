@@ -10,6 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A calendar date cut from a time in the process's zone shifts by a day
+// around midnight depending on where the binary runs; a date stored or
+// compared with UTC-based dates takes it UTC.
 func TestDateFromLocalClock(t *testing.T) {
 	assert.Equal(t, []string{"ledger/ledger.go:23", "ledger/ledger.go:24", "ledger/ledger.go:26"}, patterntest.TypedFuncFindings(t, timerules.NewDateFromLocalClockRule(), map[string]string{
 		"ledger/ledger.go": `package ledger
@@ -51,6 +54,9 @@ func record(tr *Transfer, w Window, loc *time.Location) []Entry {
 	}))
 }
 
+// A validator that fills defaults into the zero fields of what it checks
+// restores the default over the operator's choice when an update path calls
+// it: a cleared field comes back.
 func TestValidatorFillsDefaultsOnUpdate(t *testing.T) {
 	assert.Equal(t, []string{"core/core.go:32"}, patterntest.TypedFuncFindings(t, gorules.NewValidatorFillsDefaultsOnUpdateRule(), map[string]string{
 		"core/core.go": `package core
@@ -113,6 +119,8 @@ func checkCurrency(a *Account) error {
 	}))
 }
 
+// A date glued into a reference or a file name, or only logged, carries the
+// host's day harmlessly.
 func TestDateFromLocalClockText(t *testing.T) {
 	assert.Empty(t, patterntest.TypedFuncFindings(t, timerules.NewDateFromLocalClockRule(), map[string]string{
 		"refs/refs.go": `package refs
@@ -136,6 +144,8 @@ func StateFile(dir string) string {
 	}))
 }
 
+// An update handler that decodes value fields and builds the entity from
+// scratch overwrites every field the request left out with its zero value.
 func TestUpdateHandlerResetsOmittedFields(t *testing.T) {
 	assert.Equal(t, []string{"api/api.go:46"}, patterntest.TypedFuncFindings(t, httprules.NewUpdateHandlerResetsOmittedFieldsRule(), map[string]string{
 		"api/api.go": `package api

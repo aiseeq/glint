@@ -211,13 +211,6 @@ func Noted(r *Round) (time.Time, error) { return time.Parse("2006-01-02", r.Note
 	}))
 }
 
-// The legacy key the builder sets never reaches the snapshot the
-// materializer reads back: there it is always empty.
-
-// A field the function decoding the type computes anew loses nothing; one a
-// builder derives from the stored fields, and no reader of the copy does, is
-// lost all the same.
-
 // A key derived from the row into a local and looked up in a map the loop
 // fills with such keys checks the rows as well as the row's field itself
 // does; a lookup alone in a map of allowed values or owners, a tally, the

@@ -10,15 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A display formatter whose parameter admits a missing value and that
-// coerces it with Number(x) || 0 renders a missing amount as a real "$0.00"
-// or "+0.00%". A formatter that answers the missing value with a dash, and
-// one that treats a zero as missing, are fine.
-
-// A money local initialized to zero and never assigned again, that still
-// enters a calculation and the result: a placeholder for an amount nobody
-// computes, stored as a real zero.
-
 // A float money field of a JSON struct another module declares (a provider
 // client) converted to decimal at the consumer: the module's own declaration
 // check never sees the field, and the amount already went through float64.

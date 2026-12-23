@@ -90,21 +90,6 @@ func main() {
 	assert.Equal(t, []string{"worker/sync.go:12"}, rulestest.ProjectRulePlaces(t, NewServiceNeverStartedRule(), files))
 }
 
-const slogLoggerNoDefault = `package logging
-
-import (
-	"io"
-	"log/slog"
-)
-
-func New(w io.Writer) *slog.Logger {
-	return slog.New(slog.NewJSONHandler(w, nil))
-}
-`
-
-// The configured logger is built, slog.Default is not set to it: the
-// package-level slog calls write to the standard text handler instead.
-
 // Close waits for the goroutines the WaitGroup counts; a flush started
 // without it is cut off when the service closes, and its events are lost.
 func TestGoroutineUntrackedOnClose(t *testing.T) {

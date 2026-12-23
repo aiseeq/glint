@@ -19,6 +19,9 @@ func AnalyzeGoSnippet(t *testing.T, rule FileRule, code string) []*core.Violatio
 	return rule.AnalyzeFile(ctx)
 }
 
+// ParseBothWays returns the file parsed as the walker parses it and as the
+// project load does: the load leaves identifiers unresolved, and a rule must
+// tell a package from a local name the same way in both.
 func ParseBothWays(t *testing.T, path, code string) map[string]*core.FileContext {
 	t.Helper()
 	walker := core.NewFileContext(path, "/src", []byte(code), core.DefaultConfig())

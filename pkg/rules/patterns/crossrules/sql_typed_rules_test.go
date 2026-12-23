@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// The legacy key the builder sets never reaches the snapshot the
+// materializer reads back: there it is always empty.
 func TestJSONIgnoredFieldLostInRoundTrip(t *testing.T) {
 	assert.Equal(t, []string{"holdings/holdings.go:7"}, rulestest.ProjectRulePlaces(t, httprules.NewJSONIgnoredFieldLostInRoundTripRule(), map[string]string{
 		"holdings/holdings.go": `package holdings
@@ -52,6 +54,9 @@ func Materialize(raw []byte) int {
 	}))
 }
 
+// A field the function decoding the type computes anew loses nothing; one a
+// builder derives from the stored fields, and no reader of the copy does, is
+// lost all the same.
 func TestJSONIgnoredFieldRecomputedAfterDecode(t *testing.T) {
 	assert.Equal(t, []string{"sums/sums.go:8"}, rulestest.ProjectRulePlaces(t, httprules.NewJSONIgnoredFieldLostInRoundTripRule(), map[string]string{
 		"sums/sums.go": `package sums

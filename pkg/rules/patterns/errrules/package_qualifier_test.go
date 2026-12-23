@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A parameter named after an imported logging package is not that package.
-
 // Without type information only a call qualified by an imported package counts
 // as foreign; a parameter named like the package is the project's own code.
 func TestErrorWrapUntypedTellsShadowingParameterFromPackage(t *testing.T) {

@@ -50,15 +50,6 @@ var fixture = "/home/dev/work/shop/.env"
 	assert.Empty(t, rule.AnalyzeFile(testFile), "a test fixture path is data")
 }
 
-// A client sending "application/json; charset=utf-8" is not JSON to an exact
-// comparison: the body is skipped and the request proceeds without it.
-
-// %w means something only to fmt.Errorf: a log line or a Sprintf gets
-// "%!w(...)" instead of the error text.
-
-// Slicing a string by a byte count cuts a multi-byte character in half: the
-// varchar column receives invalid UTF-8 and the insert fails.
-
 // A project that already parses .env with a library keeps a second, weaker
 // parser by hand: it misses quotes, export and inline comments.
 func TestHandRolledDotenvParser(t *testing.T) {

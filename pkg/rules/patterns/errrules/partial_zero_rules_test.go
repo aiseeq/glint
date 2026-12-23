@@ -406,12 +406,6 @@ func (m *Monitor) Propagates(ctx context.Context) error {
 	}))
 }
 
-// An unlink that returns the entity untouched when a secondary record is
-// missing answers "unlinked" while the entity still carries the link.
-
-// A value priced only in the cases of a switch with no default is zero for
-// every other asset, and the zero goes into the total.
-
 // A zero passed for a parameter the callee returns as the answer of a case
 // makes that case always answer zero.
 func TestZeroArgumentAnsweredByCallee(t *testing.T) {
@@ -447,17 +441,3 @@ func Fee(kind string, assets decimal.Decimal, v *decimal.Decimal) decimal.Decima
 `,
 	}))
 }
-
-// One loop merges the colliding keys of one map and overwrites them in its
-// sibling: the second entry of a key silently replaces the first.
-
-// A decimal product carried through a loop without rounding grows its
-// mantissa by every factor's digits: dozens of quotients make it hundreds of
-// digits long, and every operation on it slows down.
-
-// The position of an item in a provider's list is not its identity: when the
-// list changes order, a key built from the ordinal moves stored history onto
-// another item.
-
-// A converter that takes the first movement of the wallet and breaks keeps one
-// leg of a transaction that moved several coins.

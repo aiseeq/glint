@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A client sending "application/json; charset=utf-8" is not JSON to an exact
+// comparison: the body is skipped and the request proceeds without it.
 func TestContentTypeExactCompare(t *testing.T) {
 	file := rulestest.GoFile(t, "api/handler.go", `package api
 
@@ -43,6 +45,8 @@ func handle(w http.ResponseWriter, req *http.Request) {
 		patterntest.FoundLines(httprules.NewContentTypeExactCompareRule().AnalyzeFile(file)))
 }
 
+// %w means something only to fmt.Errorf: a log line or a Sprintf gets
+// "%!w(...)" instead of the error text.
 func TestPrintfWrapVerbOutsideErrorf(t *testing.T) {
 	file := rulestest.GoFile(t, "service/deposit.go", `package service
 
@@ -71,6 +75,8 @@ func wrapf(format string, args ...any) error {
 	assert.Equal(t, []string{"service/deposit.go:10", "service/deposit.go:9"}, patterntest.FoundLines(rule.AnalyzeFile(file)))
 }
 
+// Slicing a string by a byte count cuts a multi-byte character in half: the
+// varchar column receives invalid UTF-8 and the insert fails.
 func TestStringTruncationSplitsRune(t *testing.T) {
 	files := map[string]string{
 		"go.mod": "module example.com/rulestest\n\ngo 1.24\n",

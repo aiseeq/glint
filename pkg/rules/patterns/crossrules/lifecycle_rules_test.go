@@ -20,6 +20,8 @@ func New(w io.Writer) *slog.Logger {
 }
 `
 
+// The configured logger is built, slog.Default is not set to it: the
+// package-level slog calls write to the standard text handler instead.
 func TestSlogDefaultNotSet(t *testing.T) {
 	files := map[string]string{
 		"logging/logger.go": slogLoggerNoDefault,

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// An API that reports the creation time as the time of the last change tells
+// the client nothing changed since.
 func TestUpdatedAtFromCreatedAt(t *testing.T) {
 	ctx := rulestest.GoFile(t, "store/convert.go", `package store
 

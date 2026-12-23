@@ -146,6 +146,3 @@ func inZone(d time.Time, loc *time.Location) time.Time {
 }
 `)
 }
-
-// Repro from a real project: a client without a membership row was shown as
-// a member "since" the moment of the request.

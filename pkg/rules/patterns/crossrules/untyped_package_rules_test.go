@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A package that fails to type-check (an old tree, a broken build) still
+// reaches the route, map-lookup and context-key rules by its syntax.
 func TestRulesOnPackageWithoutTypes(t *testing.T) {
 	files := map[string]string{
 		"go.mod":                 "module example.com/rulestest\n\ngo 1.24\n\nrequire github.com/gorilla/mux v1.8.0\n\nreplace github.com/gorilla/mux => ./third_party/mux\n",

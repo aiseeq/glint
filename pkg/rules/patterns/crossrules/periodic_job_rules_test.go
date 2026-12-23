@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// A feed read page by page from a cursor that rejects the whole page for one
+// record the converter refuses never moves past that record.
 func TestCursorFeedBlockedByRejectedRecord(t *testing.T) {
 	assert.Equal(t, []string{"feed/client.go:30", "feed/sync.go:29"}, patterntest.TypedFuncFindings(t, dbrules.NewCursorFeedBlockedByRejectedRecordRule(), map[string]string{
 		"feed/client.go": `package feed

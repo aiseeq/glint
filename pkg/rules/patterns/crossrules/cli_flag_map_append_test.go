@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// The flag in a field of the value that indexes the map keeps the finding.
 func TestCLIFlagFieldOfTheSameValueIndexesMap(t *testing.T) {
 	assert.Equal(t, []int{17}, rulestest.GoProjectRuleLines(t, shellrules.NewCLIFlagMapLookupWithoutOKRule(), "app.go", `package main
 
@@ -30,6 +31,8 @@ func main() {
 `))
 }
 
+// Appending to the slice under a key is the zero-value idiom: no comma-ok is
+// needed even when the key is a flag.
 func TestCLIFlagMapAppendIdiom(t *testing.T) {
 	assert.Empty(t, rulestest.GoProjectRuleLines(t, shellrules.NewCLIFlagMapLookupWithoutOKRule(), "app.go", `package main
 
@@ -45,6 +48,8 @@ func main() {
 `))
 }
 
+// Appending under one key to the slice read under another key is a lookup
+// without comma-ok: the read key is not the written one.
 func TestCLIFlagMapAppendOtherKeyIsLookup(t *testing.T) {
 	assert.Equal(t, []int{11}, rulestest.GoProjectRuleLines(t, shellrules.NewCLIFlagMapLookupWithoutOKRule(), "app.go", `package main
 
@@ -61,6 +66,7 @@ func main() {
 `))
 }
 
+// The idiom in parentheses is the same idiom.
 func TestCLIFlagMapAppendIdiomInParens(t *testing.T) {
 	assert.Empty(t, rulestest.GoProjectRuleLines(t, shellrules.NewCLIFlagMapLookupWithoutOKRule(), "app.go", `package main
 
@@ -76,6 +82,8 @@ func main() {
 `))
 }
 
+// A map entry assigned from a call with two results is no append idiom: the
+// later read under the flag is a lookup without comma-ok.
 func TestCLIFlagMapEntryFromTwoResultCall(t *testing.T) {
 	assert.Equal(t, []int{15}, rulestest.GoProjectRuleLines(t, shellrules.NewCLIFlagMapLookupWithoutOKRule(), "app.go", `package main
 

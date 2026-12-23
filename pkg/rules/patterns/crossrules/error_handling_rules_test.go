@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// errorHandlingRules lists the error-handling rules that share the helpers of
+// error_vocabulary.go.
 func errorHandlingRules() []rules.Rule {
 	return []rules.Rule{
 		errrules.NewReturnNilErrorRule(), errrules.NewErrorMaskingRule(), errrules.NewFallbackReturnRule(),

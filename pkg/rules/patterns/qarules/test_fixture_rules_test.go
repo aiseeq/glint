@@ -259,3 +259,55 @@ func noop() {}
 		}), name)
 	}
 }
+
+// The template is dropped and created under a fixed name behind a
+// sync.Once only; a helper holding an advisory lock is fine.
+func TestTestSharedDBRecreatedWithoutCrossProcessLock(t *testing.T) {
+	assert.Equal(t, []string{"testdb/testdb.go:23"}, patterntest.DeployFindings(t, "test-shared-db-recreated-without-cross-process-lock", map[string]string{
+		"testdb/testdb.go": `package testdb
+
+import (
+	"database/sql"
+	"fmt"
+	"sync"
+	"testing"
+)
+
+const templateName = "app_test_template"
+
+var once sync.Once
+
+func Template(t *testing.T, db *sql.DB) {
+	once.Do(func() {
+		if err := create(db); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func create(db *sql.DB) error {
+	if _, err := db.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s", templateName)); err != nil {
+		return err
+	}
+	_, err := db.Exec(fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", templateName, "app"))
+	return err
+}
+`,
+		"locked/testdb.go": `package locked
+
+import (
+	"database/sql"
+	"fmt"
+	"testing"
+)
+
+const templateName = "app_test_template"
+
+func Template(t *testing.T, db *sql.DB) {
+	db.Exec("SELECT pg_advisory_lock(1)")
+	db.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s", templateName))
+	db.Exec(fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", templateName, "app"))
+}
+`,
+	}))
+}

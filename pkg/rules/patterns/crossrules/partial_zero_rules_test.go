@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// An unlink that returns the entity untouched when a secondary record is
+// missing answers "unlinked" while the entity still carries the link.
 func TestUnlinkNoopReportsSuccess(t *testing.T) {
 	assert.Equal(t, []string{"links/links.go:31", "links/links.go:34"}, patterntest.TypedFuncFindings(t, httprules.NewUnlinkNoopReportsSuccessRule(), map[string]string{
 		"links/links.go": `package links
@@ -86,6 +88,8 @@ func (s *Service) RemoveTxFromPosition(ctx context.Context, id string) (*Tx, err
 	}))
 }
 
+// A value priced only in the cases of a switch with no default is zero for
+// every other asset, and the zero goes into the total.
 func TestValuationZeroWhenNoCaseMatches(t *testing.T) {
 	assert.Equal(t, []string{"prices/total.go:18"}, patterntest.TypedFuncFindings(t, moneyrules.NewValuationZeroWhenNoCaseMatchesRule(), map[string]string{
 		"prices/total.go": `package prices
@@ -151,6 +155,8 @@ func Discount(tier string, amount decimal.Decimal) decimal.Decimal {
 	}))
 }
 
+// One loop merges the colliding keys of one map and overwrites them in its
+// sibling: the second entry of a key silently replaces the first.
 func TestSiblingMapOverwritesOnCollision(t *testing.T) {
 	assert.Equal(t, []string{"tokens/split.go:25"}, patterntest.TypedFuncFindings(t, concurrencyrules.NewSiblingMapOverwritesOnCollisionRule(), map[string]string{
 		"tokens/split.go": `package tokens
@@ -202,6 +208,9 @@ func Both(items []Token) (map[key]Token, map[key]Token) {
 	}))
 }
 
+// A decimal product carried through a loop without rounding grows its
+// mantissa by every factor's digits: dozens of quotients make it hundreds of
+// digits long, and every operation on it slows down.
 func TestDecimalProductUnrounded(t *testing.T) {
 	assert.Equal(t, []string{"growth/growth.go:12"}, patterntest.TypedFuncFindings(t, moneyrules.NewDecimalProductUnroundedRule(), map[string]string{
 		"growth/growth.go": `package growth
@@ -247,6 +256,9 @@ func Scale(d decimal.Decimal) decimal.Decimal {
 	}))
 }
 
+// The position of an item in a provider's list is not its identity: when the
+// list changes order, a key built from the ordinal moves stored history onto
+// another item.
 func TestOrdinalInPersistentKey(t *testing.T) {
 	assert.Equal(t, []string{"provider/items.go:36"}, patterntest.TypedFuncFindings(t, dbrules.NewOrdinalInPersistentKeyRule(), map[string]string{
 		"provider/items.go": `package provider
@@ -302,6 +314,8 @@ func rowKey(index int, name string) string {
 	}))
 }
 
+// A converter that takes the first movement of the wallet and breaks keeps one
+// leg of a transaction that moved several coins.
 func TestConverterKeepsFirstLeg(t *testing.T) {
 	assert.Equal(t, []string{"chain/convert.go:25", "chain/convert.go:38", "chain/indexed.go:8"}, patterntest.TypedFuncFindings(t, moneyrules.NewConverterKeepsFirstLegRule(), map[string]string{
 		"chain/convert.go": `package chain

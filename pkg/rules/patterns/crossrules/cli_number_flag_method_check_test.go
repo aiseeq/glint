@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// Number flags copied into an options value and checked by a method of that
+// value (value or pointer receiver) are checked: the receiver is the value.
 func TestCLINumberFlagCheckedByMethodOfOptions(t *testing.T) {
 	assert.Empty(t, rulestest.GoProjectRuleLines(t, shellrules.NewCLINumberFlagUncheckedRule(), "app.go", `package main
 
@@ -69,6 +71,7 @@ func main() {
 `))
 }
 
+// Without the method's check the same flow keeps its findings.
 func TestCLINumberFlagOptionsWithoutCheckKeepFinding(t *testing.T) {
 	assert.Equal(t, []int{17, 18}, rulestest.GoProjectRuleLines(t, shellrules.NewCLINumberFlagUncheckedRule(), "app.go", `package main
 
