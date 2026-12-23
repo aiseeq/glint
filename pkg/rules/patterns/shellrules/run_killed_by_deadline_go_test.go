@@ -99,6 +99,23 @@ func deploy(host string) error {
 	return cmd.Run()
 }
 
+func renamed(key any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	child := ctx
+	return exec.CommandContext(context.WithValue(child, key, 1), "go", "build", "./...").Run()
+}
+
+func second() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
+	defer cancel()
+	return errors.Join(work(ctx, context.Background()), work(context.Background(), ctx))
+}
+
+func work(_, b context.Context) error {
+	return exec.CommandContext(b, "go", "test", "./...").Run()
+}
+
 func queued() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // want
 	defer cancel()
@@ -170,6 +187,44 @@ func after(ctx context.Context) error {
 	free := context.WithoutCancel(ctx)
 	return exec.CommandContext(free, "go", "test", "./...").Run()
 }
+
+// Another job is stopped, the one waited for goes on.
+func replace(old, id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	if err := exec.Command("jobs", "stop", old).Run(); err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, "jobs", "wait", id).Run()
+}
+
+// The variable gets the context without the deadline back.
+func restored(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "machine", "free").Run(); err != nil {
+		return err
+	}
+	ctx = parent
+	return exec.CommandContext(ctx, "go", "build", "./...").Run()
+}
+
+func detached() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return exec.CommandContext(detach(ctx), "go", "build", "./...").Run()
+}
+
+func detach(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
+// Words that are written down, not run.
+func recorded() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return logRun(ctx, "go", "test", "./...")
+}
+
+func logRun(_ context.Context, words ...string) []string { return words }
 
 // A name of a script that is not run.
 func upload(put func(context.Context, string, string) error) error {

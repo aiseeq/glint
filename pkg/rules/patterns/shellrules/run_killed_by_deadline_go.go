@@ -18,7 +18,8 @@ const goDeadlineFix = "Give the run a context without a deadline; when it takes 
 // contextDeadlines are the functions whose context ends by time.
 var contextDeadlines = []string{"WithTimeout", "WithTimeoutCause", "WithDeadline", "WithDeadlineCause"}
 
-// startsCommand is a function that runs the command its arguments spell.
+// startsCommand matches the name of a function that may run the command its
+// arguments spell.
 var startsCommand = regexp.MustCompile(`(?i)command|cmd|exec|run|output|start`)
 
 // deadlineCalls is how far from the deadline a run is looked for.
@@ -49,7 +50,7 @@ func goDeadlines(scope patternkit.FuncScope, fn *ast.FuncDecl) []patternkit.Func
 		if !ok || scope.Info.ObjectOf(id) == nil {
 			return true
 		}
-		search := deadlineSearch{scope: scope, origin: here, seen: make(map[*ast.FuncDecl]bool)}
+		search := deadlineSearch{scope: scope, seen: make(map[types.Object]bool)}
 		if command := search.run(here, scope.Info.ObjectOf(id), assign.End(), 0); command != "" {
 			found = append(found, patternkit.FuncFinding{Node: call,
 				Message: "The deadline stops " + command + " in the middle, and the work done by then is lost"})
@@ -61,9 +62,8 @@ func goDeadlines(scope patternkit.FuncScope, fn *ast.FuncDecl) []patternkit.Func
 
 // deadlineSearch looks for the run one deadline stops.
 type deadlineSearch struct {
-	scope  patternkit.FuncScope
-	origin patternkit.TypedFuncDecl // the function that sets the deadline
-	seen   map[*ast.FuncDecl]bool
+	scope patternkit.FuncScope
+	seen  map[types.Object]bool // context parameters already followed
 }
 
 // run returns the command that gets the context ctx, or one derived from it,
@@ -80,10 +80,10 @@ func (s deadlineSearch) run(in patternkit.TypedFuncDecl, ctx types.Object, after
 		}
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			holdDerived(in.Info, n, held)
+			s.assign(in, n, held)
 		case *ast.CallExpr:
 			for i, arg := range n.Args {
-				if id, ok := ast.Unparen(arg).(*ast.Ident); ok && held[in.Info.ObjectOf(id)] {
+				if s.bounded(in, arg, held) {
 					found = s.started(in, n, i, depth)
 					return found == ""
 				}
@@ -94,72 +94,139 @@ func (s deadlineSearch) run(in patternkit.TypedFuncDecl, ctx types.Object, after
 	return found
 }
 
-// holdDerived adds the contexts an assignment derives from a held one.
-func holdDerived(info *types.Info, assign *ast.AssignStmt, held map[types.Object]bool) {
-	if len(assign.Rhs) != 1 {
-		return
+// assign follows the deadline through an assignment: a context derived from a
+// held one is held, one that gets another value no longer is.
+func (s deadlineSearch) assign(in patternkit.TypedFuncDecl, assign *ast.AssignStmt, held map[types.Object]bool) {
+	bounded := make([]bool, len(assign.Rhs))
+	for i, value := range assign.Rhs {
+		bounded[i] = s.bounded(in, value, held)
 	}
-	call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-	if !ok {
-		return
-	}
-	if name, ok := patternkit.PackageFuncName(nil, info, call, "context"); ok && name == "WithoutCancel" {
-		return
-	}
-	if !slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
-		id, ok := ast.Unparen(arg).(*ast.Ident)
-		return ok && held[info.ObjectOf(id)]
-	}) {
-		return
-	}
-	for _, target := range assign.Lhs {
-		if id, ok := target.(*ast.Ident); ok {
-			if obj := info.ObjectOf(id); obj != nil && helpers.IsContextType(obj.Type()) {
-				held[obj] = true
-			}
+	for i, target := range assign.Lhs {
+		id, ok := target.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if obj := in.Info.ObjectOf(id); obj != nil && helpers.IsContextType(obj.Type()) {
+			held[obj] = bounded[min(i, len(bounded)-1)]
 		}
 	}
+}
+
+// bounded reports a context that ends with a held one: the same one, or what
+// a call makes of it, unless the call cuts it off from its parent.
+func (s deadlineSearch) bounded(in patternkit.TypedFuncDecl, e ast.Expr, held map[types.Object]bool) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return held[in.Info.ObjectOf(e)]
+	case *ast.CallExpr:
+		if !returnsContext(in.Info, e) || s.detaches(in, e) {
+			return false
+		}
+		return slices.ContainsFunc(e.Args, func(arg ast.Expr) bool { return s.bounded(in, arg, held) })
+	}
+	return false
+}
+
+func returnsContext(info *types.Info, call *ast.CallExpr) bool {
+	t := info.TypeOf(call)
+	if results, ok := t.(*types.Tuple); ok && results.Len() > 0 {
+		t = results.At(0).Type()
+	}
+	return t != nil && helpers.IsContextType(t)
+}
+
+// detaches reports a call that returns a context with an end of its own:
+// context.WithoutCancel, or a function that uses it or starts from Background.
+func (s deadlineSearch) detaches(in patternkit.TypedFuncDecl, call *ast.CallExpr) bool {
+	fresh := func(info *types.Info, call *ast.CallExpr) bool {
+		name, ok := patternkit.PackageFuncName(nil, info, call, "context")
+		return ok && slices.Contains([]string{"WithoutCancel", "Background", "TODO"}, name)
+	}
+	if fresh(in.Info, call) {
+		return true
+	}
+	callee, ok := s.callee(in, call)
+	return ok && helpers.ContainsNode[*ast.CallExpr](callee.Decl.Body, func(call *ast.CallExpr) bool { return fresh(callee.Info, call) })
 }
 
 // started returns the run a call starts under its context argument, itself
 // or in the function it calls.
 func (s deadlineSearch) started(in patternkit.TypedFuncDecl, call *ast.CallExpr, ctxArg, depth int) string {
-	if words := spelledCommand(in, call); len(words) > 0 {
+	if words := spelledCommand(in, call); len(words) > 0 && s.startsProcess(in, call, 0) {
 		for _, c := range shellCalls(strings.Join(words, " ")) {
 			if runsWork(&c) {
 				return "`" + strings.TrimSpace(c.Name+" "+strings.Join(c.Args[:min(1, len(c.Args))], " ")) + "`"
 			}
 		}
-		if len(words) > 1 && words[1] == "wait" && (s.stops(in, words[0], 0) || s.stops(s.origin, words[0], 0)) {
+		if len(words) > 1 && words[1] == "wait" && s.stops(in, words[0], namesIn(in.Info, call), 0) {
 			return "the job `" + words[0] + " wait` waits for"
 		}
 	}
 	callee, ok := s.callee(in, call)
-	if !ok || depth == deadlineCalls || s.seen[callee.Decl] {
+	if !ok || depth == deadlineCalls {
 		return ""
 	}
 	param := paramAt(callee, ctxArg)
-	if param == nil || !helpers.IsContextType(param.Type()) {
+	if param == nil || s.seen[param] || !helpers.IsContextType(param.Type()) {
 		return ""
 	}
-	s.seen[callee.Decl] = true
+	s.seen[param] = true
 	return s.run(callee, param, token.NoPos, depth+1)
 }
 
 func (s deadlineSearch) callee(in patternkit.TypedFuncDecl, call *ast.CallExpr) (patternkit.TypedFuncDecl, bool) {
-	return patternkit.FuncScope{Info: in.Info, Decls: s.scope.Decls}.Callee(call)
+	return s.scope.WithInfo(in.Info).Callee(call)
 }
 
-// stops reports a function that ends a job of the program itself, in its own
-// body or in one it calls.
-func (s deadlineSearch) stops(in patternkit.TypedFuncDecl, program string, depth int) bool {
+// startsProcess reports a call that starts a process: of os/exec, of a
+// project function that gets there, or of a function whose body is unknown.
+func (s deadlineSearch) startsProcess(in patternkit.TypedFuncDecl, call *ast.CallExpr, depth int) bool {
+	if fn := patternkit.StaticFunc(in.Info, call); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" {
+		return true
+	}
+	callee, ok := s.callee(in, call)
+	if !ok {
+		return depth == 0
+	}
+	return depth < 3 && helpers.ContainsNode[*ast.CallExpr](callee.Decl.Body, func(call *ast.CallExpr) bool {
+		return s.startsProcess(callee, call, depth+1)
+	})
+}
+
+// namesIn returns the variables an expression names, contexts aside.
+func namesIn(info *types.Info, e ast.Expr) map[types.Object]bool {
+	names := make(map[types.Object]bool)
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok && !helpers.IsContextType(v.Type()) {
+				names[v] = true
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// stops reports a function that has the program stop the job it waited for:
+// the call, or one that leads to it, names a variable of the wait.
+func (s deadlineSearch) stops(in patternkit.TypedFuncDecl, program string, job map[types.Object]bool, depth int) bool {
 	return helpers.ContainsNode[*ast.CallExpr](in.Decl.Body, func(call *ast.CallExpr) bool {
+		if job != nil {
+			names := namesIn(in.Info, call)
+			shared := false
+			for name := range names {
+				shared = shared || job[name]
+			}
+			if !shared {
+				return false
+			}
+		}
 		words := spelledCommand(in, call)
 		if len(words) > 1 && words[0] == program && slices.Contains([]string{"stop", "kill", "cancel"}, words[1]) {
 			return true
 		}
 		callee, ok := s.callee(in, call)
-		return ok && depth < 2 && s.stops(callee, program, depth+1)
+		return ok && depth < 2 && s.stops(callee, program, nil, depth+1)
 	})
 }
 

@@ -21,7 +21,7 @@ type runDeadlineRule struct{ *patternkit.TypedFuncRule }
 func init() {
 	rules.Register(&runDeadlineRule{&patternkit.TypedFuncRule{
 		BaseRule: rules.NewBaseRule("run-killed-by-deadline", "patterns",
-			"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml, shell scripts and Go: go test without -timeout 0 (its default is 10 minutes), timeout N around the run, a context.WithTimeout its command gets or that stops the jobs waited for — the deadline throws away the work done and fails a run slowed by a busy machine",
+			"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml, shell scripts and Go: go test without -timeout 0 (its default is 10 minutes), timeout N around the run, a context deadline its command gets or that stops the job waited for — the deadline throws away the work done and fails a run slowed by a busy machine",
 			core.SeverityHigh),
 		Suggestion: goDeadlineFix,
 		Check:      goDeadlines,
