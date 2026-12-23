@@ -79,19 +79,39 @@ func IsLoggerCallTyped(call *ast.CallExpr, info *types.Info) bool {
 	return false
 }
 
-// IsStderrPrint reports fmt.Fprint, Fprintf or Fprintln to os.Stderr: the log
-// of a command-line tool.
+// IsStderrPrint reports fmt.Fprint, Fprintf or Fprintln to the error stream:
+// the log of a command-line tool.
 func IsStderrPrint(sel *ast.SelectorExpr, call *ast.CallExpr) bool {
 	pkg, ok := sel.X.(*ast.Ident)
 	if !ok || pkg.Name != "fmt" || !strings.HasPrefix(sel.Sel.Name, "Fprint") || len(call.Args) == 0 {
 		return false
 	}
-	stream, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr)
+	return IsOSStderr(call.Args[0]) || isHandedStderr(call.Args[0])
+}
+
+// IsOSStderr reports the expression os.Stderr.
+func IsOSStderr(expr ast.Expr) bool {
+	stream, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
 	osPkg, ok := stream.X.(*ast.Ident)
 	return ok && osPkg.Name == "os" && stream.Sel.Name == "Stderr"
+}
+
+// isHandedStderr reports the error stream a tool takes from its caller, for a
+// test to read it: a field or a parameter named stderr, a cobra command's
+// ErrOrStderr().
+func isHandedStderr(expr ast.Expr) bool {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return strings.EqualFold(e.Name, "stderr")
+	case *ast.SelectorExpr:
+		return strings.EqualFold(e.Sel.Name, "stderr")
+	case *ast.CallExpr:
+		return CalleeName(e) == "ErrOrStderr"
+	}
+	return false
 }
 
 // isLogWordName — Log or log followed by a capitalised word: LogLine, logEvent.

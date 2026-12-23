@@ -220,7 +220,7 @@ func (r *ErrorMaskedAsFalseBoolRule) findViolations(ctx *core.FileContext, info 
 		if ret == nil {
 			return true
 		}
-		if r.hasLoggingCall(ifStmt.Body, info) || handsErrorToLogWrapper(ifStmt.Body, info, errName, ret) {
+		if r.hasLoggingCall(ifStmt.Body, info, errName) || handsErrorToLogWrapper(ifStmt.Body, info, errName, ret) {
 			return true
 		}
 		if answersClient(fn, ifStmt.Body) {
@@ -331,16 +331,29 @@ func classifiesError(cond ast.Expr, errName string) bool {
 	return false
 }
 
+// isConcreteWriter reports a stream of a known type that is no interface: a
+// buffer named stderr keeps the text to itself.
+func isConcreteWriter(stream ast.Expr, info *types.Info) bool {
+	if info == nil {
+		return false
+	}
+	typ := info.TypeOf(stream)
+	return typ != nil && typ != types.Typ[types.Invalid] && !types.IsInterface(typ)
+}
+
 // hasLoggingCall returns true if any statement in the block calls a logger
-// (see helpers.IsLoggerCallTyped).
-func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *types.Info) bool {
+// (see helpers.IsLoggerCallTyped). A stream known as stderr by its name alone
+// counts when the error itself goes there.
+func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *types.Info, errName string) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
 			return false
 		}
 		if call, ok := n.(*ast.CallExpr); ok && helpers.IsLoggerCallTyped(call, info) {
-			found = true
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			handed := ok && helpers.IsStderrPrint(sel, call) && !helpers.IsOSStderr(call.Args[0])
+			found = !handed || usesVariable(call, errName) && !isConcreteWriter(call.Args[0], info)
 		}
 		return !found
 	})

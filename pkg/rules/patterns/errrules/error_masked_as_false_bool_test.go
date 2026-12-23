@@ -13,7 +13,7 @@ import (
 
 func TestErrorMaskedAsFalseBoolTypedLoggers(t *testing.T) {
 	const code = `package p
-import ("fmt"; "log"; "log/slog"; "os")
+import ("fmt"; "io"; "log"; "log/slog"; "os"; "strings")
 type entry struct{}
 func (entry) WithError(error) entry { return entry{} }
 func (entry) WithField(string, any) entry { return entry{} }
@@ -36,6 +36,8 @@ type renderer struct{}
 func (renderer) Warn(error) string { return "error" }
 func wrapped(err error, r renderer) bool { if err != nil { r.Warn(err); return false }; return true }
 func stderr(err error) bool { if err != nil { fmt.Fprintf(os.Stderr, "failed: %v\n", err); return false }; return true }
+func handed(err error, stderr io.Writer) bool { if err != nil { fmt.Fprintln(stderr, err); return false }; return true }
+func buffer(err error, stderr *strings.Builder) bool { if err != nil { fmt.Fprintln(stderr, err); return false }; return true }
 `
 	ctx := core.NewFileContext("/src/p.go", "/src", []byte(code), core.DefaultConfig())
 	fset, file, err := core.NewParser().ParseGoFile("/src/p.go", []byte(code))
@@ -51,7 +53,7 @@ func stderr(err error) bool { if err != nil { fmt.Fprintf(os.Stderr, "failed: %v
 	for _, v := range violations {
 		lines = append(lines, v.Line)
 	}
-	assert.Equal(t, []int{18, 19, 20, 23}, lines)
+	assert.Equal(t, []int{18, 19, 20, 23, 26}, lines)
 }
 
 func TestErrorMaskedAsFalseBoolRule(t *testing.T) {
@@ -624,6 +626,133 @@ func cached(dir string) bool {
 		return false
 	}
 	return key != ""
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "error written to a stderr field NOT flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "no history for %s: %v\n", name, err)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 0,
+		},
+		{
+			name: "error written to a stderr parameter NOT flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "no history:", err)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 0,
+		},
+		{
+			name: "error written to the stderr of a command NOT flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string, cmd interface{ ErrOrStderr() io.Writer }) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "no history:", err)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 0,
+		},
+		{
+			name: "stderr field without the error — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(r.Stderr, "no history for", name)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "error written to a stdout field — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(r.Stdout, "no history:", err)
+		return false
+	}
+	return h != ""
+}`,
+			expectedCount: 1,
+		},
+		{
+			name: "error written to a builder — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+type runner struct{ Stderr, Stdout io.Writer }
+func load(name string) (string, error) { return "", nil }
+func (r *runner) light(name string) bool {
+	h, err := load(name)
+	if err != nil {
+		var text strings.Builder
+		fmt.Fprintln(&text, "no history:", err)
+		return false
+	}
+	return h != ""
 }`,
 			expectedCount: 1,
 		},
