@@ -5,32 +5,18 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // IsLoggerStmt reports a statement that is a bare logger call at any level.
 func IsLoggerStmt(stmt ast.Stmt) bool {
-	call := LoneCall(stmt)
-	return call != nil && helpers.IsLoggerCall(call)
-}
-
-// LoneCall returns the call a statement consists of, alone or with its
-// results discarded (_, _ = fmt.Fprintln(...)), or nil.
-func LoneCall(stmt ast.Stmt) *ast.CallExpr {
-	var expr ast.Expr
-	switch s := stmt.(type) {
-	case *ast.ExprStmt:
-		expr = s.X
-	case *ast.AssignStmt:
-		if len(s.Rhs) != 1 || slices.ContainsFunc(s.Lhs, func(e ast.Expr) bool { return !IsBlank(e) }) {
-			return nil
-		}
-		expr = s.Rhs[0]
+	exprStmt, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return false
 	}
-	call, _ := expr.(*ast.CallExpr)
-	return call
+	call, ok := exprStmt.X.(*ast.CallExpr)
+	return ok && helpers.IsLoggerCall(call)
 }
 
 // HasResponseWriterParam reports whether any parameter is an

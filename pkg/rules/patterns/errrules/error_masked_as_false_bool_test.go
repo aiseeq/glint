@@ -38,6 +38,7 @@ func wrapped(err error, r renderer) bool { if err != nil { r.Warn(err); return f
 func stderr(err error) bool { if err != nil { fmt.Fprintf(os.Stderr, "failed: %v\n", err); return false }; return true }
 func handed(err error, stderr io.Writer) bool { if err != nil { fmt.Fprintln(stderr, err); return false }; return true }
 func buffer(err error, stderr *strings.Builder) bool { if err != nil { fmt.Fprintln(stderr, err); return false }; return true }
+func file(err error, stderr *os.File) bool { if err != nil { fmt.Fprintln(stderr, err); return false }; return true }
 `
 	ctx := core.NewFileContext("/src/p.go", "/src", []byte(code), core.DefaultConfig())
 	fset, file, err := core.NewParser().ParseGoFile("/src/p.go", []byte(code))

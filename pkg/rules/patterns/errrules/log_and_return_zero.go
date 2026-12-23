@@ -447,8 +447,12 @@ func hasNonErrorResults(results *ast.FieldList) bool {
 // logger call, or an unleveled print (log.Printf, fmt.Printf) whose message
 // says it reports an error.
 func isErrorOrWarnLogStmt(stmt ast.Stmt) bool {
-	call := patternkit.LoneCall(stmt)
-	return call != nil && isErrorReport(call)
+	exprStmt, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := exprStmt.X.(*ast.CallExpr)
+	return ok && isErrorReport(call)
 }
 
 // isErrorReport reports an Error/Warn log call or a print of an error.
@@ -636,13 +640,17 @@ func builtField(rest []ast.Stmt, holders map[string]bool) string {
 func branchLogsAndEnds(body *ast.BlockStmt, rest []ast.Stmt) bool {
 	logs := false
 	for _, stmt := range body.List {
-		if isReturnStmt(stmt) {
-			continue
-		}
-		if !isErrorOrWarnLogStmt(stmt) {
+		switch s := stmt.(type) {
+		case *ast.ExprStmt:
+			call, ok := s.X.(*ast.CallExpr)
+			if !ok || !isErrorReport(call) {
+				return false
+			}
+			logs = true
+		case *ast.ReturnStmt:
+		default:
 			return false
 		}
-		logs = true
 	}
 	if !logs {
 		return false
@@ -651,7 +659,11 @@ func branchLogsAndEnds(body *ast.BlockStmt, rest []ast.Stmt) bool {
 		return true
 	}
 	for _, stmt := range rest {
-		if !patternkit.IsLoggerStmt(stmt) {
+		exprStmt, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			return false
+		}
+		if call, ok := exprStmt.X.(*ast.CallExpr); !ok || !helpers.IsLoggerCall(call) {
 			return false
 		}
 	}

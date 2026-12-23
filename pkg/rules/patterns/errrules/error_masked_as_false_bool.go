@@ -331,29 +331,42 @@ func classifiesError(cond ast.Expr, errName string) bool {
 	return false
 }
 
-// isConcreteWriter reports a stream of a known type that is no interface: a
-// buffer named stderr keeps the text to itself.
-func isConcreteWriter(stream ast.Expr, info *types.Info) bool {
-	if info == nil {
+// printsToHandedStderr reports fmt.Fprint* of the error to the error stream a
+// tool takes from its caller, for a test to read it: a field, a parameter or a
+// variable named stderr, a cobra command's ErrOrStderr(). Only the name tells
+// the stream, so the error itself has to go there, and a value known to be
+// neither an interface nor a file is a buffer that keeps the text to itself.
+func printsToHandedStderr(call *ast.CallExpr, info *types.Info, errName string) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || !helpers.IsIdentNamed(sel.X, "fmt") || !strings.HasPrefix(sel.Sel.Name, "Fprint") || len(call.Args) < 2 {
 		return false
 	}
-	typ := info.TypeOf(stream)
-	return typ != nil && typ != types.Typ[types.Invalid] && !types.IsInterface(typ)
+	stream := ast.Unparen(call.Args[0])
+	if source, ok := stream.(*ast.CallExpr); ok {
+		if helpers.CalleeName(source) != "ErrOrStderr" {
+			return false
+		}
+	} else if !strings.EqualFold(helpers.ExprName(stream), "stderr") {
+		return false
+	}
+	if info != nil {
+		if typ := info.TypeOf(stream); typ != nil && typ != types.Typ[types.Invalid] && !types.IsInterface(typ) && typ.String() != "*os.File" {
+			return false
+		}
+	}
+	return slices.ContainsFunc(call.Args[1:], func(arg ast.Expr) bool { return usesVariable(arg, errName) })
 }
 
 // hasLoggingCall returns true if any statement in the block calls a logger
-// (see helpers.IsLoggerCallTyped). A stream known as stderr by its name alone
-// counts when the error itself goes there.
+// (see helpers.IsLoggerCallTyped) or prints the error to a handed stderr.
 func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *types.Info, errName string) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		if call, ok := n.(*ast.CallExpr); ok && helpers.IsLoggerCallTyped(call, info) {
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			handed := ok && helpers.IsStderrPrint(sel, call) && !helpers.IsOSStderr(call.Args[0])
-			found = !handed || usesVariable(call, errName) && !isConcreteWriter(call.Args[0], info)
+		if call, ok := n.(*ast.CallExpr); ok {
+			found = helpers.IsLoggerCallTyped(call, info) || printsToHandedStderr(call, info, errName)
 		}
 		return !found
 	})

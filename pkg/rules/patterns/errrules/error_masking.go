@@ -558,7 +558,12 @@ func onlyQuietLogs(stmt ast.Stmt) bool {
 		return false
 	}
 	for _, own := range block.List {
-		if !patternkit.IsLoggerStmt(own) || isErrorReport(patternkit.LoneCall(own)) {
+		exprStmt, ok := own.(*ast.ExprStmt)
+		if !ok {
+			return false
+		}
+		call, ok := exprStmt.X.(*ast.CallExpr)
+		if !ok || !helpers.IsLoggerCall(call) || isErrorReport(call) {
 			return false
 		}
 	}
@@ -891,11 +896,12 @@ type blockAnalysis struct {
 func (r *ErrorMaskingRule) analyzeErrorBlock(stmts []ast.Stmt, errName string) blockAnalysis {
 	var info blockAnalysis
 	for _, bodyStmt := range stmts {
-		if patternkit.IsLoggerStmt(bodyStmt) {
-			info.hasLogging = true
-			call := patternkit.LoneCall(bodyStmt)
-			if patternkit.IsErrorLevelLogCall(call) && nodeReadsIdent(call, errName) {
-				info.causeLogged = true
+		if exprStmt, ok := bodyStmt.(*ast.ExprStmt); ok {
+			if call, ok := exprStmt.X.(*ast.CallExpr); ok && helpers.IsLoggerCall(call) {
+				info.hasLogging = true
+				if patternkit.IsErrorLevelLogCall(call) && nodeReadsIdent(call, errName) {
+					info.causeLogged = true
+				}
 			}
 		}
 		if ret, ok := bodyStmt.(*ast.ReturnStmt); ok {
