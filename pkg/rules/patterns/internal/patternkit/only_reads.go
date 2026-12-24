@@ -53,6 +53,8 @@ var (
 	// sqlCall matches a word before a parenthesis: a function or a keyword.
 	sqlCall   = regexp.MustCompile(`([A-Za-z_][\w.$]*)\s*\(`)
 	sqlQuoted = regexp.MustCompile(`'(?:[^']|'')*'`)
+	// sqlInto matches SELECT ... INTO items_copy, which makes a table.
+	sqlInto = regexp.MustCompile(`(?i)\bINTO\b`)
 )
 
 // sqlComputes are the keywords a parenthesis may follow and the functions that
@@ -116,6 +118,9 @@ func (p *ReadProof) OnlyReads(decl TypedFuncDecl) bool {
 
 // computesOnly reports SQL that calls no function that may write.
 func computesOnly(sql string) bool {
+	if sqlInto.MatchString(sql) {
+		return false
+	}
 	for _, call := range sqlCall.FindAllStringSubmatch(sql, -1) {
 		if !sqlComputes[strings.ToUpper(call[1])] {
 			return false
@@ -124,21 +129,32 @@ func computesOnly(sql string) bool {
 	return true
 }
 
-// txControl matches the calls around the statements of a transaction.
-var txControl = regexp.MustCompile(`^(?:Begin|Commit|Rollback)`)
+var (
+	// txControl matches the calls around the statements of a transaction.
+	txControl = regexp.MustCompile(`^(?:Begin|Commit|Rollback)`)
+	// orWrite matches a read that writes what it does not find: FirstOrCreate.
+	orWrite = regexp.MustCompile(`Or(?:Create|Insert|Add|Save|Store|Put|Update|Init)`)
+	// logOf matches a function of the project named after what it logs. It may
+	// keep that log in the database: logChange.
+	logOf = regexp.MustCompile(`^[Ll]og[A-Z]`)
+)
 
 // mayWrite reports a call that is not seen to be harmless: a query whose SQL
-// is not in the body, a function of the project, a function value, a library
-// call that is handed the context.
+// is not in the body, a function of the project, a function value, called or
+// handed on, a library call that is handed the context.
 func (p *ReadProof) mayWrite(decl TypedFuncDecl, call *ast.CallExpr) bool {
-	if kind := decl.Info.Types[call.Fun]; kind.IsType() || kind.IsBuiltin() || helpers.IsLoggerCallTyped(call, decl.Info) {
+	if kind := decl.Info.Types[call.Fun]; kind.IsType() || kind.IsBuiltin() {
+		return false
+	}
+	callee := helpers.CalledFunc(call, decl.Info)
+	loaded := callee != nil && callee.Pkg() != nil && p.Loaded[callee.Pkg().Path()]
+	if helpers.IsLoggerCallTyped(call, decl.Info) && !(loaded && logOf.MatchString(callee.Name())) {
 		return false
 	}
 	if _, literal := ast.Unparen(call.Fun).(*ast.FuncLit); literal || IsNamedType(decl.Info.TypeOf(call.Fun), "context", "CancelFunc") {
 		return false // the calls of a literal are looked at as well
 	}
-	callee := helpers.CalledFunc(call, decl.Info)
-	if callee == nil || namedAsWrite(call) {
+	if callee == nil || namedAsWrite(call) || orWrite.MatchString(callee.Name()) || slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return isFuncValue(decl.Info, arg) }) {
 		return true
 	}
 	recv := callee.Signature().Recv()
@@ -146,16 +162,24 @@ func (p *ReadProof) mayWrite(decl TypedFuncDecl, call *ast.CallExpr) bool {
 	if slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return showsStatement(decl, arg) }) {
 		return !reads && (recv == nil || !types.IsInterface(recv.Type()))
 	}
-	switch pkg := callee.Pkg(); {
-	case pkg == nil || pkg.Path() == "context": // error.Error, context.WithTimeout
-		return false
-	case p.Loaded[pkg.Path()]:
+	if loaded {
 		return true
 	}
-	if txControl.MatchString(callee.Name()) {
+	// error.Error, context.WithTimeout
+	if pkg := callee.Pkg(); pkg == nil || pkg.Path() == "context" || txControl.MatchString(callee.Name()) {
 		return false
 	}
 	return reads && recv != nil || slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return IsContextArg(decl.Info.TypeOf(arg)) })
+}
+
+// isFuncValue reports a function that is not written out in place.
+func isFuncValue(info *types.Info, arg ast.Expr) bool {
+	typ := info.TypeOf(arg)
+	if _, literal := ast.Unparen(arg).(*ast.FuncLit); literal || typ == nil {
+		return false
+	}
+	_, ok := typ.Underlying().(*types.Signature)
+	return ok
 }
 
 // showsStatement reports an argument whose SQL is in sight: a constant, or a

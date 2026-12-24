@@ -119,7 +119,7 @@ func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal
 		}
 		switch node := n.(type) {
 		case *ast.ForStmt:
-			waits = waits || node.Cond == nil && slices.ContainsFunc(node.Body.List, func(s ast.Stmt) bool { return leavesOn(info, s, signal) })
+			waits = waits || pollsUntil(info, node, signal)
 		case *ast.RangeStmt:
 			waits = waits || usedVar(info, node.X) == signal
 		case *ast.SelectStmt:
@@ -138,11 +138,42 @@ func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal
 	return waits
 }
 
-// leavesOn reports a select that leaves the loop around it once the signal
-// comes. A plain break leaves only the select.
-func leavesOn(info *types.Info, stmt ast.Stmt, signal types.Object) bool {
-	sel, ok := stmt.(*ast.SelectStmt)
-	return ok && slices.ContainsFunc(sel.Body.List, func(s ast.Stmt) bool {
+// pollsUntil reports an endless loop that only the signal ends: the one way
+// out of it is a case of a select in its body.
+func pollsUntil(info *types.Info, loop *ast.ForStmt, signal types.Object) bool {
+	if loop.Cond != nil {
+		return false
+	}
+	var out ast.Stmt
+	for _, stmt := range loop.Body.List {
+		if sel, ok := stmt.(*ast.SelectStmt); ok && out == nil {
+			out = leavesOn(info, sel, signal)
+		}
+	}
+	if out == nil {
+		return false
+	}
+	only := true
+	ast.Inspect(loop.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CommClause:
+			return n != out
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			only = false
+		case *ast.BranchStmt:
+			only = only && n.Tok != token.BREAK && n.Tok != token.GOTO
+		}
+		return only
+	})
+	return only
+}
+
+// leavesOn returns the case of a select that leaves the loop around it once
+// the signal comes, or nil. A plain break leaves only the select.
+func leavesOn(info *types.Info, sel *ast.SelectStmt, signal types.Object) ast.Stmt {
+	at := slices.IndexFunc(sel.Body.List, func(s ast.Stmt) bool {
 		clause, ok := s.(*ast.CommClause)
 		if !ok || clause.Comm == nil || len(clause.Body) == 0 {
 			return false
@@ -160,6 +191,10 @@ func leavesOn(info *types.Info, stmt ast.Stmt, signal types.Object) bool {
 			return receive.Op == token.ARROW && usedVar(info, receive.X) == signal
 		})
 	})
+	if at < 0 {
+		return nil
+	}
+	return sel.Body.List[at]
 }
 
 // nonBlockingChecks returns the communications of a select with a default,

@@ -381,6 +381,7 @@ func TestErrorDetailResponseBuiltByCalls(t *testing.T) {
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -398,8 +399,10 @@ type page struct {
 }
 
 func (p *page) add(text string) { p.buf.WriteString(text) }
+func (p *page) String() string  { return p.buf.String() }
 
 var _ = tabwriter.NewWriter
+var _ io.Writer
 
 func (p *page) render(r *http.Request, status int, message, details string) string {
 	`
@@ -428,26 +431,28 @@ func serve(w http.ResponseWriter, r *http.Request, err error) {
 		body string
 		want []string
 	}{
-		"returned":                {"return details", found},
-		"builder":                 {"var b strings.Builder\n\tb.WriteString(details)\n\treturn b.String()", found},
-		"print to a builder":      {"var b strings.Builder\n\tfmt.Fprintf(&b, \"%s (%d)\", details, status)\n\treturn b.String()", found},
-		"values":                  {"v := url.Values{}\n\tv.Set(\"details\", details)\n\treturn v.Encode()", found},
-		"two builders":            {"var a, b strings.Builder\n\ta.WriteString(details)\n\tb.WriteString(a.String())\n\treturn b.String()", found},
-		"text of a builder":       {"var b strings.Builder\n\tb.WriteString(details)\n\ttext := b.String()\n\treturn text", found},
-		"builder in a branch":     {"var b strings.Builder\n\tif message != \"\" {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", found},
-		"print, then the message": {"var b strings.Builder\n\tfmt.Fprint(&b, details)\n\treturn fmt.Sprint(message)", nil},
-		"builder below 500":       {"var b strings.Builder\n\tb.WriteString(message)\n\tif status < 500 {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", nil},
-		"log":                     {"slog.Error(message, \"details\", details)\n\treturn message", nil},
-		"encoder over a builder":  {"var b strings.Builder\n\tenc := json.NewEncoder(&b)\n\tenc.Encode(map[string]string{\"d\": details})\n\treturn b.String()", found},
-		"writer over a builder":   {"var b strings.Builder\n\ttw := tabwriter.NewWriter(&b, 0, 8, 1, ' ', 0)\n\tfmt.Fprint(tw, details)\n\ttw.Flush()\n\treturn b.String()", found},
-		"function over a builder": {"var b strings.Builder\n\tline := func(s string) { b.WriteString(s) }\n\tline(details)\n\treturn b.String()", found},
-		"field of the receiver":   {"p.buf.WriteString(details)\n\treturn p.buf.String()", found},
-		"method of the receiver":  {"p.add(details)\n\treturn p.buf.String()", found},
-		"another field":           {"p.seen[message]++\n\taudit(p.seen, details)\n\treturn p.title + message", nil},
-		"audit of the request":    {"audit(r, details)\n\treturn message + requestID(r)", nil},
-		"audit in a branch":       {"if status >= 500 {\n\t\taudit(r, details)\n\t}\n\treturn message + requestID(r)", nil},
-		"audit of the context":    {"ctx := r.Context()\n\taudit(ctx, details)\n\treturn message + fmt.Sprint(ctx.Value(\"id\"))", nil},
-		"log of its own":          {"logger := slog.With(\"status\", status)\n\tlogger.Error(message, \"details\", details)\n\treturn message", nil},
+		"returned":                 {"return details", found},
+		"builder":                  {"var b strings.Builder\n\tb.WriteString(details)\n\treturn b.String()", found},
+		"print to a builder":       {"var b strings.Builder\n\tfmt.Fprintf(&b, \"%s (%d)\", details, status)\n\treturn b.String()", found},
+		"values":                   {"v := url.Values{}\n\tv.Set(\"details\", details)\n\treturn v.Encode()", found},
+		"two builders":             {"var a, b strings.Builder\n\ta.WriteString(details)\n\tb.WriteString(a.String())\n\treturn b.String()", found},
+		"text of a builder":        {"var b strings.Builder\n\tb.WriteString(details)\n\ttext := b.String()\n\treturn text", found},
+		"builder in a branch":      {"var b strings.Builder\n\tif message != \"\" {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", found},
+		"print, then the message":  {"var b strings.Builder\n\tfmt.Fprint(&b, details)\n\treturn fmt.Sprint(message)", nil},
+		"builder below 500":        {"var b strings.Builder\n\tb.WriteString(message)\n\tif status < 500 {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", nil},
+		"log":                      {"slog.Error(message, \"details\", details)\n\treturn message", nil},
+		"encoder over a builder":   {"var b strings.Builder\n\tenc := json.NewEncoder(&b)\n\tenc.Encode(map[string]string{\"d\": details})\n\treturn b.String()", found},
+		"writer over a builder":    {"var b strings.Builder\n\ttw := tabwriter.NewWriter(&b, 0, 8, 1, ' ', 0)\n\tfmt.Fprint(tw, details)\n\ttw.Flush()\n\treturn b.String()", found},
+		"function over a builder":  {"var b strings.Builder\n\tline := func(s string) { b.WriteString(s) }\n\tline(details)\n\treturn b.String()", found},
+		"field of the receiver":    {"p.buf.WriteString(details)\n\treturn p.buf.String()", found},
+		"method of the receiver":   {"p.add(details)\n\treturn p.buf.String()", found},
+		"method that reads it":     {"p.buf.WriteString(details)\n\treturn p.String()", found},
+		"writer put in a variable": {"var b strings.Builder\n\tvar out io.Writer\n\tout = &b\n\tfmt.Fprint(out, details)\n\treturn b.String()", found},
+		"another field":            {"p.seen[message]++\n\taudit(p.seen, details)\n\treturn p.title + message", nil},
+		"audit of the request":     {"audit(r, details)\n\treturn message + requestID(r)", nil},
+		"audit in a branch":        {"if status >= 500 {\n\t\taudit(r, details)\n\t}\n\treturn message + requestID(r)", nil},
+		"audit of the context":     {"ctx := r.Context()\n\taudit(ctx, details)\n\treturn message + fmt.Sprint(ctx.Value(\"id\"))", nil},
+		"log of its own":           {"logger := slog.With(\"status\", status)\n\tlogger.Error(message, \"details\", details)\n\treturn message", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{"httpx/helpers.go": helpersHead + tt.body + helpersTail, "api/server.go": server}

@@ -1299,7 +1299,7 @@ func (s *Service) Save(ctx context.Context) error {
 // A SELECT in a store method named after a write does not make it a read:
 // whatever is handed the context and is not shown to read may write.
 func TestMultiWriteNoTransactionRule_SelectThenWrite(t *testing.T) {
-	const imports = "\"database/sql\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"time\""
+	const imports = "\"database/sql\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"sync\"\n\t\"time\""
 	const store = `
 type Pool struct{ *sql.DB }
 
@@ -1318,6 +1318,8 @@ type OrderRepo struct {
 	stmt   *sql.Stmt
 	insert string
 	reader querier
+	once   sync.Once
+	seen   sync.Map
 }
 
 var queries = map[string]string{"insert": "INSERT INTO items DEFAULT VALUES RETURNING id"}
@@ -1349,6 +1351,9 @@ func appendOutbox(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, "INSERT INTO outbox DEFAULT VALUES")
 	return err
 }
+
+func (r *OrderRepo) logChange(ctx context.Context, n int) error { return appendOutbox(ctx, r.db.DB) }
+func (r *OrderRepo) seed()                                       {}
 
 func (s *store) GetOrAdd(ctx context.Context) error { return s.addItem(ctx) }
 
@@ -1387,6 +1392,10 @@ var _ = slog.InfoContext
 		{"bulk copy", `_, err := r.db.CopyFrom(ctx, "items", rows); return err`, 1},
 		{"package function", `return appendOutbox(ctx, r.db.DB)`, 1},
 		{"read by name that writes", `return r.low.GetOrAdd(ctx)`, 1},
+		{"method named after what it logs", `return r.logChange(ctx, n)`, 1},
+		{"method handed to a library", `r.once.Do(r.seed); return nil`, 1},
+		{"library call that reads or stores", `r.seen.LoadOrStore("n", n); return nil`, 1},
+		{"SELECT into a table", `_, err := r.db.QueryContext(ctx, "SELECT * INTO items_copy FROM items"); return err`, 1},
 		{"query kept in a map", `return r.db.QueryRowContext(ctx, queries["insert"]).Scan(&n)`, 1},
 		{"query kept in a field", `return r.db.QueryRowContext(ctx, r.insert).Scan(&n)`, 1},
 		{"query kept in a field, no context", `return r.db.QueryRow(r.insert).Scan(&n)`, 1},

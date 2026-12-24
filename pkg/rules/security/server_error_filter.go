@@ -131,6 +131,29 @@ type detailFlow struct {
 	results []string
 	// carriers hold the parameter: itself and the holders a call put it in.
 	carriers map[string]bool
+	// fieldHolds is set once a field of the receiver holds the parameter.
+	fieldHolds bool
+}
+
+// handsReceiver reports a result made of the whole receiver or by a method of
+// its own, which may read any field.
+func (f *detailFlow) handsReceiver(result *ast.ReturnStmt) bool {
+	fields := make(map[ast.Node]bool)
+	whole := false
+	ast.Inspect(result, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && helpers.IsIdentNamed(sel.X, f.receiver) {
+				whole = true
+			}
+		case *ast.SelectorExpr:
+			fields[n.X] = true
+		case *ast.Ident:
+			whole = whole || n.Name == f.receiver && !fields[n]
+		}
+		return !whole
+	})
+	return whole
 }
 
 // holdersOf returns the variables of a function besides the parameters whose
@@ -159,8 +182,14 @@ func holdersOf(fn *ast.FuncDecl) (holders map[string]map[string]bool, results []
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE && !kept[ident.Name] && !makesContext(n.Rhs) {
+				ident, ok := lhs.(*ast.Ident)
+				if !ok || kept[ident.Name] || makesContext(n.Rhs) {
+					continue
+				}
+				if n.Tok == token.DEFINE {
 					holders[ident.Name] = make(map[string]bool)
+				}
+				if n.Tok == token.DEFINE || n.Tok == token.ASSIGN {
 					madeOf[ident.Name] = append(madeOf[ident.Name], n.Rhs...)
 				}
 			}
@@ -173,6 +202,9 @@ func holdersOf(fn *ast.FuncDecl) (holders map[string]map[string]bool, results []
 		return true
 	})
 	for name, values := range madeOf {
+		if holders[name] == nil {
+			continue // a variable of the package
+		}
 		for _, value := range values {
 			ast.Inspect(value, func(n ast.Node) bool {
 				if source, ok := n.(*ast.Ident); ok && holders[source.Name] != nil {
@@ -205,7 +237,7 @@ func (f *detailFlow) returned(stmts []ast.Stmt) (returned, ends bool) {
 		switch s := stmt.(type) {
 		case *ast.ReturnStmt:
 			bare := len(s.Results) == 0 && slices.ContainsFunc(f.results, func(name string) bool { return f.carriers[name] })
-			return returned || bare || helpers.MentionsAnyName(s, f.carriers), true
+			return returned || bare || f.fieldHolds && f.handsReceiver(s) || helpers.MentionsAnyName(s, f.carriers), true
 		case *ast.ExprStmt:
 			f.passedOn(s.X)
 		case *ast.BlockStmt:
@@ -261,7 +293,7 @@ func (f *detailFlow) passedOn(expr ast.Expr) {
 				if n == call.Fun {
 					f.carriers[f.receiver] = true
 				} else {
-					f.carriers[n.Sel.Name] = true
+					f.carriers[n.Sel.Name], f.fieldHolds = true, true
 				}
 			}
 		case *ast.Ident:

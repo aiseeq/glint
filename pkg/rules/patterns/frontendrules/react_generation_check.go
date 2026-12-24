@@ -85,7 +85,7 @@ func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationChec
 	for _, check := range checks {
 		// if (isCurrent()) setLoading(false)
 		statement := f.EnclosingBrace(pos)
-		if m := jsLastCondition.FindStringSubmatch(callee(f.Code[max(statement+1, start):pos])); m != nil && check.asserts(m[1]) {
+		if cond, ok := lastCondition(f, max(statement+1, start), pos); ok && check.asserts(cond) {
 			return true
 		}
 		for block := statement; block >= start; block = f.EnclosingBrace(block) {
@@ -137,10 +137,22 @@ func (c *generationCheck) withoutOtherGroups(cond string) string {
 var (
 	// jsAlternative matches || and ?, and a negated group that holds something.
 	jsAlternative = regexp.MustCompile(`\|\||\?|!\s*[\w$.]*\s*\(\s*[^)\s]`)
-	// jsLastCondition matches the condition of if (isCurrent()) before a statement.
-	jsLastCondition = regexp.MustCompile(`\bif\s*\(([^{};]*)\)\s*$`)
-	jsCalleeTail    = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
+	jsIf          = regexp.MustCompile(`\bif\s*\(`)
+	jsCalleeTail  = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
 )
+
+// lastCondition returns the condition of an if right before the call at pos:
+// if (isCurrent()) setLoading(false).
+func lastCondition(f patternkit.JsFlat, from, pos int) (string, bool) {
+	before := callee(f.Code[from:pos])
+	for _, m := range jsIf.FindAllStringIndex(before, -1) {
+		open := from + m[1] - 1
+		if end, ok := f.Closing(open); ok && end < from+len(before) && strings.TrimSpace(f.Code[end+1:from+len(before)]) == "" {
+			return f.Code[open+1 : end], true
+		}
+	}
+	return "", false
+}
 
 // callee cuts the name of the called function off the end of the text before
 // its parenthesis.

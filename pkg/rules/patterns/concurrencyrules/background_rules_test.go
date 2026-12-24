@@ -456,7 +456,7 @@ func (c *Cache) Once() {
 // checks, one a service
 // keeps in its fields, and one a handler starts are left to themselves.
 func TestBackgroundGoroutineAwaitedByItsStarter(t *testing.T) {
-	assert.Equal(t, []string{"svc/notify.go:102", "svc/notify.go:182", "svc/notify.go:199", "svc/notify.go:51", "svc/notify.go:68", "svc/notify.go:85"}, patterntest.TypedFuncFindings(t, NewBackgroundGoroutineWithoutRecoverRule(), map[string]string{
+	assert.Equal(t, []string{"svc/notify.go:102", "svc/notify.go:182", "svc/notify.go:199", "svc/notify.go:217", "svc/notify.go:51", "svc/notify.go:68", "svc/notify.go:85"}, patterntest.TypedFuncFindings(t, NewBackgroundGoroutineWithoutRecoverRule(), map[string]string{
 		"svc/notify.go": `package svc
 
 import (
@@ -668,6 +668,26 @@ func startBroken(log io.Writer) {
 		default:
 		}
 		return
+	}
+}
+
+func startCounted(log io.Writer) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range time.Tick(time.Minute) {
+			fmt.Fprintln(log, "still running")
+		}
+	}()
+	for i := 0; ; i++ {
+		select {
+		case <-finished:
+			return
+		default:
+		}
+		if i == 3 {
+			return
+		}
 	}
 }
 `,

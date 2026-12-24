@@ -153,6 +153,8 @@ func TestReactEffectAsyncWithoutCleanupGenerationHook(t *testing.T) {
 		{name: "a choice beside it", old: "if (isCurrent()) setLoading(false)", new: "if (isCurrent() && (mode || !(found.length > 0))) setLoading(false)"},
 		{name: "a choice around it", old: "if (isCurrent()) setLoading(false)", new: "if (mode && (isCurrent() || found)) setLoading(false)", want: []int{19}},
 		{name: "leaves when false equals it", old: "if (!isCurrent()) return\n      setRows", new: "if (false === isCurrent()) return\n      setRows"},
+		{name: "a check of the line above", old: "if (isCurrent()) setLoading(false)", new: "if (isCurrent()) log()\n      setLoading(false)", want: []int{20}},
+		{name: "another condition above", old: "if (isCurrent()) setLoading(false)", new: "if (mode || found) log()\n      if (isCurrent()) setLoading(false)"},
 		{name: "a plain function", old: "= useGeneration(selectedId)", new: "= () => selectedId === shown", want: []int{19}},
 		{name: "a callback of the component", old: "= useGeneration(selectedId)", new: "= useCallback(() => true, [])", want: []int{19}},
 		{name: "not a dependency of the loader", old: "[selectedId, isCurrent]", new: "[selectedId]", want: []int{19}},
