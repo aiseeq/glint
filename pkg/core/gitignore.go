@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
@@ -481,14 +482,18 @@ func OtherWorktreePaths(path string) ([]string, error) {
 		}
 		if gitDir != "" {
 			common, err := resolveCommonDir(gitDir)
-			if err != nil || filepath.Base(common) != ".git" {
+			if err != nil {
 				return nil, err
+			}
+			main := gitroot.MainFromCommon(common)
+			if main == "" {
+				return nil, nil
 			}
 			rel, err := filepath.Rel(top, path)
 			if err != nil {
 				return nil, fmt.Errorf("path %s in worktree %s: %w", path, top, err)
 			}
-			tops, err := worktreeTops(common)
+			tops, err := worktreeTops(main, common)
 			if err != nil {
 				return nil, err
 			}
@@ -508,10 +513,10 @@ func OtherWorktreePaths(path string) ([]string, error) {
 	}
 }
 
-// worktreeTops returns the tops of the worktrees of a repository, the main one
+// worktreeTops returns the tops of the worktrees of a repository, main
 // first, then the linked ones git keeps a record of.
-func worktreeTops(common string) ([]string, error) {
-	tops := []string{filepath.Dir(common)}
+func worktreeTops(main, common string) ([]string, error) {
+	tops := []string{main}
 	records, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
 	if err != nil {
 		return nil, fmt.Errorf("list worktrees of %s: %w", common, err)

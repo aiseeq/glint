@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 // journalProject is permanentProject for the run journal: a root whose
@@ -131,8 +133,8 @@ func worktreeMain(gitdir, common string) (string, error) {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", nil
 	}
-	if filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
+	if main := gitroot.MainFromCommon(common); main != "" {
+		return main, nil
 	}
 	// Submodules keep the main checkout's .git file in gitdir.
 	ref, err := os.ReadFile(filepath.Join(common, "gitdir"))
