@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/output"
 )
 
@@ -211,6 +212,7 @@ func compareAll(cfg config, targets []string, oldAbs, newAbs, rules, jobs, marke
 		_, _ = fmt.Fprintf(stderr, "consumers: rules that changed between the ordinary and the full check are not told apart: %v\n", newRulesErr)
 	}
 	moved := movedRules(oldRuleNames, oldFullOnly, newRuleNames, newFullOnly)
+	moved.fullOnly = newFullOnly
 	_, _ = fmt.Fprintf(stdout, "new glint: %s\n", reason)
 
 	userCache, err := os.UserCacheDir()
@@ -451,6 +453,10 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 		if slowestNew.duration > newestRule.duration || slowestNew.duration == newestRule.duration && slowestNew.name < newestRule.name {
 			slowestNew.project = name
 			newestRule = slowestNew
+		}
+		if err := printFullOnly(stdout, p, newIssues, moved.fullOnly); err != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %s\n", name, err)
+			errs++
 		}
 		// Both ran in full mode. A build with a rule in the full check alone
 		// would not report it in the consumer's gate, unless the project turns
@@ -1084,7 +1090,11 @@ func parseRuleNames(report string) (names, fullOnly map[string]bool, err error) 
 
 // modeMoves are the rules both builds have, one in the ordinary check and the
 // other in the full check alone.
-type modeMoves struct{ fullInOld, fullInNew map[string]bool }
+type modeMoves struct {
+	fullInOld, fullInNew map[string]bool
+	// fullOnly are all the rules of the new build's full check alone.
+	fullOnly map[string]bool
+}
 
 func movedRules(oldNames, oldFullOnly, newNames, newFullOnly map[string]bool) modeMoves {
 	moves := modeMoves{fullInOld: make(map[string]bool), fullInNew: make(map[string]bool)}
@@ -1098,6 +1108,29 @@ func movedRules(oldNames, oldFullOnly, newNames, newFullOnly map[string]bool) mo
 		}
 	}
 	return moves
+}
+
+// printFullOnly prints the findings no gate shows: those of the rules that run
+// in the full check alone, whether or not the old build has them too. A project
+// that turned such a rule on has them in its own check.
+func printFullOnly(stdout io.Writer, project string, issues []output.JSONIssue, fullOnly map[string]bool) error {
+	unseen := slices.DeleteFunc(slices.Clone(issues), func(issue output.JSONIssue) bool { return !fullOnly[issue.Rule] })
+	if len(unseen) == 0 {
+		return nil
+	}
+	cfg, err := core.LoadConfigWithDefaults(project)
+	if err != nil {
+		return fmt.Errorf("findings of the full check alone: %w", err)
+	}
+	unseen = slices.DeleteFunc(unseen, func(issue output.JSONIssue) bool { return cfg.IsRuleExplicit(issue.Category, issue.Rule) })
+	if len(unseen) == 0 {
+		return nil
+	}
+	_, _ = fmt.Fprintf(stdout, "== %s: %d in the full check alone\n", project, len(unseen))
+	for i := range unseen {
+		printIssue(stdout, "full", unseen[i])
+	}
+	return nil
 }
 
 func withoutRules(issues []output.JSONIssue, rules map[string]bool) []output.JSONIssue {

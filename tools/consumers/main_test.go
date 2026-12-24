@@ -1634,3 +1634,37 @@ func TestSelfHostPathsInLinkedWorktreeNameOnlyTheWorktree(t *testing.T) {
 		t.Fatalf("self paths %q: want the worktree %s and not the main repository %s", data, top, mainTop)
 	}
 }
+
+// A finding of a rule that runs in the full check alone is in both builds, so
+// the difference is silent about it, and so is every gate.
+func TestFindingsOfTheFullCheckAloneAreListed(t *testing.T) {
+	root := t.TempDir()
+	quiet, chosen := filepath.Join(root, "quiet"), filepath.Join(root, "chosen")
+	for dir, config := range map[string]string{
+		quiet:  "version: 1\n",
+		chosen: "version: 1\ncategories:\n  patterns:\n    rules:\n      rare:\n        enabled: true\n",
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".glint.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(root, "glint")
+	report := `{"issues":[{"rule":"rare","category":"patterns","severity":"high","file":"a.go","line":3,"message":"m"},{"rule":"usual","category":"patterns","severity":"high","file":"b.go","line":4,"message":"m"}]}`
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ -z \"$GLINT_CACHE_DIR\" ] || : > \"$GLINT_CACHE_DIR/entry\"\necho '"+report+"'\n"), 0o700); err != nil { //nolint:gosec // an executable test double
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var stdout, stderr strings.Builder
+	moved := modeMoves{fullOnly: map[string]bool{"rare": true}}
+	diffs, errs, _, _ := compareTargets([]string{quiet, chosen}, bin, bin, "", "", "", t.TempDir(), nil, moved, true, &stdout, &stderr)
+	if diffs != 0 || errs != 0 {
+		t.Fatalf("differences = %d, errors = %d, stderr %q", diffs, errs, stderr.String())
+	}
+	want := "== " + quiet + ": 1 in the full check alone\nfull a.go:3 rare high m\n"
+	if !strings.Contains(stdout.String(), want) || strings.Contains(stdout.String(), "== "+chosen) || strings.Contains(stdout.String(), "usual") {
+		t.Fatalf("report = %q, want %q and nothing of the rule the project turned on", stdout.String(), want)
+	}
+}
