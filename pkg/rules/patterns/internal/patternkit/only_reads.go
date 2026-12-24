@@ -148,7 +148,7 @@ func (p *ReadProof) mayWrite(decl TypedFuncDecl, call *ast.CallExpr) bool {
 	}
 	callee := helpers.CalledFunc(call, decl.Info)
 	loaded := callee != nil && callee.Pkg() != nil && p.Loaded[callee.Pkg().Path()]
-	if helpers.IsLoggerCallTyped(call, decl.Info) && !(loaded && logOf.MatchString(callee.Name())) {
+	if helpers.IsLoggerCallTyped(call, decl.Info) && (!loaded || !logOf.MatchString(callee.Name())) {
 		return false
 	}
 	if _, literal := ast.Unparen(call.Fun).(*ast.FuncLit); literal || IsNamedType(decl.Info.TypeOf(call.Fun), "context", "CancelFunc") {
