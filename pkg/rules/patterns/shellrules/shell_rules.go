@@ -1198,7 +1198,7 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 				continue
 			}
 			at := psqlCommand.FindStringIndex(seg.Text)
-			if at == nil {
+			if at == nil || textArgument(seg.Text, strings.Index(seg.Text[at[0]:], "psql")+at[0]) {
 				continue
 			}
 			rest := seg.Text[at[0]:]
@@ -1215,6 +1215,49 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		}
 	}
 	return out
+}
+
+// textArgument reports an offset inside an argument of a command that only
+// searches for the text or prints it: grep 'psql exit' <<< "$out". A command
+// substitution within the argument runs, and so may a text printed into a
+// pipe (echo "psql -f x.sql" | ssh host bash).
+func textArgument(text string, offset int) bool {
+	command := patternkit.CommandPrefix.ReplaceAllString(text, "")
+	file := parseShellUnit(command)
+	if file == nil {
+		return false
+	}
+	offset -= len(text) - len(command)
+	covers := func(n syntax.Node) bool {
+		return offset >= 0 && n.Pos().Offset() <= uint(offset) && uint(offset) < n.End().Offset()
+	}
+	var innermost *syntax.CallExpr
+	piped := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case nil:
+			return false
+		case *syntax.CmdSubst:
+			piped = piped && !covers(n)
+		case *syntax.BinaryCmd:
+			piped = piped || (n.Op == syntax.Pipe || n.Op == syntax.PipeAll) && covers(n.X)
+		case *syntax.CallExpr:
+			if covers(n) {
+				innermost = n
+			}
+		}
+		return true
+	})
+	if innermost == nil {
+		return false
+	}
+	switch wrappedCommand(innermost.Args) {
+	case "grep", "egrep", "fgrep", "zgrep", "rg":
+		return true
+	case "echo", "printf":
+		return !piped
+	}
+	return false
 }
 
 var fallbackValue = regexp.MustCompile(`\$\((?:[^()]|\([^()]*\))*\|\|\s*echo\s+"?\$\{?[A-Za-z_]`)
