@@ -254,6 +254,115 @@ func handle(w http.ResponseWriter, r *http.Request, err error) {
 	assert.Equal(t, []string{"api/handler.go:10", "api/handler.go:14"}, found)
 }
 
+// A helper that puts the text through a function returning it below 500 only
+// keeps a 5xx response clean; the same helper answers 403 with the text.
+func TestErrorDetailResponseFilteredByStatus(t *testing.T) {
+	files := map[string]string{
+		"httpx/helpers.go": `package httpx
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+)
+
+type body struct{ Message, Details string }
+
+func publicDetails(status int, details string) string {
+	if status >= 500 {
+		return ""
+	}
+	return details
+}
+
+func belowServerError(status int, details string) *body {
+	if status < http.StatusInternalServerError && details != "" {
+		return &body{Details: details}
+	}
+	return nil
+}
+
+func emptyOr5xx(status int, details string) *body {
+	if status > 499 || details == "" {
+		return nil
+	}
+	return &body{Details: details}
+}
+
+func onlyBadGateway(status int, details string) string {
+	if status == 502 {
+		return ""
+	}
+	return details
+}
+
+func SendFiltered(w http.ResponseWriter, r *http.Request, status int, message, details string) {
+	if status >= 500 {
+		slog.ErrorContext(r.Context(), message, slog.String("details", details))
+	}
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(body{Message: message, Details: publicDetails(status, details)})
+}
+
+func SendField(w http.ResponseWriter, status int, details string) {
+	var response struct{ Data *body }
+	response.Data = belowServerError(status, details)
+	json.NewEncoder(w).Encode(response)
+}
+
+func SendEmpty(w http.ResponseWriter, status int, details string) {
+	json.NewEncoder(w).Encode(emptyOr5xx(status, details))
+}
+
+func SendOneStatus(w http.ResponseWriter, status int, details string) {
+	json.NewEncoder(w).Encode(onlyBadGateway(status, details))
+}
+
+func SendBoth(w http.ResponseWriter, status int, details string) {
+	json.NewEncoder(w).Encode(body{Message: details, Details: publicDetails(status, details)})
+}
+
+func SendAsBadRequest(w http.ResponseWriter, status int, details string) {
+	json.NewEncoder(w).Encode(publicDetails(400, details))
+}
+
+func SendLowered(w http.ResponseWriter, status int, details string) {
+	if status == 503 {
+		status = 429
+	}
+	json.NewEncoder(w).Encode(publicDetails(status, details))
+}
+
+func SendUpstream(w http.ResponseWriter, status, upstream int, details string) {
+	json.NewEncoder(w).Encode(publicDetails(upstream, details))
+}
+`,
+		"api/server.go": `package api
+
+import (
+	"net/http"
+
+	"example.com/app/httpx"
+)
+
+func serve(w http.ResponseWriter, r *http.Request, err error) {
+	httpx.SendFiltered(w, r, http.StatusBadGateway, "source unavailable", err.Error())
+	httpx.SendField(w, http.StatusBadGateway, err.Error())
+	httpx.SendEmpty(w, 500, err.Error())
+	httpx.SendOneStatus(w, 500, err.Error())
+	httpx.SendBoth(w, 500, err.Error())
+	httpx.SendAsBadRequest(w, 500, err.Error())
+	httpx.SendLowered(w, 503, err.Error())
+	httpx.SendUpstream(w, 502, 404, err.Error())
+	httpx.SendFiltered(w, r, http.StatusForbidden, "denied", err.Error())
+}
+`,
+	}
+	assert.Equal(t, []string{"api/server.go:13", "api/server.go:14", "api/server.go:15", "api/server.go:16", "api/server.go:17"},
+		projectFileLines(t, NewErrorDetailIn5xxResponseRule(), files))
+	assert.Equal(t, []string{"api/server.go:18"}, projectFileLines(t, NewErrorDetailInAuthFailureResponseRule(), files))
+}
+
 // A response type, named so or declared in a handler, carrying a debug
 // section; a debug switch of a config and a response without one are fine.
 func TestDebugFieldInResponse(t *testing.T) {

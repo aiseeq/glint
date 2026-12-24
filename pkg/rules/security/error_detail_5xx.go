@@ -57,6 +57,10 @@ type ErrorDetailResponseRule struct {
 	// returns is a fixed text; filled when allowFixedTexts is set.
 	fixedTexts      map[string]bool
 	allowFixedTexts bool
+	// filters maps a project function name to what it withholds when the
+	// status it is given is 5xx; filled when followFilters is set.
+	filters       map[string]serverErrorFilter
+	followFilters bool
 	// statusCall reports a call answering with the rule's status class.
 	statusCall func(call *ast.CallExpr) bool
 	message    string
@@ -79,6 +83,8 @@ func NewErrorDetailIn5xxResponseRule() *ErrorDetailResponseRule {
 		message:    "5xx response carries the internal error's text — the client gets driver messages, paths and upstream details it cannot act on",
 		suggestion: "Log the error with the request's trace id and send a fixed message and code",
 		pattern:    "error_detail_5xx",
+
+		followFilters: true,
 	}
 }
 
@@ -302,6 +308,9 @@ func (r *ErrorDetailResponseRule) UseProjectFiles(files []*core.FileContext) {
 	if r.allowFixedTexts {
 		r.fixedTexts = fixedTextFunctions(files)
 	}
+	if r.followFilters {
+		r.filters = serverErrorFilters(files)
+	}
 	for _, fn := range funcs {
 		if n := fn.Type.Params.NumFields(); n > len(r.leaks[fn.Name.Name]) {
 			r.leaks[fn.Name.Name] = make([]bool, n)
@@ -314,7 +323,7 @@ func (r *ErrorDetailResponseRule) UseProjectFiles(files []*core.FileContext) {
 			var params []bool
 			for _, field := range fn.Type.Params.List {
 				for _, name := range field.Names {
-					params = append(params, r.parameterLeaks(fn.Body, name.Name, writer))
+					params = append(params, r.parameterLeaks(fn, name.Name, writer))
 				}
 			}
 			// Functions of the same name in other packages: any that leaks
@@ -356,7 +365,9 @@ func fixedTextFunctions(files []*core.FileContext) map[string]bool {
 }
 
 // ResetState drops the indexes of the previous root.
-func (r *ErrorDetailResponseRule) ResetState() { r.leaks, r.fixedTexts = nil, nil }
+func (r *ErrorDetailResponseRule) ResetState() {
+	r.leaks, r.fixedTexts, r.filters = nil, nil, nil
+}
 
 // writerParameter returns the name of a function's response writer parameter,
 // or "" when it has none.
@@ -377,13 +388,35 @@ func writerParameter(fn *ast.FuncDecl) string {
 // response writer (w.Write, json.NewEncoder(w).Encode, a helper given w that
 // leaks it), directly or through variables assigned from it. An assignment
 // inside an if (details shown only in development, only below 500) does not
-// carry it; calls without the writer (logging, alerts) do not leak it.
-func (r *ErrorDetailResponseRule) parameterLeaks(body *ast.BlockStmt, name, writer string) bool {
+// carry it; calls without the writer (logging, alerts) do not leak it, and
+// neither does a function that withholds it at the helper's own 5xx status.
+func (r *ErrorDetailResponseRule) parameterLeaks(fn *ast.FuncDecl, name, writer string) bool {
+	body := fn.Body
 	tainted := map[string]bool{name: true}
+	status := statusParameter(fn)
 	carries := func(expr ast.Expr) bool {
-		return helpers.ContainsNode[*ast.Ident](expr, func(ident *ast.Ident) bool {
-			return tainted[ident.Name]
-		})
+		found := false
+		var visit func(n ast.Node) bool
+		visit = func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				found = found || tainted[n.Name]
+			case *ast.CallExpr:
+				filter, ok := r.filters[helpers.CalleeName(n)]
+				if !ok || !filter.appliesTo(n, status) {
+					return !found
+				}
+				for i, arg := range n.Args {
+					if i >= len(filter.withheld) || !filter.withheld[i] {
+						ast.Inspect(arg, visit)
+					}
+				}
+				return false
+			}
+			return !found
+		}
+		ast.Inspect(expr, visit)
+		return found
 	}
 	guarded := guardedAssignments(body, name)
 	for changed := true; changed; {
