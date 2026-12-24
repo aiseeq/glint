@@ -135,6 +135,7 @@ func TestReactEffectAsyncWithoutCleanupGenerationHook(t *testing.T) {
 		{name: "either condition lets the write through", old: "if (isCurrent()) setLoading(false)", new: "if (mode || isCurrent()) setLoading(false)", want: []int{19}},
 		{name: "another await after the check", old: "setRows(found)", new: "setRows(await api.details(found))", want: []int{19}},
 		{name: "another load after the check", old: "setRows(found)", new: "const more = await api.details(found)\n      setRows(more)", want: []int{20}},
+		{name: "the branch where the check failed", old: "if (isCurrent()) setLoading(false)", new: "if (isCurrent()) { log() } else { setLoading(false) }", want: []int{19}},
 		{name: "a check in another block", old: "if (!isCurrent()) return\n      setRows", new: "if (mode) { if (!isCurrent()) return }\n      setRows", want: []int{19}},
 		{name: "a plain function", old: "= useGeneration(selectedId)", new: "= () => selectedId === shown", want: []int{19}},
 		{name: "a callback of the component", old: "= useGeneration(selectedId)", new: "= useCallback(() => true, [])", want: []int{19}},

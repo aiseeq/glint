@@ -296,6 +296,11 @@ func onlyBadGateway(status int, details string) string {
 	return details
 }
 
+func writeDetails(w http.ResponseWriter, status int, details string) string {
+	w.Write([]byte(details))
+	return ""
+}
+
 func SendFiltered(w http.ResponseWriter, r *http.Request, status int, message, details string) {
 	if status >= 500 {
 		slog.ErrorContext(r.Context(), message, slog.String("details", details))
@@ -333,6 +338,10 @@ func SendLowered(w http.ResponseWriter, status int, details string) {
 	json.NewEncoder(w).Encode(publicDetails(status, details))
 }
 
+func SendWritten(w http.ResponseWriter, status int, details string) {
+	json.NewEncoder(w).Encode(writeDetails(w, status, details))
+}
+
 func SendUpstream(w http.ResponseWriter, status, upstream int, details string) {
 	json.NewEncoder(w).Encode(publicDetails(upstream, details))
 }
@@ -354,13 +363,14 @@ func serve(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.SendAsBadRequest(w, 500, err.Error())
 	httpx.SendLowered(w, 503, err.Error())
 	httpx.SendUpstream(w, 502, 404, err.Error())
+	httpx.SendWritten(w, 500, err.Error())
 	httpx.SendFiltered(w, r, http.StatusForbidden, "denied", err.Error())
 }
 `,
 	}
-	assert.Equal(t, []string{"api/server.go:13", "api/server.go:14", "api/server.go:15", "api/server.go:16", "api/server.go:17"},
+	assert.Equal(t, []string{"api/server.go:13", "api/server.go:14", "api/server.go:15", "api/server.go:16", "api/server.go:17", "api/server.go:18"},
 		projectFileLines(t, NewErrorDetailIn5xxResponseRule(), files))
-	assert.Equal(t, []string{"api/server.go:18"}, projectFileLines(t, NewErrorDetailInAuthFailureResponseRule(), files))
+	assert.Equal(t, []string{"api/server.go:19"}, projectFileLines(t, NewErrorDetailInAuthFailureResponseRule(), files))
 }
 
 // A response type, named so or declared in a handler, carrying a debug

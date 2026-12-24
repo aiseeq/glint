@@ -1197,8 +1197,8 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 				}
 				continue
 			}
-			at := psqlCommand.FindStringIndex(seg.Text)
-			if at == nil || textArgument(seg.Text, strings.Index(seg.Text[at[0]:], "psql")+at[0]) {
+			at := startedPsql(seg.Text)
+			if at == nil {
 				continue
 			}
 			rest := seg.Text[at[0]:]
@@ -1215,6 +1215,17 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		}
 	}
 	return out
+}
+
+// startedPsql locates the first psql of the text that is a command, not the
+// text of another one: the second in grep psql <(psql -f x.sql).
+func startedPsql(text string) []int {
+	for _, at := range psqlCommand.FindAllStringIndex(text, -1) {
+		if !textArgument(text, at[0]+strings.Index(text[at[0]:], "psql")) {
+			return at
+		}
+	}
+	return nil
 }
 
 // textArgument reports an offset inside an argument of a command that only

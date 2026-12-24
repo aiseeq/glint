@@ -528,7 +528,7 @@ psql "${psql_args[@]}" -f schema.sql
 // The word psql in the text grep looks for or echo prints starts nothing; a
 // here-string or a file after it is grep's own input.
 func TestPsqlInTheTextOfAnotherCommand(t *testing.T) {
-	assert.Equal(t, []string{"run.sh:1", "run.sh:2", "run.sh:3", "run.sh:4", "run.sh:5", "run.sh:6"}, patterntest.ShellFindings(t, "psql-script-without-on-error-stop", map[string]string{
+	assert.Equal(t, []string{"run.sh:1", "run.sh:2", "run.sh:3", "run.sh:4", "run.sh:5", "run.sh:6", "run.sh:9"}, patterntest.ShellFindings(t, "psql-script-without-on-error-stop", map[string]string{
 		"check.sh": `grep -q 'psql exit 23' <<< "$out" || fail "no exit code of the load: $out"
 if ! grep -q "psql failed" < "$log"; then exit 1; fi
 sudo grep -c psql < /etc/services
@@ -544,6 +544,7 @@ echo "psql -f schema.sql" | ssh host bash
 psql app <<EOF
 select 1;
 EOF
+grep psql <(psql -f schema.sql 2>&1)
 `,
 	}))
 }

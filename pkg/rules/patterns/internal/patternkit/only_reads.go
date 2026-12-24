@@ -41,8 +41,33 @@ var (
 	// sqlRowLock are cut out.
 	sqlWriteVerb = regexp.MustCompile(`(?i)\b(?:INSERT|UPDATE|DELETE|MERGE|UPSERT)\b`)
 	sqlRowLock   = regexp.MustCompile(`(?i)\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b`)
-	sqlQuoted    = regexp.MustCompile(`'(?:[^']|'')*'`)
+	// sqlCall matches a word before a parenthesis: a function or a keyword.
+	sqlCall   = regexp.MustCompile(`([A-Za-z_][\w.$]*)\s*\(`)
+	sqlQuoted = regexp.MustCompile(`'(?:[^']|'')*'`)
 )
+
+// sqlComputes are the keywords a parenthesis may follow and the functions that
+// compute a value from their arguments or rows.
+var sqlComputes = func() map[string]bool {
+	words := make(map[string]bool)
+	for word := range strings.FieldsSeq(`
+		SELECT WITH AS FROM JOIN LATERAL ON USING WHERE AND OR NOT IN EXISTS ANY ALL SOME BY HAVING OVER FILTER
+		VALUES DISTINCT UNION EXCEPT INTERSECT CASE WHEN THEN ELSE BETWEEN LIKE ILIKE IS LIMIT OFFSET ARRAY ROW
+		MATERIALIZED INTERVAL
+		COUNT SUM MIN MAX AVG BOOL_AND BOOL_OR EVERY ARRAY_AGG STRING_AGG JSON_AGG JSONB_AGG JSON_OBJECT_AGG JSONB_OBJECT_AGG
+		ROW_NUMBER RANK DENSE_RANK LAG LEAD FIRST_VALUE LAST_VALUE
+		COALESCE NULLIF GREATEST LEAST CAST ABS ROUND CEIL CEILING FLOOR MOD SIGN TRUNC
+		LOWER UPPER TRIM BTRIM LTRIM RTRIM LENGTH CHAR_LENGTH SUBSTRING SUBSTR LEFT RIGHT POSITION STRPOS REPLACE CONCAT CONCAT_WS
+		SPLIT_PART FORMAT MD5 SHA256 ENCODE DECODE STARTS_WITH REGEXP_REPLACE
+		NOW DATE DATE_TRUNC DATE_PART EXTRACT AGE TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER MAKE_INTERVAL
+		ARRAY_LENGTH CARDINALITY ARRAY_POSITION ARRAY_REMOVE UNNEST GENERATE_SERIES
+		ROW_TO_JSON TO_JSON TO_JSONB JSON_BUILD_OBJECT JSONB_BUILD_OBJECT JSON_BUILD_ARRAY JSONB_BUILD_ARRAY
+		JSONB_ARRAY_ELEMENTS JSONB_ARRAY_ELEMENTS_TEXT JSONB_ARRAY_LENGTH JSONB_EXTRACT_PATH_TEXT JSONB_TYPEOF
+		VARCHAR CHAR NUMERIC DECIMAL TIMESTAMP TIMESTAMPTZ TIME BIT`) {
+		words[word] = true
+	}
+	return words
+}()
 
 // OnlyReads reports a method body of receiver type recv that shows a SELECT
 // (a literal or a string constant, a package one too) and writes nothing:
@@ -50,6 +75,24 @@ var (
 // recv or of a loaded store's method that is not a read, no SQL that changes
 // rows. SQL out of sight (a package variable) proves no read.
 func OnlyReads(decls map[*types.Func]TypedFuncDecl, decl TypedFuncDecl, recv string) bool {
+	return onlyReads(decls, decl, recv, func(string) bool { return true })
+}
+
+// ProvenOnlyReads is OnlyReads for a method named after a write: a SELECT may
+// do the writing in a database function (SELECT create_order($1), nextval),
+// so its texts call none but the built-in functions that only compute.
+func ProvenOnlyReads(decls map[*types.Func]TypedFuncDecl, decl TypedFuncDecl, recv string) bool {
+	return onlyReads(decls, decl, recv, func(sql string) bool {
+		for _, call := range sqlCall.FindAllStringSubmatch(sql, -1) {
+			if !sqlComputes[strings.ToUpper(call[1])] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func onlyReads(decls map[*types.Func]TypedFuncDecl, decl TypedFuncDecl, recv string, accepts func(sql string) bool) bool {
 	var texts []string
 	for _, literal := range SqlTexts(decl.Decl.Body, func(string) bool { return true }) {
 		texts = append(texts, literal.Text)
@@ -76,7 +119,8 @@ func OnlyReads(decls map[*types.Func]TypedFuncDecl, decl TypedFuncDecl, recv str
 		if statement == nil {
 			continue
 		}
-		if sqlWriteVerb.MatchString(sqlRowLock.ReplaceAllString(sqlQuoted.ReplaceAllString(text, "''"), "")) {
+		text = sqlRowLock.ReplaceAllString(sqlQuoted.ReplaceAllString(text, "''"), "")
+		if sqlWriteVerb.MatchString(text) || !accepts(text) {
 			return false
 		}
 		reads = reads || strings.EqualFold(statement[1], "SELECT") || strings.EqualFold(statement[1], "WITH")

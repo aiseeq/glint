@@ -509,7 +509,7 @@ func (g *callGraph) onlyReads(call *ast.CallExpr, info *types.Info) bool {
 
 func (g *callGraph) bodyReads(method *types.Func) bool {
 	decl, ok := g.decls[method]
-	return ok && patternkit.OnlyReads(g.decls, decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
+	return ok && patternkit.ProvenOnlyReads(g.decls, decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
 }
 
 func (g *callGraph) everyImplementationReads(iface *types.Interface, name string) bool {

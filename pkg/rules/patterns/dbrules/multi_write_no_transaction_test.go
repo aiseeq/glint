@@ -1330,6 +1330,27 @@ func (r *OrderRepo) CreateNumbered(ctx context.Context, key string) (bool, error
 	return true, r.CreateAudit(ctx)
 }
 
+func (r *OrderRepo) CreateByFunction(ctx context.Context, key string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, "SELECT app.create_order($1)", key).Scan(&ok)
+	return ok, err
+}
+
+func (r *OrderRepo) CreateNumber(ctx context.Context, key string) (bool, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, "SELECT nextval('order_numbers')").Scan(&n)
+	return n > 0, err
+}
+
+func (r *OrderRepo) CreateLimitReached(ctx context.Context, key string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, ` + "`" + `
+		SELECT COALESCE(count(*), 0) >= 5 AND (max(created_at) > now())
+		FROM orders o JOIN LATERAL (SELECT 1) l ON (true)
+		WHERE key IN ($1, lower($1)) AND note <> 'purge(all)'` + "`" + `, key).Scan(&ok)
+	return ok, err
+}
+
 type orderRepo interface {
 	CreateKeyWasDeleted(ctx context.Context, key string) (bool, error)
 	CreateOrder(ctx context.Context) error
@@ -1350,6 +1371,9 @@ func Save(ctx context.Context, repo %s) error {
 		{name: "read on the store", repo: "*OrderRepo", method: "CreateKeyWasDeleted"},
 		{name: "read through an interface", repo: "orderRepo", method: "CreateKeyWasDeleted"},
 		{name: "SELECT, then another method writes", repo: "*OrderRepo", method: "CreateNumbered", want: 1},
+		{name: "SELECT of a project function", repo: "*OrderRepo", method: "CreateByFunction", want: 1},
+		{name: "SELECT that advances a sequence", repo: "*OrderRepo", method: "CreateNumber", want: 1},
+		{name: "SELECT with aggregates", repo: "*OrderRepo", method: "CreateLimitReached"},
 		{name: "one implementation is not a read", repo: "orderRepo", method: "CreateKeyWasDeleted", want: 1, extra: `
 type memoryRepo struct{ keys map[string]bool }
 
