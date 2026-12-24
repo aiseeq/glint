@@ -289,8 +289,8 @@ func openResultCache(dir, root string, seeds []string, build, stamp string) (*re
 }
 
 // readSeed takes the entries of the seed used last. A cache less than half the
-// size of the largest is passed over: a run with --rule in a tree without a
-// cache leaves one that holds a few rules. One that cannot be read is reported
+// size of the largest is the last to try: a run with --rule in a tree without
+// a cache leaves one that holds a few rules. One that cannot be read is reported
 // and passed over: the cache of this root is sound without it.
 func (c *resultCache) readSeed(seeds []string) {
 	type candidate struct {
@@ -314,10 +314,17 @@ func (c *resultCache) readSeed(seeds []string) {
 		largest = max(largest, info.Size())
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int { return b.used.Compare(a.used) })
-	for _, candidate := range candidates {
-		if candidate.size < largest/2 {
-			continue
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		switch smallA, smallB := a.size < largest/2, b.size < largest/2; {
+		case smallA == smallB:
+			return 0
+		case smallA:
+			return 1
+		default:
+			return -1
 		}
+	})
+	for _, candidate := range candidates {
 		found, err := c.read(candidate.path)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: result cache of another worktree not used: %v\n", err)

@@ -855,7 +855,7 @@ func TestResultCacheStartsFromTheLastCheckedWorktree(t *testing.T) {
 	broken := stampedResultCachePath(dir, "/broken", "build", "stamp")
 	sound, err := os.Stat(stampedResultCachePath(dir, "/new", "build", "stamp"))
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(broken, bytes.Repeat([]byte("x"), int(sound.Size())), 0o600))
+	require.NoError(t, os.WriteFile(broken, bytes.Repeat([]byte("x"), 3*int(sound.Size())), 0o600))
 	assert.Equal(t, 2, run("/wt3", []string{"/broken", "/new"}, "package a\n", "package b\n"), "a damaged cache is passed over")
 }
 
