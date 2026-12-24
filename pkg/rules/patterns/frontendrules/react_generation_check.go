@@ -1,0 +1,112 @@
+package frontendrules
+
+import (
+	"regexp"
+
+	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
+)
+
+// effectLoad is a function an effect loads through and its dependency list
+// (the function itself when it has none).
+type effectLoad struct{ fn, deps patternkit.JsSpanRange }
+
+// generationCheck is a function a custom hook returned, which tells whether
+// the selection the load began with is still the current one:
+//
+//	const isCurrent = useGeneration(selectedId)
+//	...
+//	const rows = await api.list(selectedId)
+//	if (!isCurrent()) return
+//	setRows(rows)
+//
+// The hook's own effect retires the old generation, so the load needs no
+// cleanup of its own.
+type generationCheck struct {
+	// leaves matches if (!isCurrent()) return, passes the condition
+	// if (isCurrent()) before a statement.
+	leaves, passes *regexp.Regexp
+	// holds matches a condition that calls the check, negated one that calls
+	// it negated.
+	holds, negated *regexp.Regexp
+}
+
+var (
+	jsHookResult = regexp.MustCompile(`\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(use[A-Z][\w$]*)\s*(?:<[^()]*>\s*)?\(`)
+	jsNextLoad   = regexp.MustCompile(`\bawait\b|\.then\s*\(`)
+	// reactOwnHooks return nothing that tells one selection from the next.
+	reactOwnHooks = map[string]bool{
+		"useCallback": true, "useMemo": true, "useState": true, "useReducer": true, "useRef": true, "useContext": true,
+		"useDeferredValue": true, "useTransition": true, "useId": true, "useSyncExternalStore": true, "useEffectEvent": true,
+	}
+)
+
+// generationChecks returns the hook results of the component among the
+// dependencies of a load.
+func generationChecks(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRange) []*generationCheck {
+	listed := make(map[string]bool)
+	for _, dep := range f.ArrayIdents(deps) {
+		listed[dep.Name] = true
+	}
+	if len(listed) == 0 {
+		return nil
+	}
+	var checks []*generationCheck
+	for _, m := range jsHookResult.FindAllStringSubmatchIndex(f.Code, -1) {
+		name := f.Code[m[2]:m[3]]
+		if !listed[name] || reactOwnHooks[f.Code[m[4]:m[5]]] || f.EnclosingBrace(m[0]) != scope {
+			continue
+		}
+		call := regexp.QuoteMeta(name) + `\s*\(\s*\)`
+		checks = append(checks, &generationCheck{
+			leaves:  regexp.MustCompile(`\bif\s*\(\s*!\s*` + call + `\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
+			passes:  regexp.MustCompile(`\bif\s*\(([^{};|]*)\)\s*$`),
+			holds:   regexp.MustCompile(`(?:^|[^\w$.])` + call),
+			negated: regexp.MustCompile(`!\s*` + call),
+		})
+	}
+	return checks
+}
+
+// checkedBefore reports a state write at pos, in the load that starts at
+// start, reached only while one of the checks holds, with no further await
+// between the check and the write; pos is the parenthesis of the setter's call.
+func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationCheck) bool {
+	if len(checks) == 0 {
+		return false
+	}
+	if end, ok := f.Closing(pos); !ok || jsNextLoad.MatchString(f.Code[pos:end]) {
+		return false // setRows(await api.details(rows))
+	}
+	for _, check := range checks {
+		// if (isCurrent()) setLoading(false)
+		statement := f.EnclosingBrace(pos)
+		if m := check.passes.FindStringSubmatch(callee(f.Code[max(statement+1, start):pos])); m != nil && check.asserts(m[1]) {
+			return true
+		}
+		for block := statement; block >= start; block = f.EnclosingBrace(block) {
+			for _, m := range check.leaves.FindAllStringIndex(f.Code[block:pos], -1) {
+				if f.EnclosingBrace(block+m[0]) == block && !jsNextLoad.MatchString(f.Code[block+m[1]:pos]) {
+					return true
+				}
+			}
+			if cond, ok := f.IfCondition(block); ok && check.asserts(f.Code[cond.Start:cond.End]) && !jsNextLoad.MatchString(f.Code[block:pos]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// asserts reports a condition true only while the check holds.
+func (c *generationCheck) asserts(cond string) bool {
+	return c.holds.MatchString(cond) && !c.negated.MatchString(cond) && !jsAlternative.MatchString(cond)
+}
+
+var (
+	jsAlternative = regexp.MustCompile(`\|\||\?`)
+	jsCalleeTail  = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
+)
+
+// callee cuts the name of the called function off the end of the text before
+// its parenthesis.
+func callee(text string) string { return jsCalleeTail.ReplaceAllString(text, "") }

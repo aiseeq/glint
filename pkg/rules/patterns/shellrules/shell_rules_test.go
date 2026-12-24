@@ -525,6 +525,29 @@ psql "${psql_args[@]}" -f schema.sql
 	}))
 }
 
+// The word psql in the text grep looks for or echo prints starts nothing; a
+// here-string or a file after it is grep's own input.
+func TestPsqlInTheTextOfAnotherCommand(t *testing.T) {
+	assert.Equal(t, []string{"run.sh:1", "run.sh:2", "run.sh:3", "run.sh:4", "run.sh:5", "run.sh:6"}, patterntest.ShellFindings(t, "psql-script-without-on-error-stop", map[string]string{
+		"check.sh": `grep -q 'psql exit 23' <<< "$out" || fail "no exit code of the load: $out"
+if ! grep -q "psql failed" < "$log"; then exit 1; fi
+sudo grep -c psql < /etc/services
+echo "usage: psql -f schema.sql"
+printf '%s\n' "run psql < data.sql first"
+sed -n 1p "$log" | grep 'psql -f'
+`,
+		"run.sh": `sudo -u postgres psql -f schema.sql
+docker exec -i db psql -U app < data.sql
+echo "loaded: $(psql -f schema.sql)"
+grep -q done <<< "$(psql -f schema.sql)"
+echo "psql -f schema.sql" | ssh host bash
+psql app <<EOF
+select 1;
+EOF
+`,
+	}))
+}
+
 // A failed read falls back to the old version, and the deploy records it as
 // the new one.
 func TestShellFailureFallbackValue(t *testing.T) {

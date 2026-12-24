@@ -221,6 +221,11 @@ func (r *MultiWriteNoTransactionRule) AnalyzeGoProject(ctx *core.GoProjectContex
 	covered := r.functionsUnderTransaction(ctx, runners)
 	graph := r.buildGraph(ctx)
 	graph.runners = runners
+	decls, err := patternkit.FuncDeclsByObject(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("multi write no transaction: %w", err)
+	}
+	graph.decls = decls
 
 	var violations []*core.Violation
 	// Sorted, so that summaries cut at a recursive call come out the same on every run.
@@ -470,6 +475,63 @@ type callGraph struct {
 	// deferred — параметры-функции, которые хелпер только сохраняет или запускает в
 	// своей горутине: переданное в них замыкание в проходе вызывающего не выполняется.
 	deferred map[types.Object]bool
+	project  *core.GoProjectContext
+	decls    map[*types.Func]patternkit.TypedFuncDecl
+	// readers — разобранные методы хранилищ: true, если тело только читает.
+	readers map[*types.Func]bool
+}
+
+// onlyReads reports a store method that reads whatever its name says: its
+// loaded body runs a SELECT and writes nothing. A method of an interface reads
+// when every loaded implementation does; without a body the name decides.
+func (g *callGraph) onlyReads(call *ast.CallExpr, info *types.Info) bool {
+	callee := helpers.CalledFunc(call, info)
+	if callee == nil {
+		return false
+	}
+	callee = core.SourceOf(g.project, callee.Origin())
+	reads, known := g.readers[callee]
+	if known {
+		return reads
+	}
+	sig, ok := callee.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	if iface, ok := sig.Recv().Type().Underlying().(*types.Interface); ok {
+		reads = g.everyImplementationReads(iface, callee.Name())
+	} else {
+		reads = g.bodyReads(callee)
+	}
+	g.readers[callee] = reads
+	return reads
+}
+
+func (g *callGraph) bodyReads(method *types.Func) bool {
+	decl, ok := g.decls[method]
+	return ok && patternkit.OnlyReads(g.decls, decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
+}
+
+func (g *callGraph) everyImplementationReads(iface *types.Interface, name string) bool {
+	found := false
+	for _, node := range g.funcs {
+		if node.display != name || node.decl.Recv == nil {
+			continue
+		}
+		method, ok := node.info.Defs[node.decl.Name].(*types.Func)
+		if !ok {
+			continue
+		}
+		recv := method.Signature().Recv().Type()
+		if !types.Implements(recv, iface) && !core.ImplementsBySignature(recv, iface) {
+			continue
+		}
+		if !g.bodyReads(method) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // summary returns the write summary of a project function, or nil for a
@@ -519,6 +581,8 @@ func (r *MultiWriteNoTransactionRule) buildGraph(ctx *core.GoProjectContext) *ca
 		summaries: make(map[string]*writeSummary),
 		visiting:  make(map[string]bool),
 		deferred:  make(map[types.Object]bool),
+		project:   ctx,
+		readers:   make(map[*types.Func]bool),
 	}
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil {
@@ -878,7 +942,7 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writeP
 	}
 	// Вызов, сам являющийся записью, дальше не разворачиваем: делегирующая
 	// обёртка иначе считалась бы второй записью поверх той же самой.
-	if method, ok := rule.storeMutation(call, a.info); ok {
+	if method, ok := rule.storeMutation(call, a.info); ok && !a.graph.onlyReads(call, a.info) {
 		return a.write(paths, writeCall{method: method}, call)
 	}
 	name := resolvedCalleeName(call, a.info)

@@ -398,7 +398,7 @@ func templateDataTypes(ctx *core.GoProjectContext) map[string][]types.Type {
 				}
 				for _, data := range call.Args[i+1:] {
 					t := info.TypeOf(data)
-					if t == nil || namedStruct(t) == "" {
+					if t == nil || patternkit.NamedStruct(t) == "" {
 						continue
 					}
 					base := filepath.Base(name)

@@ -1295,3 +1295,81 @@ func (s *Service) Save(ctx context.Context) error {
 		})
 	}
 }
+
+// A store method named after a write that only runs a SELECT writes nothing.
+// Its body answers for it, be it called on the store or through an interface
+// every implementation of which only reads.
+func TestMultiWriteNoTransactionRule_ReadNamedAsWrite(t *testing.T) {
+	const imports = "\"database/sql\"\n\t\"fmt\""
+	const store = `
+var _ = fmt.Sprint
+
+type OrderRepo struct{ db *sql.DB }
+
+func (r *OrderRepo) CreateKeyWasDeleted(ctx context.Context, key string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM deleted_keys WHERE key = $1)", key).Scan(&ok)
+	return ok, err
+}
+
+func (r *OrderRepo) CreateOrder(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO orders DEFAULT VALUES")
+	return err
+}
+
+func (r *OrderRepo) CreateAudit(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO audit DEFAULT VALUES")
+	return err
+}
+
+func (r *OrderRepo) CreateNumbered(ctx context.Context, key string) (bool, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, "SELECT max(n) FROM orders").Scan(&n); err != nil {
+		return false, err
+	}
+	return true, r.CreateAudit(ctx)
+}
+
+type orderRepo interface {
+	CreateKeyWasDeleted(ctx context.Context, key string) (bool, error)
+	CreateOrder(ctx context.Context) error
+}
+`
+	const serve = `
+func Save(ctx context.Context, repo %s) error {
+	if _, err := repo.%s(ctx, "k"); err != nil {
+		return err
+	}
+	return repo.CreateOrder(ctx)
+}
+`
+	tests := []struct {
+		name, repo, method, extra string
+		want                      int
+	}{
+		{name: "read on the store", repo: "*OrderRepo", method: "CreateKeyWasDeleted"},
+		{name: "read through an interface", repo: "orderRepo", method: "CreateKeyWasDeleted"},
+		{name: "SELECT, then another method writes", repo: "*OrderRepo", method: "CreateNumbered", want: 1},
+		{name: "one implementation is not a read", repo: "orderRepo", method: "CreateKeyWasDeleted", want: 1, extra: `
+type memoryRepo struct{ keys map[string]bool }
+
+func (m *memoryRepo) CreateKeyWasDeleted(ctx context.Context, key string) (bool, error) {
+	m.keys[key] = true
+	return false, nil
+}
+func (m *memoryRepo) CreateOrder(ctx context.Context) error { return nil }
+`},
+		{name: "no implementation loaded", repo: "remoteRepo", method: "CreateKey", want: 1, extra: `
+type remoteRepo interface {
+	CreateKey(ctx context.Context, key string) (bool, error)
+	CreateOrder(ctx context.Context) error
+}
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := store + tt.extra + fmt.Sprintf(serve, tt.repo, tt.method)
+			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), imports, body), tt.want)
+		})
+	}
+}
