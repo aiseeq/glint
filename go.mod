@@ -3,14 +3,14 @@ module github.com/aiseeq/glint
 go 1.26.0
 
 require (
-	github.com/aiseeq/akit/v2 v2.12.0
+	github.com/aiseeq/akit/v2 v2.18.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/fatih/color v1.19.0
 	github.com/go-git/go-git/v5 v5.19.5
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
-	github.com/wasilibs/go-pgquery v0.0.0-20261222014407-4422e14c08f6
+	github.com/wasilibs/go-pgquery v0.0.0-20261224024513-1076f2164d90
 	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/tools v0.54.0
