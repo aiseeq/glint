@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,7 +79,7 @@ func runIndexedCached(t *testing.T, dir string, rule rules.Rule, root, run []*co
 
 func runIndexedCachedRoot(t *testing.T, dir, projectRoot string, rule rules.Rule, root, run []*core.FileContext) core.ViolationList {
 	t.Helper()
-	cache, err := openResultCache(dir, projectRoot, "", "build", "stamp")
+	cache, err := openResultCache(dir, projectRoot, nil, "build", "stamp")
 	require.NoError(t, err)
 	cache.keyProject("", "test-inputs", nil, []rules.Rule{rule}, "")
 	cfg := core.DefaultConfig()
@@ -191,7 +193,7 @@ func (r *countingRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 
 func runCached(t *testing.T, dir, stamp string, contexts []*core.FileContext, list []rules.Rule) (core.ViolationList, *resultCache) {
 	t.Helper()
-	cache, err := openResultCache(dir, "/project", "", "build", stamp)
+	cache, err := openResultCache(dir, "/project", nil, "build", stamp)
 	require.NoError(t, err)
 	violations, err := analyzeFiles(contexts, list, core.DefaultConfig(), nil, cache)
 	require.NoError(t, err)
@@ -207,7 +209,7 @@ func runSubsetIndexedCached(t *testing.T, dir, version, value, path string) (cor
 	}
 	rule := &subsetIndexedFindingRule{newIndexedFindingRuleWithValue(value)}
 	list := []rules.Rule{rule}
-	cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	cache.ruleFingerprints[reflect.TypeFor[subsetIndexedFindingRule]().PkgPath()] = version
 	cache.keyProject("", "same-inputs", nil, list, "")
@@ -261,7 +263,7 @@ func TestRootSubsetCacheRetainsAndInvalidatesFindings(t *testing.T) {
 		var cache *resultCache
 		if cached {
 			var err error
-			cache, err = openResultCache(dir, "/project", "", "build", "stamp")
+			cache, err = openResultCache(dir, "/project", nil, "build", "stamp")
 			require.NoError(t, err)
 			cache.keyProject("", inputs, nil, list, "")
 		}
@@ -330,7 +332,7 @@ func TestResultCacheInvalidatesOnlyRulesWithChangedFingerprint(t *testing.T) {
 	rule := newCountingRule("fingerprinted", false)
 	ctx := []*core.FileContext{goContext(t, "a.go", "package a\n")}
 	run := func(fingerprint string) core.ViolationList {
-		cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+		cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 		require.NoError(t, err)
 		cache.ruleFingerprints[reflect.TypeFor[countingRule]().PkgPath()] = fingerprint
 		got, err := analyzeFiles(ctx, []rules.Rule{rule}, core.DefaultConfig(), nil, cache)
@@ -398,7 +400,7 @@ func TestRestrictedRunPreservesFullRunCache(t *testing.T) {
 	assert.Zero(t, first.reused)
 	assert.Equal(t, int32(2), full.calls.Load())
 
-	second, err := openResultCache(dir, "/project", "", "build", "loader")
+	second, err := openResultCache(dir, "/project", nil, "build", "loader")
 	require.NoError(t, err)
 	_, err = analyzeFiles(contexts, []rules.Rule{restricted}, core.DefaultConfig(), nil, second)
 	require.NoError(t, err)
@@ -420,7 +422,7 @@ func TestRestrictedRunCacheDoesNotReuseChangedFile(t *testing.T) {
 	}
 
 	run(contexts, "loader")
-	restricted, err := openResultCache(dir, "/project", "", "build", "loader")
+	restricted, err := openResultCache(dir, "/project", nil, "build", "loader")
 	require.NoError(t, err)
 	require.NoError(t, restricted.save())
 	changed := []*core.FileContext{goContext(t, "a.go", "package a // edited\n"), contexts[1]}
@@ -435,21 +437,21 @@ func TestFullRunDropsDeletedFileFromCache(t *testing.T) {
 	a := goContext(t, "a.go", "package a\n")
 	b := goContext(t, "b.go", "package b\n")
 
-	first, err := openResultCache(dir, "/project", "", "build", "stamp")
+	first, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	first.rootRunComplete = true
 	_, err = analyzeFiles([]*core.FileContext{a, b}, []rules.Rule{rule}, core.DefaultConfig(), nil, first)
 	require.NoError(t, err)
 	require.NoError(t, first.save())
 
-	second, err := openResultCache(dir, "/project", "", "build", "stamp")
+	second, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	second.rootRunComplete = true
 	_, err = analyzeFiles([]*core.FileContext{a}, []rules.Rule{rule}, core.DefaultConfig(), nil, second)
 	require.NoError(t, err)
 	require.NoError(t, second.save())
 
-	third, err := openResultCache(dir, "/project", "", "build", "stamp")
+	third, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.NotContains(t, third.previous, "b.go", "a complete full-root save drops deleted files")
 }
@@ -499,7 +501,7 @@ func TestProjectCacheKeepsDifferentInputsAcrossSequentialAndConcurrentSaves(t *t
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			save := func(inputs string) {
-				cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+				cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 				require.NoError(t, err)
 				cache.keyProject("", inputs, nil, nil, "")
 				cache.currentProject = &projectEntry{Inputs: inputs, Scope: "", Violations: map[string][]core.Violation{"marker": {{Message: inputs}}}}
@@ -517,7 +519,7 @@ func TestProjectCacheKeepsDifferentInputsAcrossSequentialAndConcurrentSaves(t *t
 				save("inputs-b")
 			}
 			for _, inputs := range []string{"inputs-a", "inputs-b"} {
-				cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+				cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 				require.NoError(t, err)
 				assert.NotNil(t, cache.keyProject("", inputs, nil, nil, ""), inputs)
 				assert.Equal(t, inputs, cache.projectHit.Violations["marker"][0].Message)
@@ -530,7 +532,7 @@ func TestCorruptProjectCacheWarnsAndReportsCorruptMiss(t *testing.T) {
 	dir := t.TempDir()
 	path := projectCachePath(dir, "/project", "build", "inputs")
 	require.NoError(t, os.WriteFile(path, []byte("not a project cache"), 0o600))
-	cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	oldStderr := os.Stderr
 	reader, writer, err := os.Pipe()
@@ -790,8 +792,8 @@ func TestResultCacheStartsFromTheMainWorktree(t *testing.T) {
 	dir := t.TempDir()
 	rule := newCountingRule("counting-local", false)
 	contexts := []*core.FileContext{goContext(t, "a.go", "package a\n"), goContext(t, "b.go", "package b\n")}
-	run := func(root, seed, stamp string, contexts []*core.FileContext) *resultCache {
-		cache, err := openResultCache(dir, root, seed, "build", stamp)
+	run := func(root string, seeds []string, stamp string, contexts []*core.FileContext) *resultCache {
+		cache, err := openResultCache(dir, root, seeds, "build", stamp)
 		require.NoError(t, err)
 		_, err = analyzeFiles(contexts, []rules.Rule{rule}, core.DefaultConfig(), nil, cache)
 		require.NoError(t, err)
@@ -799,19 +801,91 @@ func TestResultCacheStartsFromTheMainWorktree(t *testing.T) {
 		return cache
 	}
 
-	run("/main", "", "stamp", contexts)
+	run("/main", nil, "stamp", contexts)
 	require.Equal(t, int32(2), rule.calls.Load())
 
 	edited := []*core.FileContext{contexts[0], goContext(t, "b.go", "package b // edited\n")}
-	cache := run("/wt", "/main", "stamp", edited)
+	cache := run("/wt", []string{"/main"}, "stamp", edited)
 	assert.Equal(t, int32(3), rule.calls.Load(), "only the file the worktree changed is analyzed")
 	assert.Equal(t, 1, cache.reused)
 
-	run("/main", "", "stamp", contexts)
+	run("/main", nil, "stamp", contexts)
 	assert.Equal(t, int32(3), rule.calls.Load(), "the main worktree keeps its cache")
 
-	run("/other", "/main", "stamp-2", contexts)
+	run("/other", []string{"/main"}, "stamp-2", contexts)
 	assert.Equal(t, int32(5), rule.calls.Load(), "a cache of another stamp is no start")
+}
+
+// Of the caches the other worktrees left, a fresh worktree starts from the one
+// used last, unless it holds a fraction of what another does.
+func TestResultCacheStartsFromTheLastCheckedWorktree(t *testing.T) {
+	dir := t.TempDir()
+	rule := newCountingRule("counting-local", false)
+	run := func(root string, seeds []string, sources ...string) int {
+		var contexts []*core.FileContext
+		for i, source := range sources {
+			contexts = append(contexts, goContext(t, string(rune('a'+i))+".go", source))
+		}
+		cache, err := openResultCache(dir, root, seeds, "build", "stamp")
+		require.NoError(t, err)
+		_, err = analyzeFiles(contexts, []rules.Rule{rule}, core.DefaultConfig(), nil, cache)
+		require.NoError(t, err)
+		require.NoError(t, cache.save())
+		return cache.reused
+	}
+	used := func(root string, ago time.Duration) {
+		at := time.Now().Add(-ago)
+		require.NoError(t, os.Chtimes(stampedResultCachePath(dir, root, "build", "stamp"), at, at))
+	}
+	run("/old", nil, "package a // old\n", "package b // old\n")
+	run("/new", nil, "package a\n", "package b\n")
+	used("/old", 2*time.Hour)
+	used("/new", time.Hour)
+
+	assert.Equal(t, 2, run("/wt", []string{"/none", "/old", "/new"}, "package a\n", "package b\n"), "the cache used last")
+
+	many := make([]string, 20)
+	for i := range many {
+		many[i] = "package a // many\n"
+	}
+	run("/many", nil, many...)
+	used("/many", 3*time.Hour)
+	assert.Equal(t, len(many), run("/wt2", []string{"/new", "/many"}, many...), "a cache of a few entries is passed over")
+
+	broken := stampedResultCachePath(dir, "/broken", "build", "stamp")
+	sound, err := os.Stat(stampedResultCachePath(dir, "/new", "build", "stamp"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(broken, bytes.Repeat([]byte("x"), int(sound.Size())), 0o600))
+	assert.Equal(t, 2, run("/wt3", []string{"/broken", "/new"}, "package a\n", "package b\n"), "a damaged cache is passed over")
+}
+
+// The key of a root in another worktree is the root and its scopes at the same
+// place there; a scope outside the repository leaves nothing to start from.
+func TestOtherWorktreeKeys(t *testing.T) {
+	base := t.TempDir()
+	at := func(path string) string { return filepath.Join(base, path) }
+	for path, content := range map[string]string{
+		"main/.git/HEAD":                   "ref: refs/heads/main\n",
+		"main/.git/worktrees/wt/commondir": "../..\n",
+		"main/.git/worktrees/wt/gitdir":    at("wt/.git") + "\n",
+		"wt/.git":                          "gitdir: " + at("main/.git/worktrees/wt") + "\n",
+		"plain/app.go":                     "package app\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(at(path)), 0o755))
+		require.NoError(t, os.WriteFile(at(path), []byte(content), 0o600))
+	}
+
+	keys, err := otherWorktreeKeys(at("wt"), []string{at("wt/cmd"), at("wt/pkg")})
+	require.NoError(t, err)
+	assert.Equal(t, []string{at("main") + "\n" + at("main/cmd") + "\n" + at("main/pkg")}, keys)
+
+	keys, err = otherWorktreeKeys(at("main"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{at("wt")}, keys)
+
+	keys, err = otherWorktreeKeys(at("wt"), []string{at("plain")})
+	require.NoError(t, err)
+	assert.Empty(t, keys)
 }
 
 type inputCountingRule struct {

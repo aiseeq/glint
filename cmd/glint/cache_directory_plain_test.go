@@ -25,7 +25,7 @@ func TestNewRootCacheUsesBinaryHashWithoutBuildManifest(t *testing.T) {
 	cacheBuildManifest = ""
 	t.Cleanup(func() { cacheBuildManifest = previous })
 
-	cache, err := newRootCache("/project", "", core.DefaultConfig(), false)
+	cache, err := newRootCache("/project", nil, core.DefaultConfig(), false)
 	require.NoError(t, err)
 	binary, err := executableHash()
 	require.NoError(t, err)
@@ -41,7 +41,7 @@ func TestResultCacheDirUsesGLINTCacheDir(t *testing.T) {
 	rulestest.IsolateUserCache(t, userCache)
 	t.Setenv("GLINT_CACHE_DIR", cacheDir)
 
-	cache, err := newRootCache("/project", "", core.DefaultConfig(), false)
+	cache, err := newRootCache("/project", nil, core.DefaultConfig(), false)
 	require.NoError(t, err)
 	require.NoError(t, cache.save())
 	assert.Equal(t, cacheDir, filepath.Dir(cache.path))
@@ -70,11 +70,11 @@ func TestResultCacheDirRejectsRelativeGLINTCacheDir(t *testing.T) {
 
 func TestOpenResultCacheReportsCorruptFile(t *testing.T) {
 	dir := t.TempDir()
-	cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(cache.path, []byte("not a cache"), 0o600))
 
-	_, err = openResultCache(dir, "/project", "", "build", "stamp")
+	_, err = openResultCache(dir, "/project", nil, "build", "stamp")
 	require.Error(t, err)
 }
 

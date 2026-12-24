@@ -461,45 +461,79 @@ func resolveCommonDir(gitDir string) (string, error) {
 	return common, nil
 }
 
-// MainWorktreePath returns the path in the main worktree of a repository
-// that path in a linked worktree stands for: the same path relative to the
-// worktree's top. ok is false for a path outside a linked worktree, in the
-// main worktree itself and in a repository without a main worktree (bare,
-// or a submodule's git directory).
-func MainWorktreePath(path string) (mainPath string, ok bool, err error) {
+// OtherWorktreePaths returns the paths that path stands for in the other
+// worktrees of its repository, the main worktree first: the same path relative
+// to the top of each. There are none for a path outside a repository and in a
+// repository without a main worktree (bare, or a submodule's git directory).
+func OtherWorktreePaths(path string) ([]string, error) {
 	top := path
 	// A file has no .git inside: its worktree is the one of its directory. A
 	// missing path, such as a file removed by the change, walks up from itself.
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
 		top = filepath.Dir(path)
 	} else if err != nil && !os.IsNotExist(err) {
-		return "", false, fmt.Errorf("stat %s: %w", path, err)
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	for {
 		gitDir, err := resolveGitDir(top)
 		if err != nil {
-			return "", false, err
+			return nil, err
 		}
 		if gitDir != "" {
-			if gitDir == filepath.Join(top, ".git") {
-				return "", false, nil
-			}
 			common, err := resolveCommonDir(gitDir)
 			if err != nil || filepath.Base(common) != ".git" {
-				return "", false, err
+				return nil, err
 			}
 			rel, err := filepath.Rel(top, path)
 			if err != nil {
-				return "", false, fmt.Errorf("path %s in worktree %s: %w", path, top, err)
+				return nil, fmt.Errorf("path %s in worktree %s: %w", path, top, err)
 			}
-			return filepath.Join(filepath.Dir(common), rel), true, nil
+			tops, err := worktreeTops(common)
+			if err != nil {
+				return nil, err
+			}
+			var others []string
+			for _, other := range tops {
+				if other != filepath.Clean(top) {
+					others = append(others, filepath.Join(other, rel))
+				}
+			}
+			return others, nil
 		}
 		parent := filepath.Dir(top)
 		if parent == top {
-			return "", false, nil
+			return nil, nil
 		}
 		top = parent
 	}
+}
+
+// worktreeTops returns the tops of the worktrees of a repository, the main one
+// first, then the linked ones git keeps a record of.
+func worktreeTops(common string) ([]string, error) {
+	tops := []string{filepath.Dir(common)}
+	records, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
+	if err != nil {
+		return nil, fmt.Errorf("list worktrees of %s: %w", common, err)
+	}
+	for _, record := range records {
+		content, err := os.ReadFile(record)
+		if os.IsNotExist(err) {
+			continue // removed since the listing
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", record, err)
+		}
+		dotGit := strings.TrimSpace(string(content))
+		if dotGit == "" {
+			continue
+		}
+		if !filepath.IsAbs(dotGit) {
+			dotGit = filepath.Join(filepath.Dir(record), dotGit)
+		}
+		tops = append(tops, filepath.Dir(dotGit))
+	}
+	return tops, nil
 }
 
 // addDir загружает .gitignore каталога, если он там есть. Каталог задаёт

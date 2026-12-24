@@ -35,7 +35,7 @@ func TestResultCacheUnchangedSaveTouchesWithoutReplacing(t *testing.T) {
 	beforeBytes, err := os.ReadFile(firstCache.path)
 	require.NoError(t, err)
 
-	secondCache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	secondCache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	second, err := analyzeFiles(contexts, []rules.Rule{rule}, core.DefaultConfig(), nil, secondCache)
 	require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestPruneResultCachesToleratesConcurrentRemoval(t *testing.T) {
 // reading it marks it used, so the size limit evicts what nobody reads.
 func TestResultCacheNamesItsBuildAndMarksUse(t *testing.T) {
 	dir := t.TempDir()
-	cache, err := openResultCache(dir, "/project", "", "build1", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build1", "stamp")
 	require.NoError(t, err)
 	assert.Contains(t, cache.path, "-build1-s")
 	assert.True(t, strings.HasSuffix(cache.path, ".gob"), cache.path)
@@ -135,7 +135,7 @@ func TestResultCacheNamesItsBuildAndMarksUse(t *testing.T) {
 	old := time.Now().Add(-5 * 24 * time.Hour)
 	require.NoError(t, os.Chtimes(cache.path, old, old))
 
-	_, err = openResultCache(dir, "/project", "", "build1", "stamp")
+	_, err = openResultCache(dir, "/project", nil, "build1", "stamp")
 	require.NoError(t, err)
 	info, err := os.Stat(cache.path)
 	require.NoError(t, err)
@@ -149,25 +149,25 @@ func TestResultCacheNamesItsBuildAndMarksUse(t *testing.T) {
 func TestProjectCacheDoesNotLookLikeAnotherRootCacheBuild(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, writeProjectCache(projectCachePath(dir, "/project", "build", "inputs"), projectEntry{Inputs: "inputs"}))
-	cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.Equal(t, "file", cache.rootMiss)
 
 	otherBuild := stampedResultCachePath(dir, "/project", "other", "stamp")
 	require.NoError(t, os.WriteFile(otherBuild, []byte("cache"), 0o600))
-	cache, err = openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err = openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.Equal(t, "build", cache.rootMiss)
 }
 
 func TestStampedRootCacheMissAndPruning(t *testing.T) {
 	dir := t.TempDir()
-	old, err := openResultCache(dir, "/project", "", "build", "config-old")
+	old, err := openResultCache(dir, "/project", nil, "build", "config-old")
 	require.NoError(t, err)
 	old.current["a.go"] = cacheEntry{}
 	require.NoError(t, old.save())
 
-	current, err := openResultCache(dir, "/project", "", "build", "config-new")
+	current, err := openResultCache(dir, "/project", nil, "build", "config-new")
 	require.NoError(t, err)
 	assert.Equal(t, "stamp", current.rootMiss)
 	current.current["a.go"] = cacheEntry{}

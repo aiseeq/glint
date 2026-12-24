@@ -134,10 +134,10 @@ type cacheContents struct {
 // over other scopes stores other files, so it keeps a cache of its own. A cache that cannot be used is reported and the root is analyzed
 // in full: the cache only saves time, it never decides a finding.
 func openRootCache(root string, scopes []string, cfg *core.Config, goTreesFromLoader bool) *resultCache {
-	seed, err := mainWorktreeKey(root, scopes)
+	seeds, err := otherWorktreeKeys(root, scopes)
 	var cache *resultCache
 	if err == nil {
-		cache, err = newRootCache(strings.Join(append([]string{root}, scopes...), "\n"), seed, cfg, goTreesFromLoader)
+		cache, err = newRootCache(strings.Join(append([]string{root}, scopes...), "\n"), seeds, cfg, goTreesFromLoader)
 		if err == nil {
 			cache.scopeSpecific = len(scopes) > 0
 		}
@@ -149,21 +149,30 @@ func openRootCache(root string, scopes []string, cfg *core.Config, goTreesFromLo
 	return cache
 }
 
-// mainWorktreeKey returns the cache key of the root and scopes in the main
-// worktree when the root is in a linked worktree, else "".
-func mainWorktreeKey(root string, scopes []string) (string, error) {
-	paths := append([]string{root}, scopes...)
-	for i, path := range paths {
-		mainPath, ok, err := core.MainWorktreePath(path)
-		if err != nil || !ok {
-			return "", err
+// otherWorktreeKeys returns the cache keys of the root and scopes in the other
+// worktrees of the repository.
+func otherWorktreeKeys(root string, scopes []string) ([]string, error) {
+	var keys []string
+	for i, path := range append([]string{root}, scopes...) {
+		others, err := core.OtherWorktreePaths(path)
+		if err != nil {
+			return nil, err
 		}
-		paths[i] = mainPath
+		if i == 0 {
+			keys = others
+			continue
+		}
+		if len(others) != len(keys) { // a scope outside the repository of the root
+			return nil, nil
+		}
+		for j, other := range others {
+			keys[j] += "\n" + other
+		}
 	}
-	return strings.Join(paths, "\n"), nil
+	return keys, nil
 }
 
-func newRootCache(root, seed string, cfg *core.Config, goTreesFromLoader bool) (*resultCache, error) {
+func newRootCache(root string, seeds []string, cfg *core.Config, goTreesFromLoader bool) (*resultCache, error) {
 	dir, err := resultCacheDir()
 	if err != nil {
 		return nil, err
@@ -176,7 +185,7 @@ func newRootCache(root, seed string, cfg *core.Config, goTreesFromLoader bool) (
 	if err != nil {
 		return nil, err
 	}
-	cache, err := openResultCache(dir, root, seed, key.core, stamp)
+	cache, err := openResultCache(dir, root, seeds, key.core, stamp)
 	if err == nil {
 		cache.ruleFingerprints = key.packages
 		cache.registry = registryKey(registeredRuleNames())
@@ -227,12 +236,11 @@ func buildTag(build string) string {
 // openResultCache reads the cache of root from dir, named after the root and
 // the build: a cache of another build can never match its stamp. A cache
 // written under another stamp is ignored, a missing one starts from the
-// file entries of the cache of seed - the root in the main worktree, for a
-// root in a fresh worktree of the same repository: they are keyed by
-// relative path and content, so the files the worktree did not change are
-// reused - or empty. A cache that is read is marked used (its mtime), which the size
+// file entries of a cache of seeds - the root in the other worktrees of the
+// repository: they are keyed by relative path and content, so the files the
+// worktree did not change are reused - or empty. A cache that is read is marked used (its mtime), which the size
 // limit of pruneResultCaches goes by.
-func openResultCache(dir, root, seed, build, stamp string) (*resultCache, error) {
+func openResultCache(dir, root string, seeds []string, build, stamp string) (*resultCache, error) {
 	cache := &resultCache{
 		path:             stampedResultCachePath(dir, root, build, stamp),
 		root:             root,
@@ -271,16 +279,57 @@ func openResultCache(dir, root, seed, build, stamp string) (*resultCache, error)
 	} else if found && err == nil && !cache.loaded {
 		cache.rootMiss = "stamp"
 	}
-	if !found && err == nil && seed != "" {
-		_, err = cache.read(stampedResultCachePath(dir, seed, build, stamp))
-		// The project findings of the main worktree went by its files
-		// outside git too, which a fresh worktree lacks.
-		cache.previousProject = nil
+	if !found && err == nil {
+		cache.readSeed(seeds)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return cache, nil
+}
+
+// readSeed takes the entries of the seed used last. A cache less than half the
+// size of the largest is passed over: a run with --rule in a tree without a
+// cache leaves one that holds a few rules. One that cannot be read is reported
+// and passed over: the cache of this root is sound without it.
+func (c *resultCache) readSeed(seeds []string) {
+	type candidate struct {
+		path string
+		size int64
+		used time.Time
+	}
+	var candidates []candidate
+	var largest int64
+	for _, seed := range seeds {
+		path := stampedResultCachePath(c.dir, seed, c.build, c.stamp)
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: result cache of %s not used: %v\n", seed, err)
+			continue
+		}
+		candidates = append(candidates, candidate{path, info.Size(), info.ModTime()})
+		largest = max(largest, info.Size())
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return b.used.Compare(a.used) })
+	for _, candidate := range candidates {
+		if candidate.size < largest/2 {
+			continue
+		}
+		found, err := c.read(candidate.path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: result cache of another worktree not used: %v\n", err)
+			continue
+		}
+		if found {
+			// The project findings of another worktree went by its files
+			// outside git too, which a fresh worktree lacks.
+			c.previousProject = nil
+			return
+		}
+	}
 }
 
 func stampedResultCachePath(dir, root, build, stamp string) string {

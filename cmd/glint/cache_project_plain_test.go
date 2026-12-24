@@ -32,7 +32,7 @@ func TestProjectCacheFingerprintCoversRuleStateDependencies(t *testing.T) {
 	consumer := &projectCacheIndexConsumer{projectStubRule: newProjectStubRule(), indexName: indexer.Name()}
 	ruleset := []rules.Rule{indexer, consumer}
 	open := func(indexFingerprint string) *resultCache {
-		cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+		cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 		require.NoError(t, err)
 		cache.ruleFingerprints[reflect.TypeFor[frontendrules.TSPathNotRoutedRule]().PkgPath()] = indexFingerprint
 		cache.ruleFingerprints[reflect.TypeFor[projectCacheIndexConsumer]().PkgPath()] = "consumer-v1"
@@ -162,13 +162,13 @@ func TestProjectCachePartialRuleSetLeavesFullEntryUntouched(t *testing.T) {
 
 func TestProjectCacheScopeMismatchHasScopeMissReason(t *testing.T) {
 	dir := t.TempDir()
-	first, err := openResultCache(dir, "/project", "", "build", "stamp")
+	first, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	first.keyProject("", "inputs", nil, nil, "file-a.go")
 	first.currentProject = &projectEntry{Inputs: "inputs", Scope: "file-a.go"}
 	require.NoError(t, first.save())
 
-	second, err := openResultCache(dir, "/project", "", "build", "stamp")
+	second, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.Nil(t, second.keyProject("", "inputs", nil, nil, "file-b.go"))
 	assert.Equal(t, "scope", second.projectMiss)
@@ -348,7 +348,7 @@ func TestPureTypeScriptRootRulesAreCachedWithoutProjectKey(t *testing.T) {
 	}
 	require.NotNil(t, cachedRule, "the registry must include a cacheable root project-file rule")
 
-	first, err := openResultCache(dir, "/typescript-root", "", "build", "stamp")
+	first, err := openResultCache(dir, "/typescript-root", nil, "build", "stamp")
 	require.NoError(t, err)
 	keyRootFileCache(first, root, enabled, cfg, true)
 	assert.True(t, first.rootRunComplete)
@@ -358,7 +358,7 @@ func TestPureTypeScriptRootRulesAreCachedWithoutProjectKey(t *testing.T) {
 	require.NotNil(t, first.currentProject)
 	require.NoError(t, first.save())
 
-	second, err := openResultCache(dir, "/typescript-root", "", "build", "stamp")
+	second, err := openResultCache(dir, "/typescript-root", nil, "build", "stamp")
 	require.NoError(t, err)
 	keyRootFileCache(second, root, enabled, cfg, true)
 	assert.False(t, second.projectKeyed, "a pure TypeScript run does not key a Go project")
@@ -368,13 +368,13 @@ func TestPureTypeScriptRootRulesAreCachedWithoutProjectKey(t *testing.T) {
 
 func TestPartialProjectRunDoesNotReuseFindingsFromDifferentInputs(t *testing.T) {
 	dir := t.TempDir()
-	full, err := openResultCache(dir, "/project", "", "build", "stamp")
+	full, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	full.keyProject("", "inputs-off", []string{"project-rule"}, nil, "")
 	full.currentProject = &projectEntry{Inputs: "inputs-off", Scope: "", Violations: map[string][]core.Violation{"project-rule": {{File: "a.go", Message: "old mode"}}}}
 	require.NoError(t, full.save())
 
-	partial, err := openResultCache(dir, "/project", "", "build", "stamp")
+	partial, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.Nil(t, partial.keyProject("", "inputs-work", []string{"other-rule"}, nil, "b.go"))
 	partial.storeProject(nil, nil)
@@ -384,7 +384,7 @@ func TestPartialProjectRunDoesNotReuseFindingsFromDifferentInputs(t *testing.T) 
 func TestProjectCacheInputsAndBuildAreIsolated(t *testing.T) {
 	dir := t.TempDir()
 	for _, inputs := range []string{"use-a", "use-b"} {
-		cache, err := openResultCache(dir, "/project", "", "build-old", "stamp")
+		cache, err := openResultCache(dir, "/project", nil, "build-old", "stamp")
 		require.NoError(t, err)
 		cache.keyProject("", inputs, nil, nil, "")
 		cache.currentProject = &projectEntry{Inputs: inputs}
@@ -392,11 +392,11 @@ func TestProjectCacheInputsAndBuildAreIsolated(t *testing.T) {
 	}
 	assert.NotEqual(t, projectCachePath(dir, "/project", "build-old", "use-a"), projectCachePath(dir, "/project", "build-old", "use-b"))
 	for _, inputs := range []string{"use-a", "use-b"} {
-		cache, err := openResultCache(dir, "/project", "", "build-old", "stamp")
+		cache, err := openResultCache(dir, "/project", nil, "build-old", "stamp")
 		require.NoError(t, err)
 		assert.NotNil(t, cache.keyProject("", inputs, nil, nil, ""))
 	}
-	newBuild, err := openResultCache(dir, "/project", "", "build-new", "stamp")
+	newBuild, err := openResultCache(dir, "/project", nil, "build-new", "stamp")
 	require.NoError(t, err)
 	assert.Nil(t, newBuild.keyProject("", "use-a", nil, nil, ""), "a new build cannot use the old build's record")
 }
@@ -427,7 +427,7 @@ func TestProjectCacheKeepsOnlyEightNewestInputVariants(t *testing.T) {
 			assert.FileExists(t, path, "recent input variant %d was retained", i)
 		}
 	}
-	cache, err := openResultCache(dir, "/project", "", "build", "stamp")
+	cache, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.NotNil(t, cache.keyProject("", "inputs-09", nil, nil, ""))
 	assert.Equal(t, "inputs-09", cache.projectHit.Violations["marker"][0].Message)
@@ -449,14 +449,14 @@ func TestProjectCacheVariantLimitSparesRecentFiles(t *testing.T) {
 
 func TestResultCacheFullHitDoesNotRewriteCacheFiles(t *testing.T) {
 	dir := t.TempDir()
-	first, err := openResultCache(dir, "/project", "", "build", "stamp")
+	first, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	first.keyProject("", "inputs", nil, nil, "")
 	first.currentProject = &projectEntry{Inputs: "inputs", Violations: map[string][]core.Violation{"marker": {{Message: "cached"}}}}
 	require.NoError(t, first.save())
 	projectPath := projectCachePath(dir, "/project", "build", "inputs")
 
-	second, err := openResultCache(dir, "/project", "", "build", "stamp")
+	second, err := openResultCache(dir, "/project", nil, "build", "stamp")
 	require.NoError(t, err)
 	assert.NotNil(t, second.keyProject("", "inputs", nil, nil, ""))
 	second.current = second.previous

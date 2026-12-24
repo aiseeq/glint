@@ -191,35 +191,39 @@ func TestWalkerReportsMalformedGitFile(t *testing.T) {
 	require.Contains(t, errs[0].Error(), "gitdir")
 }
 
-// A path in a linked worktree stands for the same path under the main
-// worktree's top; the main worktree, a submodule and a tree outside git have
-// none.
-func TestMainWorktreePath(t *testing.T) {
+// A path in a worktree stands for the same path in the other worktrees of the
+// repository, the main one first; a submodule and a tree outside git have none.
+func TestOtherWorktreePaths(t *testing.T) {
 	base := t.TempDir()
+	at := func(path string) string { return filepath.Join(base, path) }
 	writeTree(t, base, map[string]string{
-		"main/.git/HEAD":                   "ref: refs/heads/main\n",
-		"main/.git/worktrees/wt/commondir": "../..\n",
-		"main/.git/modules/sub/HEAD":       "ref: refs/heads/main\n",
-		"main/sub/.git":                    "gitdir: ../.git/modules/sub\n",
-		"wt/.git":                          "gitdir: " + filepath.Join(base, "main/.git/worktrees/wt") + "\n",
-		"wt/cmd/tool/main.go":              "package main\n",
-		"plain/app.go":                     "package app\n",
+		"main/.git/HEAD":                    "ref: refs/heads/main\n",
+		"main/.git/worktrees/wt/commondir":  "../..\n",
+		"main/.git/worktrees/wt/gitdir":     at("wt/.git") + "\n",
+		"main/.git/worktrees/rel/commondir": "../..\n",
+		"main/.git/worktrees/rel/gitdir":    "../../../../rel/.git\n",
+		"main/.git/modules/sub/HEAD":        "ref: refs/heads/main\n",
+		"main/sub/.git":                     "gitdir: ../.git/modules/sub\n",
+		"wt/.git":                           "gitdir: " + at("main/.git/worktrees/wt") + "\n",
+		"wt/cmd/tool/main.go":               "package main\n",
+		"rel/.git":                          "gitdir: ../main/.git/worktrees/rel\n",
+		"plain/app.go":                      "package app\n",
 	})
 
-	for path, want := range map[string]string{
-		"wt":          filepath.Join(base, "main"),
-		"wt/cmd/tool": filepath.Join(base, "main/cmd/tool"),
-		"main":        "",
-		"main/sub":    "",
-		"plain":       "",
+	for path, want := range map[string][]string{
+		"wt":          {at("main"), at("rel")},
+		"wt/cmd/tool": {at("main/cmd/tool"), at("rel/cmd/tool")},
+		"rel":         {at("main"), at("wt")},
+		"main":        {at("rel"), at("wt")},
+		"main/sub":    nil,
+		"plain":       nil,
 		// A file scope (VERSION, one changed file) resolves from its directory.
-		"wt/cmd/tool/main.go": filepath.Join(base, "main/cmd/tool/main.go"),
-		"plain/app.go":        "",
-		"wt/cmd/tool/gone.go": filepath.Join(base, "main/cmd/tool/gone.go"),
+		"wt/cmd/tool/main.go": {at("main/cmd/tool/main.go"), at("rel/cmd/tool/main.go")},
+		"plain/app.go":        nil,
+		"wt/cmd/tool/gone.go": {at("main/cmd/tool/gone.go"), at("rel/cmd/tool/gone.go")},
 	} {
-		got, ok, err := MainWorktreePath(filepath.Join(base, path))
+		got, err := OtherWorktreePaths(at(path))
 		require.NoError(t, err, path)
-		require.Equal(t, want != "", ok, path)
 		require.Equal(t, want, got, path)
 	}
 }

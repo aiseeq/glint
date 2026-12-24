@@ -102,7 +102,7 @@ func TestSQLChildInvalidInputsNeverCacheFindings(t *testing.T) {
 		require.Len(t, found, 1)
 		require.Equal(t, 1, rule.indexes)
 		require.Equal(t, 1, rule.calls)
-		cache, err := openResultCache(dir, root, "", "build", "stamp")
+		cache, err := openResultCache(dir, root, nil, "build", "stamp")
 		require.NoError(t, err)
 		cache.keyProject("", "test-inputs", nil, []rules.Rule{rule}, "")
 		require.NotNil(t, cache.previousProject)

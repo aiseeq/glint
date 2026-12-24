@@ -63,7 +63,7 @@ func TestStaleSuppressionReadsTheRegistry(t *testing.T) {
 // The cache a run opens keys the registry readers by every rule of the build.
 func TestNewRootCacheKeysTheRegistryByAllRuleNames(t *testing.T) {
 	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
-	cache, err := newRootCache("/project", "", core.DefaultConfig(), false)
+	cache, err := newRootCache("/project", nil, core.DefaultConfig(), false)
 	require.NoError(t, err)
 	var names []string
 	for _, rule := range rules.All() {
