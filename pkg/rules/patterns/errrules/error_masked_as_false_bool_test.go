@@ -761,6 +761,30 @@ func (app) warn(text string, args ...any) {}`,
 			expectedCount: 1,
 		},
 		{
+			name: "whether the error is of a kind of package os written to stderr — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintf(stderr, "load failed, gone: %v\\n", os.IsNotExist(err))
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 1,
+		},
+		{
 			name: "whether there is an error handed to a log wrapper — flagged",
 			path: "/src/cmd/tool/history.go",
 			code: `package main

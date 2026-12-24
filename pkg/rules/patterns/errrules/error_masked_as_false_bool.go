@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -440,6 +441,10 @@ func rebindsVariable(stmt ast.Stmt, name string) bool {
 	return found
 }
 
+// kindQuestion matches the names of functions that answer yes or no about an
+// error: errors.Is, errors.As, os.IsNotExist.
+var kindQuestion = regexp.MustCompile(`^(?:As|Is(?:[A-Z].*)?)$`)
+
 // handsVariable reports a use of the variable in expr past what only asks
 // about it: err != nil and errors.Is(err, errGone) keep none of its text.
 func handsVariable(expr ast.Expr, name string, info *types.Info) bool {
@@ -455,7 +460,7 @@ func handsVariable(expr ast.Expr, name string, info *types.Info) bool {
 			return e.Op != token.ADD
 		case *ast.CallExpr:
 			sel, ok := e.Fun.(*ast.SelectorExpr)
-			return ok && helpers.IsIdentNamed(sel.X, "errors") && (sel.Sel.Name == "Is" || sel.Sel.Name == "As")
+			return ok && kindQuestion.MatchString(sel.Sel.Name)
 		}
 		return false
 	})
