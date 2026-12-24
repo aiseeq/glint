@@ -194,7 +194,8 @@ func newValueFlow(prog *ssa.Program) *valueFlow {
 
 // inSourceOrder lists the functions by file name and place, those without a
 // place by name. It asks for each file once: a program holds every function of
-// the standard library it links.
+// the standard library it links. Wrappers of one method and files of one name
+// stay in any order between themselves: their bodies are alike or empty.
 func inSourceOrder(fset *token.FileSet, all map[*ssa.Function]bool) []*ssa.Function {
 	byFile := make(map[*token.File][]*ssa.Function)
 	for fn := range all {
