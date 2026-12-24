@@ -452,10 +452,11 @@ func (c *Cache) Once() {
 }
 
 // A polling goroutine the starting function stops and waits for accompanies
-// one piece of work. One whose channel nobody receives from, one a service
+// one piece of work. One whose channel nobody receives from or a select only
+// checks, one a service
 // keeps in its fields, and one a handler starts are left to themselves.
 func TestBackgroundGoroutineAwaitedByItsStarter(t *testing.T) {
-	assert.Equal(t, []string{"svc/notify.go:51", "svc/notify.go:68", "svc/notify.go:85"}, patterntest.TypedFuncFindings(t, NewBackgroundGoroutineWithoutRecoverRule(), map[string]string{
+	assert.Equal(t, []string{"svc/notify.go:102", "svc/notify.go:51", "svc/notify.go:68", "svc/notify.go:85"}, patterntest.TypedFuncFindings(t, NewBackgroundGoroutineWithoutRecoverRule(), map[string]string{
 		"svc/notify.go": `package svc
 
 import (
@@ -553,6 +554,55 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	}()
 	close(done)
 	<-finished
+}
+
+func startChecked(log io.Writer) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range time.Tick(time.Minute) {
+			fmt.Fprintln(log, "still running")
+		}
+	}()
+	select {
+	case <-finished:
+		fmt.Fprintln(log, "already stopped")
+	default:
+	}
+}
+
+func startBounded(log io.Writer, stop chan struct{}) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Minute):
+				fmt.Fprintln(log, "still running")
+			}
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(time.Hour):
+	}
+}
+
+func startDrained(log io.Writer, ready chan struct{}) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range time.Tick(time.Minute) {
+			fmt.Fprintln(log, "still running")
+		}
+	}()
+	select {
+	case <-ready:
+	default:
+		<-finished
+	}
 }
 `,
 	}))

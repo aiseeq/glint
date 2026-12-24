@@ -105,14 +105,20 @@ func endSignal(info *types.Info, call *ast.CallExpr) types.Object {
 }
 
 // waitsFor reports a receive from the channel or a Wait of the group signal,
-// anywhere in the function but the goroutine itself.
+// anywhere in the function but the goroutine itself. A select with a default
+// only checks its channels and goes on.
 func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal types.Object) bool {
 	waits := false
+	checks := make(map[ast.Node]bool)
 	ast.Inspect(starter, func(n ast.Node) bool {
-		if n == stmt {
+		if n == stmt || checks[n] {
 			return false
 		}
 		switch node := n.(type) {
+		case *ast.SelectStmt:
+			for _, check := range nonBlockingChecks(node) {
+				checks[check] = true
+			}
 		case *ast.UnaryExpr:
 			waits = waits || node.Op == token.ARROW && usedVar(info, node.X) == signal
 		case *ast.CallExpr:
@@ -123,6 +129,27 @@ func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal
 		return !waits
 	})
 	return waits
+}
+
+// nonBlockingChecks returns the communications of a select with a default,
+// none for a select that blocks.
+func nonBlockingChecks(sel *ast.SelectStmt) []ast.Stmt {
+	var checks []ast.Stmt
+	blocks := true
+	for _, s := range sel.Body.List {
+		clause, ok := s.(*ast.CommClause)
+		switch {
+		case !ok:
+		case clause.Comm == nil:
+			blocks = false
+		default:
+			checks = append(checks, clause.Comm)
+		}
+	}
+	if blocks {
+		return nil
+	}
+	return checks
 }
 
 // usedVar returns the variable an identifier uses, nil for anything else.
