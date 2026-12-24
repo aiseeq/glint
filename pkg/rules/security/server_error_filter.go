@@ -135,12 +135,12 @@ type detailFlow struct {
 	fieldHolds bool
 }
 
-// handsReceiver reports a result made of the whole receiver or by a method of
+// handsReceiver reports a value made of the whole receiver or by a method of
 // its own, which may read any field.
-func (f *detailFlow) handsReceiver(result *ast.ReturnStmt) bool {
+func (f *detailFlow) handsReceiver(value ast.Node) bool {
 	fields := make(map[ast.Node]bool)
 	whole := false
-	ast.Inspect(result, func(n ast.Node) bool {
+	ast.Inspect(value, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && helpers.IsIdentNamed(sel.X, f.receiver) {
@@ -270,6 +270,9 @@ func (f *detailFlow) returned(stmts []ast.Stmt) (returned, ends bool) {
 			if ends {
 				return returned, true
 			}
+		case *ast.AssignStmt:
+			returned = returned || helpers.MentionsAnyName(s, f.carriers)
+			f.readInto(s)
 		default:
 			returned = returned || helpers.MentionsAnyName(s, f.carriers)
 		}
@@ -301,6 +304,19 @@ func (f *detailFlow) passedOn(expr ast.Expr) {
 		}
 		return true
 	})
+}
+
+// readInto makes carriers of the variables given what a method of the receiver
+// makes of its fields: out := p.String().
+func (f *detailFlow) readInto(assign *ast.AssignStmt) {
+	if !f.fieldHolds || !slices.ContainsFunc(assign.Rhs, func(e ast.Expr) bool { return f.handsReceiver(e) }) {
+		return
+	}
+	for _, lhs := range assign.Lhs {
+		if ident, ok := lhs.(*ast.Ident); ok && ident.Name != "_" {
+			f.carriers[ident.Name] = true
+		}
+	}
 }
 
 // carry marks a holder and the ones it shares its contents with.

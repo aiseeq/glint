@@ -139,6 +139,18 @@ var (
 	logOf = regexp.MustCompile(`^[Ll]og[A-Z]`)
 )
 
+// keepsLog reports a function of the project that may keep its log in the
+// database: logChange, or a method of the same type named just log. The Log of
+// a logger the project wraps is a log.
+func keepsLog(decl TypedFuncDecl, call *ast.CallExpr, callee *types.Func) bool {
+	if logOf.MatchString(callee.Name()) {
+		return true
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	recv := decl.Decl.Recv
+	return ok && strings.EqualFold(callee.Name(), "log") && recv != nil && len(recv.List[0].Names) == 1 && helpers.IsIdentNamed(sel.X, recv.List[0].Names[0].Name)
+}
+
 // mayWrite reports a call that is not seen to be harmless: a query whose SQL
 // is not in the body, a function of the project, a function value, called or
 // handed on, a library call that is handed the context.
@@ -148,7 +160,7 @@ func (p *ReadProof) mayWrite(decl TypedFuncDecl, call *ast.CallExpr) bool {
 	}
 	callee := helpers.CalledFunc(call, decl.Info)
 	loaded := callee != nil && callee.Pkg() != nil && p.Loaded[callee.Pkg().Path()]
-	if helpers.IsLoggerCallTyped(call, decl.Info) && (!loaded || !logOf.MatchString(callee.Name())) {
+	if helpers.IsLoggerCallTyped(call, decl.Info) && (!loaded || !keepsLog(decl, call, callee)) {
 		return false
 	}
 	if _, literal := ast.Unparen(call.Fun).(*ast.FuncLit); literal || IsNamedType(decl.Info.TypeOf(call.Fun), "context", "CancelFunc") {

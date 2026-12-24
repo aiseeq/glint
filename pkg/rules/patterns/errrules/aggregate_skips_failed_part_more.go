@@ -323,7 +323,7 @@ func loggedSourceSkipped(first, second ast.Stmt) *ast.IfStmt {
 				values[name] = true
 			}
 		}
-		if stmt, ok := n.(ast.Stmt); ok && accumulates(stmt, values, check.Pos()) {
+		if stmt, ok := n.(ast.Stmt); ok && accumulates(stmt, values, check) {
 			found = true
 		}
 		return !found
@@ -457,7 +457,7 @@ func keptOnlyOnSuccess(loop *ast.RangeStmt) *ast.IfStmt {
 		}
 		values := map[string]bool{res.Name: true}
 		for _, stmt := range check.Body.List {
-			if accumulates(stmt, values, loop.Pos()) || storesInOuterMap(stmt, values, loop.Pos()) {
+			if accumulates(stmt, values, loop) || storesInOuterMap(stmt, values, loop) {
 				return check
 			}
 		}
@@ -475,9 +475,9 @@ func asksSuccess(cond ast.Expr, res string) bool {
 	return ok && successCheck[sel.Sel.Name] && patternkit.IsIdentNamedExpr(sel.X, res)
 }
 
-// storesInOuterMap reports acc[k] = v for a map declared before the loop and
+// storesInOuterMap reports acc[k] = v for a map declared outside the loop and
 // a value read from values.
-func storesInOuterMap(stmt ast.Stmt, values map[string]bool, loopPos token.Pos) bool {
+func storesInOuterMap(stmt ast.Stmt, values map[string]bool, loop ast.Node) bool {
 	assign, ok := stmt.(*ast.AssignStmt)
 	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || assign.Tok != token.ASSIGN {
 		return false
@@ -487,7 +487,7 @@ func storesInOuterMap(stmt ast.Stmt, values map[string]bool, loopPos token.Pos) 
 		return false
 	}
 	acc, ok := index.X.(*ast.Ident)
-	if !ok || acc.Obj == nil || acc.Obj.Pos() > loopPos {
+	if !ok || declaredIn(acc, loop) {
 		return false
 	}
 	usesValue := false

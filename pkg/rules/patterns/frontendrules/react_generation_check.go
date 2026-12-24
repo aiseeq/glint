@@ -23,7 +23,8 @@ type effectLoad struct{ fn, deps patternkit.JsSpanRange }
 // The hook's own effect retires the old generation, so the load needs no
 // cleanup of its own.
 type generationCheck struct {
-	// leaves matches if (!isCurrent()) return, also written as a comparison.
+	// leaves matches the condition of if (!isCurrent()) return, also written as
+	// a comparison.
 	leaves *regexp.Regexp
 	// call is the plain call of the check; affirmed matches one compared with
 	// true or not with false, which means the same.
@@ -62,7 +63,7 @@ func generationChecks(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRang
 		}
 		call := regexp.QuoteMeta(name) + `\s*\(\s*\)`
 		checks = append(checks, &generationCheck{
-			leaves:   regexp.MustCompile(`\bif\s*\(\s*(?:!\s*` + call + `|` + call + `\s*(?:===?\s*false|!==?\s*true)\b|(?:false\s*===?|true\s*!==?)\s*` + call + `)\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
+			leaves:   regexp.MustCompile(`^\s*(?:!\s*` + call + `|` + call + `\s*(?:===?\s*false|!==?\s*true)\b|(?:false\s*===?|true\s*!==?)\s*` + call + `)\s*(?:\|\||$)`),
 			holds:    regexp.MustCompile(`(?:^|[^\w$.])` + call),
 			negated:  regexp.MustCompile(`!\s*` + call + `|` + call + `\s*[=!]=|[=!]=\s*` + call),
 			call:     name + "()",
@@ -89,14 +90,28 @@ func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationChec
 			return true
 		}
 		for block := statement; block >= start; block = f.EnclosingBrace(block) {
-			for _, m := range check.leaves.FindAllStringIndex(f.Code[block:pos], -1) {
-				if f.EnclosingBrace(block+m[0]) == block && !jsNextLoad.MatchString(f.Code[block+m[1]:pos]) {
-					return true
-				}
+			if check.leftBefore(f, block, pos) {
+				return true
 			}
 			if cond, ok := f.IfCondition(block); ok && check.asserts(f.Code[cond.Start:cond.End]) && !jsNextLoad.MatchString(f.Code[block:pos]) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// leftBefore reports a statement of the block that leaves it unless the check
+// holds, with no await between the statement and pos.
+func (c *generationCheck) leftBefore(f patternkit.JsFlat, block, pos int) bool {
+	for _, m := range jsIf.FindAllStringIndex(f.Code[block:pos], -1) {
+		open := block + m[1] - 1
+		end, ok := f.Closing(open)
+		if !ok || end >= pos || !c.leaves.MatchString(f.Code[open+1:end]) || f.EnclosingBrace(open) != block {
+			continue
+		}
+		if left := jsReturn.FindStringIndex(f.Code[end+1 : pos]); left != nil && !jsNextLoad.MatchString(f.Code[end+1+left[1]:pos]) {
+			return true
 		}
 	}
 	return false
@@ -137,6 +152,7 @@ func (c *generationCheck) withoutOtherGroups(cond string) string {
 var (
 	// jsAlternative matches || and ?, and a negated group that holds something.
 	jsAlternative = regexp.MustCompile(`\|\||\?|!\s*[\w$.]*\s*\(\s*[^)\s]`)
+	jsReturn      = regexp.MustCompile(`^\s*\{?\s*return\b`)
 	jsIf          = regexp.MustCompile(`\bif\s*\(`)
 	jsCalleeTail  = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
 )

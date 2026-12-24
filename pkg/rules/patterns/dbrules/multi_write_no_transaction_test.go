@@ -1353,6 +1353,7 @@ func appendOutbox(ctx context.Context, db *sql.DB) error {
 }
 
 func (r *OrderRepo) logChange(ctx context.Context, n int) error { return appendOutbox(ctx, r.db.DB) }
+func (r *OrderRepo) Log(ctx context.Context, n int) error       { return appendOutbox(ctx, r.db.DB) }
 func (r *OrderRepo) seed()                                       {}
 
 func (s *store) GetOrAdd(ctx context.Context) error { return s.addItem(ctx) }
@@ -1393,6 +1394,7 @@ var _ = slog.InfoContext
 		{"package function", `return appendOutbox(ctx, r.db.DB)`, 1},
 		{"read by name that writes", `return r.low.GetOrAdd(ctx)`, 1},
 		{"method named after what it logs", `return r.logChange(ctx, n)`, 1},
+		{"own method named log", `return r.Log(ctx, n)`, 1},
 		{"method handed to a library", `r.once.Do(r.seed); return nil`, 1},
 		{"library call that reads or stores", `r.seen.LoadOrStore("n", n); return nil`, 1},
 		{"SELECT into a table", `_, err := r.db.QueryContext(ctx, "SELECT * INTO items_copy FROM items"); return err`, 1},

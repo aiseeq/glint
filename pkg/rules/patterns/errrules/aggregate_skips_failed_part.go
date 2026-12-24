@@ -260,7 +260,7 @@ func skippedFailure(loop *ast.RangeStmt, accept func(call *ast.CallExpr, check *
 			continue
 		}
 		for _, stmt := range list[i+2:] {
-			if accumulates(stmt, values, loop.Pos()) {
+			if accumulates(stmt, values, loop) {
 				return check
 			}
 		}
@@ -340,13 +340,13 @@ func continuesOnly(body *ast.BlockStmt) bool {
 
 // accumulates reports acc = append(acc, v...), acc = acc.Add(v) or acc += v
 // for a variable declared before the loop.
-func accumulates(stmt ast.Stmt, values map[string]bool, loopPos token.Pos) bool {
+func accumulates(stmt ast.Stmt, values map[string]bool, loop ast.Node) bool {
 	assign, ok := stmt.(*ast.AssignStmt)
 	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || assign.Tok == token.DEFINE {
 		return false
 	}
 	acc, ok := assign.Lhs[0].(*ast.Ident)
-	if !ok || (acc.Obj != nil && acc.Obj.Pos() > loopPos) {
+	if !ok || declaredIn(acc, loop) {
 		return false
 	}
 	usesValue, usesAcc := false, assign.Tok == token.ADD_ASSIGN
@@ -358,6 +358,12 @@ func accumulates(stmt ast.Stmt, values map[string]bool, loopPos token.Pos) bool 
 		return true
 	})
 	return usesValue && usesAcc
+}
+
+// declaredIn reports a variable declared inside the loop. A name the parser
+// finds no declaration of is a variable of the package from another file.
+func declaredIn(ident *ast.Ident, loop ast.Node) bool {
+	return ident.Obj != nil && ident.Obj.Pos() >= loop.Pos() && ident.Obj.Pos() < loop.End()
 }
 
 // ReportsOn reports whether AggregateSkipsFailedPartRule can report on this file.

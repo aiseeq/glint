@@ -215,3 +215,54 @@ type Service struct{}
 `,
 	}))
 }
+
+// A variable of the package outlives the loop wherever it is declared: below
+// the function or in another file.
+func TestAggregateSkipsFailedPart_KeptInPackageVariable(t *testing.T) {
+	const collect = `package wallet
+
+type Result struct{ Err error }
+
+func (r Result) IsSuccess() bool { return r.Err == nil }
+
+func Collect(s *Service, ids []string) Result {
+	for _, id := range ids {
+		res := s.Balance(id)
+		if res.IsSuccess() {
+			balances[id] = res.Data
+		}
+	}
+	return Success(len(ids))
+}
+
+func Sum(s *Service, ids []string) Result {
+	for _, id := range ids {
+		res := s.Balance(id)
+		if res.IsSuccess() {
+			total = total + res.Data
+		}
+	}
+	return Success(len(ids))
+}
+
+func Local(s *Service, ids []string) Result {
+	for _, id := range ids {
+		res := s.Balance(id)
+		if res.IsSuccess() {
+			seen := map[string]int{}
+			seen[id] = res.Data
+		}
+	}
+	return Success(len(ids))
+}
+`
+	const variables = "\nvar balances = make(map[string]int)\n\nvar total int\n"
+	for name, files := range map[string]map[string]string{
+		"below":        {"wallet/batch.go": collect + variables},
+		"another file": {"wallet/batch.go": collect, "wallet/state.go": "package wallet\n" + variables},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, []string{"wallet/batch.go:10", "wallet/batch.go:20"}, rulestest.ProjectFilesRulePlaces(t, NewAggregateSkipsFailedPartRule(), files))
+		})
+	}
+}
