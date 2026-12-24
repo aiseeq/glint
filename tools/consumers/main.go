@@ -209,7 +209,7 @@ func compareAll(cfg config, targets []string, oldAbs, newAbs, rules, jobs, marke
 	oldRuleNames, oldFullOnly, oldRulesErr := listRuleNames(oldAbs)
 	newRuleNames, newFullOnly, newRulesErr := listRuleNames(newAbs)
 	if newRulesErr != nil {
-		_, _ = fmt.Fprintf(stderr, "consumers: rules that changed between the ordinary and the full check are not told apart: %v\n", newRulesErr)
+		_, _ = fmt.Fprintf(stderr, "consumers: the rules of the full check alone are unknown: their findings are not listed, and a rule moved between the two checks is not told apart: %v\n", newRulesErr)
 	}
 	moved := movedRules(oldRuleNames, oldFullOnly, newRuleNames, newFullOnly)
 	moved.fullOnly = newFullOnly
@@ -1118,7 +1118,12 @@ func printFullOnly(stdout io.Writer, project string, issues []output.JSONIssue, 
 	if len(unseen) == 0 {
 		return nil
 	}
-	cfg, err := core.LoadConfigWithDefaults(project)
+	// glint check resolves the project's symlinks before it looks for the config.
+	root, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		return fmt.Errorf("findings of the full check alone: %w", err)
+	}
+	cfg, err := core.LoadConfigWithDefaults(root)
 	if err != nil {
 		return fmt.Errorf("findings of the full check alone: %w", err)
 	}
