@@ -1293,3 +1293,20 @@ func TestFrontendMoneyArithmeticCompoundAssignsGrowLinearly(t *testing.T) {
 	// At n=512, scale 120: current growth 140–149; last-index mutant 2124–2201. Limit 500.
 	checkGrowth(t, ruleGrowthAtScale(t, NewFrontendMoneyArithmeticRule(), "web/src/sum.js", source, 512, scale), scale, limit)
 }
+
+// The star of a generator multiplies nothing, whatever its name.
+func TestFrontendMoneyArithmeticGeneratorStar(t *testing.T) {
+	for source, want := range map[string]int{
+		"export async function* relay(source, e) {\n  const result = yield* source(e)\n  return result\n}\n": 0,
+		"async function* fees() {}\n":                                    0,
+		"function *fees() {}\n":                                          0,
+		"const book = { async *balance() {} }\n":                         0,
+		"const book = { name: 'a', *balance() {} }\n":                    0,
+		"class A { *price() {} }\n":                                      0,
+		"class A {\n  name() {}\n  static *price() {}\n  *fee() {}\n}\n": 0,
+		"const total = price * count\n":                                  1,
+		"const income = pool.yield * count\n":                            1,
+	} {
+		assert.Len(t, rulestest.TextFileRuleLines(t, NewFrontendMoneyArithmeticRule(), "src/stream.js", source), want, source)
+	}
+}

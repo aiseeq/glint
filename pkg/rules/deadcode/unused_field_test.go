@@ -829,3 +829,64 @@ func Today(records []Record, start time.Time) []Record {
 	require.Len(t, violations, 1)
 	assert.Contains(t, violations[0].Message, "CreatedAfter")
 }
+
+// A generic function with a comparable type parameter compares its values
+// whole, as == does: slices.Contains(seen, p), a has of the project's own.
+func TestUnusedFieldIgnoresStructComparedByGeneric(t *testing.T) {
+	for name, body := range map[string]string{
+		"slices.Contains":     "slices.Contains(seen, p)",
+		"slices.Compact":      "len(slices.Compact(seen)) > 0",
+		"function of its own": "has(seen, p)",
+		"explicit argument":   "has[point](seen, p)",
+		"nested in another":   "has([][2]point{{p, p}}, [2]point{p, p})",
+		"generic type":        "(set[point]{}).empty()",
+	} {
+		t.Run(name, func(t *testing.T) {
+			violations := analyzeFields(t, map[string]string{"cache.go": `package cache
+
+import "slices"
+
+type point struct {
+	x int
+	y int
+}
+
+type set[T comparable] map[T]bool
+
+func (s set[T]) empty() bool { return len(s) == 0 }
+
+func has[T comparable](xs []T, x T) bool { return slices.Index(xs, x) >= 0 }
+
+func Known(seen []point, x, y int) bool {
+	p := point{x: x, y: y}
+	seen = append(seen, p)
+	return ` + body + `
+}
+`})
+			assert.Empty(t, violations)
+		})
+	}
+}
+
+// A type parameter without a constraint compares nothing.
+func TestUnusedFieldReportsStructCopiedByGeneric(t *testing.T) {
+	violations := analyzeFields(t, map[string]string{"cache.go": `package cache
+
+import "slices"
+
+type point struct {
+	x int
+	y int
+}
+
+func Copy(xs []int) int {
+	var seen []point
+	for _, x := range xs {
+		seen = append(seen, point{x: x, y: x})
+	}
+	return len(slices.Clone(seen))
+}
+`})
+
+	assert.Len(t, violations, 2)
+}

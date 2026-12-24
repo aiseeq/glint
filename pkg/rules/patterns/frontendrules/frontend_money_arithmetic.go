@@ -1150,6 +1150,9 @@ func arithmeticOperators(code string) []arithmeticOperator {
 		if i > 0 && code[i-1] == '=' || i+1 < len(code) && (code[i+1] == '>' || code[i+1] == '=') {
 			continue
 		}
+		if op == "*" && generatorStar(code[:i]) {
+			continue
+		}
 		if (op == "+" || op == "-") && i+1 < len(code) && code[i+1] == code[i] {
 			continue
 		}
@@ -1165,6 +1168,21 @@ func arithmeticOperators(code string) []arithmeticOperator {
 		out = append(out, arithmeticOperator{i, op})
 	}
 	return out
+}
+
+// jsGeneratorWord matches what stands before the star of a generator:
+// function* fees(), yield* source(), { async *balance() {} }. The field of
+// pool.yield * count is a value.
+var jsGeneratorWord = regexp.MustCompile(`(?:^|[^\w$.#])(?:function|yield|async|static|public|private|protected|override)$`)
+
+// generatorStar reports a star after before that no operand precedes.
+func generatorStar(before string) bool {
+	before = strings.TrimRight(before, " \t\r\n")
+	if before == "" || strings.ContainsRune("{},;", rune(before[len(before)-1])) {
+		return true
+	}
+	const longest = len(" protected")
+	return jsGeneratorWord.MatchString(before[max(0, len(before)-longest):])
 }
 
 func operandTouches(code string, op, start, end int) bool {

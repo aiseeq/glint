@@ -240,6 +240,8 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 			a.serialization(node, info)
 			a.emptyInterfaceArguments(node, info)
 			a.rawMemory(node, info)
+		case *ast.Ident:
+			a.comparableArguments(node, info)
 		case *ast.TypeAssertExpr:
 			// x.(type) of a type switch and a comma-ok assertion take a nil
 			// interface without panicking.
@@ -328,6 +330,29 @@ func (a *fieldAccess) emptyInterfaceArguments(call *ast.CallExpr, info *types.In
 		}
 		if isEmptyInterface(signature.Params().At(i).Type()) {
 			a.markHashed(info.TypeOf(arg))
+		}
+	}
+}
+
+// comparableArguments marks the types put in for the comparable parameters of
+// a generic function or type: slices.Contains(seen, p) compares p whole.
+func (a *fieldAccess) comparableArguments(name *ast.Ident, info *types.Info) {
+	instance, ok := info.Instances[name]
+	if !ok {
+		return
+	}
+	var params *types.TypeParamList
+	switch obj := info.Uses[name].(type) {
+	case *types.Func:
+		params = obj.Signature().TypeParams()
+	case *types.TypeName:
+		if generic, ok := obj.Type().(interface{ TypeParams() *types.TypeParamList }); ok {
+			params = generic.TypeParams()
+		}
+	}
+	for i := range min(params.Len(), instance.TypeArgs.Len()) {
+		if constraint, ok := params.At(i).Constraint().Underlying().(*types.Interface); ok && constraint.IsComparable() {
+			a.markHashed(instance.TypeArgs.At(i))
 		}
 	}
 }

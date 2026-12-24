@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/taskstate"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 )
@@ -30,7 +31,6 @@ func NewExceptionTicketClosedRule() *ExceptionTicketClosedRule {
 // AnalyzeFile has no per-file findings; Check handles suppressions project-wide.
 func (r *ExceptionTicketClosedRule) AnalyzeFile(_ *core.FileContext) []*core.Violation { return nil }
 
-var ticketFile = regexp.MustCompile(`^[0-9]{8}-[0-9]{4}-(?:LOW|MED|HIGH|CRIT)(?:-(?:DO|HUNT|ARCH))?-(.+)\.md$`)
 var ticketRef = regexp.MustCompile(`\bglint#([a-z0-9]+(?:-[a-z0-9]+)*)`)
 
 func ticketReferences(reason string) []string {
@@ -72,11 +72,17 @@ func ticketsDirectory() (string, error) {
 	return dir, nil
 }
 
+// ticketStatusData holds the worst status and the files of each slug, and the
+// status of each file.
 type ticketStatusData struct {
 	statuses map[string]string
 	files    map[string]string
 	names    map[string][]string
 }
+
+// ticketArchive is the folder of the tickets directory tk moves closed tickets
+// to.
+const ticketArchive = "archive"
 
 func readTicketStatuses() (ticketStatusData, error) {
 	data := ticketStatusData{statuses: make(map[string]string), files: make(map[string]string), names: make(map[string][]string)}
@@ -87,35 +93,50 @@ func readTicketStatuses() (ticketStatusData, error) {
 	if dir == "" {
 		return data, nil
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return data, nil // the ticket repository is not on this machine: the rule is off, as without a config
+	if err := data.read(dir, ""); err != nil {
+		return ticketStatusData{}, err
 	}
-	if err != nil {
-		return ticketStatusData{}, fmt.Errorf("read tickets directory %q: %w", dir, err)
-	}
-	for _, entry := range entries {
-		match := ticketFile.FindStringSubmatch(entry.Name())
-		if entry.IsDir() || match == nil {
-			continue
-		}
-		data.names[match[1]] = append(data.names[match[1]], entry.Name())
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return ticketStatusData{}, fmt.Errorf("read ticket %q: %w", filepath.Join(dir, entry.Name()), err)
-		}
-		for line := range strings.SplitSeq(string(content), "\n") {
-			if status, ok := strings.CutPrefix(line, "Статус:"); ok {
-				status = strings.TrimSpace(status)
-				if previous, ok := data.statuses[match[1]]; !ok || ticketStatusRank(status) > ticketStatusRank(previous) {
-					data.statuses[match[1]] = status
-				}
-				data.files[entry.Name()] = status
-				break
-			}
-		}
+	if err := data.read(dir, ticketArchive); err != nil {
+		return ticketStatusData{}, err
 	}
 	return data, nil
+}
+
+// read adds the tickets of a folder of the tickets directory whose slugs the
+// folders read before do not have: tk looks into the archive last. A folder
+// that is not there holds no tickets: the ticket repository may be missing on
+// this machine, and nothing may be archived yet.
+func (d ticketStatusData) read(dir, folder string) error {
+	entries, err := os.ReadDir(filepath.Join(dir, folder))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read tickets directory %q: %w", filepath.Join(dir, folder), err)
+	}
+	found := make(map[string][]string)
+	for _, entry := range entries {
+		_, slug, err := taskstate.ParseFilename(entry.Name())
+		if entry.IsDir() || err != nil || d.names[slug] != nil {
+			continue
+		}
+		name := filepath.Join(folder, entry.Name())
+		found[slug] = append(found[slug], name)
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("read ticket %q: %w", filepath.Join(dir, name), err)
+		}
+		status, err := taskstate.Status(string(content))
+		if err != nil {
+			status = "" // a status this version does not know closes nothing
+		}
+		d.files[name] = status
+		if previous, ok := d.statuses[slug]; !ok || ticketStatusRank(status) > ticketStatusRank(previous) {
+			d.statuses[slug] = status
+		}
+	}
+	maps.Copy(d.names, found)
+	return nil
 }
 
 func ticketStatusRank(status string) int {
@@ -189,7 +210,7 @@ func (r *ExceptionTicketClosedRule) Check(run StaleSuppressionRun) ([]*core.Viol
 		}
 		for _, slug := range ticketReferences(reason) {
 			status := tickets.statuses[slug]
-			if status != "готово" && status != "отклонён" {
+			if !taskstate.ClosedStatus(status) {
 				continue
 			}
 			level := severity

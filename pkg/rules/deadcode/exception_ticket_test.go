@@ -187,3 +187,53 @@ func TestMissingTicketsDirectoryIsNotAnError(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, found)
 }
+
+// tk moves a closed ticket into archive/ two weeks after it is closed: the
+// suppression still refers to a closed ticket. An open ticket in the directory
+// goes before an archived one of the same slug, as in tk.
+func TestClosedTicketInArchive(t *testing.T) {
+	const reference = "#nolint:never-assigned-func-var // glint#same\n"
+	for name, tt := range map[string]struct {
+		tickets map[string]string
+		want    int
+	}{
+		"closed in the directory":       {map[string]string{"20260101-0100-MED-DO-same.md": "готово"}, 1},
+		"closed in the archive":         {map[string]string{"archive/20260101-0100-MED-DO-same.md": "готово"}, 1},
+		"long name of the priority":     {map[string]string{"20260101-0100-MEDIUM-same.md": "отклонён"}, 1},
+		"long name, archive":            {map[string]string{"archive/20260101-0100-MEDIUM-same.md": "отклонён"}, 1},
+		"open":                          {map[string]string{"20260101-0100-LOW-same.md": "открыт"}, 0},
+		"open again after the archived": {map[string]string{"20260201-0100-LOW-same.md": "в работе", "archive/20260101-0100-LOW-same.md": "готово"}, 0},
+		"unknown status":                {map[string]string{"20260101-0100-LOW-same.md": "потом"}, 0},
+		"no status":                     {map[string]string{"20260101-0100-LOW-same.md": ""}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", root)
+			dir := filepath.Join(root, "tickets")
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "glint"), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "glint", "config.yaml"), []byte("tickets_dir: "+dir+"\n"), 0644))
+			empty, err := TicketState()
+			require.NoError(t, err)
+			for file, status := range tt.tickets {
+				path := filepath.Join(dir, file)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+				body := "# Ticket\n"
+				if status != "" {
+					body += "\nСтатус: " + status + "\n"
+				}
+				require.NoError(t, os.WriteFile(path, []byte(body), 0644))
+			}
+			cfg, err := core.LoadConfigWithDefaults(root)
+			require.NoError(t, err)
+			ctx := core.NewFileContext(filepath.Join(root, "run.sh"), root, []byte(reference), cfg)
+
+			found, err := NewExceptionTicketClosedRule().Check(StaleSuppressionRun{Contexts: []*core.FileContext{ctx}, Config: cfg})
+
+			require.NoError(t, err)
+			require.Len(t, found, tt.want)
+			state, err := TicketState()
+			require.NoError(t, err)
+			require.NotEqual(t, empty, state)
+		})
+	}
+}
