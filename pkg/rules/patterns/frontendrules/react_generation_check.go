@@ -22,9 +22,8 @@ type effectLoad struct{ fn, deps patternkit.JsSpanRange }
 // The hook's own effect retires the old generation, so the load needs no
 // cleanup of its own.
 type generationCheck struct {
-	// leaves matches if (!isCurrent()) return, passes the condition
-	// if (isCurrent()) before a statement.
-	leaves, passes *regexp.Regexp
+	// leaves matches if (!isCurrent()) return.
+	leaves *regexp.Regexp
 	// holds matches a condition that calls the check, negated one that calls
 	// it negated.
 	holds, negated *regexp.Regexp
@@ -59,7 +58,6 @@ func generationChecks(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRang
 		call := regexp.QuoteMeta(name) + `\s*\(\s*\)`
 		checks = append(checks, &generationCheck{
 			leaves:  regexp.MustCompile(`\bif\s*\(\s*!\s*` + call + `\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
-			passes:  regexp.MustCompile(`\bif\s*\(([^{};|]*)\)\s*$`),
 			holds:   regexp.MustCompile(`(?:^|[^\w$.])` + call),
 			negated: regexp.MustCompile(`!\s*` + call),
 		})
@@ -80,7 +78,7 @@ func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationChec
 	for _, check := range checks {
 		// if (isCurrent()) setLoading(false)
 		statement := f.EnclosingBrace(pos)
-		if m := check.passes.FindStringSubmatch(callee(f.Code[max(statement+1, start):pos])); m != nil && check.asserts(m[1]) {
+		if m := jsLastCondition.FindStringSubmatch(callee(f.Code[max(statement+1, start):pos])); m != nil && check.asserts(m[1]) {
 			return true
 		}
 		for block := statement; block >= start; block = f.EnclosingBrace(block) {
@@ -104,7 +102,9 @@ func (c *generationCheck) asserts(cond string) bool {
 
 var (
 	jsAlternative = regexp.MustCompile(`\|\||\?`)
-	jsCalleeTail  = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
+	// jsLastCondition matches the condition of if (isCurrent()) before a statement.
+	jsLastCondition = regexp.MustCompile(`\bif\s*\(([^{};|]*)\)\s*$`)
+	jsCalleeTail    = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
 )
 
 // callee cuts the name of the called function off the end of the text before

@@ -116,17 +116,23 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 		}
 	}
 	if ctx.MultipleModules() {
-		for _, set := range []map[*types.Named]bool{access.decoded, access.encoded, access.boxed, access.requestDecoded} {
-			for named := range set {
-				if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
-					if source, ok := obj.Type().(*types.Named); ok {
-						set[source] = true
-					}
+		addSourceTypes(ctx, access.decoded, access.encoded, access.boxed, access.requestDecoded)
+	}
+	return access, nil
+}
+
+// addSourceTypes adds to each set the source declarations of its types: another
+// module of the project sees a type through its export data.
+func addSourceTypes(ctx *core.GoProjectContext, sets ...map[*types.Named]bool) {
+	for _, set := range sets {
+		for named := range set {
+			if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
+				if source, ok := obj.Type().(*types.Named); ok {
+					set[source] = true
 				}
 			}
 		}
 	}
-	return access, nil
 }
 
 // findDecoderWrappers records the functions of a file whose untyped

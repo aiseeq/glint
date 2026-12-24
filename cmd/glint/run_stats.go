@@ -202,7 +202,7 @@ func cachedProject(cache map[string]string, root string) string {
 	if project, ok := cache[root]; ok {
 		return project
 	}
-	project := permanentProject(root)
+	project := journalProject(root)
 	cache[root] = project
 	return project
 }
@@ -538,7 +538,11 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 			cpuMS[name] += ms
 		}
 		for root, r := range d.Roots {
-			if temporaryPath(root) {
+			temporary, err := temporaryPath(root)
+			if err != nil {
+				return statsReport{}, err
+			}
+			if temporary {
 				// Counted as a project before such paths were told apart. The
 				// day's rule times keep its share, and so do cpuRuns.
 				report.Runs -= r.Runs

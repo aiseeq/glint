@@ -249,15 +249,7 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 		}
 	}
 	if ctx.MultipleModules() {
-		for _, set := range []map[*types.Named]bool{sources.converted, sources.reflected, sources.allColumns} {
-			for named := range set {
-				if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
-					if source, ok := obj.Type().(*types.Named); ok {
-						set[source] = true
-					}
-				}
-			}
-		}
+		addSourceTypes(ctx, sources.converted, sources.reflected, sources.allColumns)
 	}
 	return sources
 }

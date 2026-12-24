@@ -93,7 +93,7 @@ func openRunJournalLock(path, operation string) (*os.File, error) {
 
 func appendRunJournal(entry runJournalEntry) (retErr error) {
 	if entry.Project == "" {
-		entry.Project = permanentProject(entry.Root)
+		entry.Project = journalProject(entry.Root)
 	}
 	path, enabled, err := runLogPath()
 	if err != nil {

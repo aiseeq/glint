@@ -180,8 +180,8 @@ func TestCloneInTheUserCacheIsNoProject(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := permanentProject(clone); got != "" {
-		t.Fatalf("the clone counts as the project %q", got)
+	if got, err := permanentProject(clone); err != nil || got != "" {
+		t.Fatalf("the clone counts as the project %q, error %v", got, err)
 	}
 
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.Local)

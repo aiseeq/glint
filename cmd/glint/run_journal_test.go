@@ -237,14 +237,21 @@ func TestFoldRotatedJournalMergesAndIsIdempotent(t *testing.T) {
 
 func TestPermanentRootClassification(t *testing.T) {
 	root := permanentTestRoot(t)
-	if permanentProject(root) == "" {
-		t.Fatal("git directory should be permanent")
+	if project, err := permanentProject(root); err != nil || project == "" {
+		t.Fatalf("git directory should be permanent: %q, error %v", project, err)
 	}
-	if permanentProject(filepath.Join(root, "missing")) != "" {
-		t.Fatal("root without .git should be temporary")
+	if project, err := permanentProject(filepath.Join(root, "missing")); err != nil || project != "" {
+		t.Fatalf("missing root should be temporary: %q, error %v", project, err)
 	}
-	if permanentProject(t.TempDir()) != "" {
-		t.Fatal("temporary directory should be temporary")
+	if project, err := permanentProject(t.TempDir()); err != nil || project != "" {
+		t.Fatalf("temporary directory should be temporary: %q, error %v", project, err)
+	}
+	loop := filepath.Join(root, "loop")
+	if err := os.Symlink("loop", loop); err != nil {
+		t.Fatal(err)
+	}
+	if project, err := permanentProject(loop); err == nil || project != "" {
+		t.Fatalf("a root that cannot be read should be an error, got %q", project)
 	}
 }
 
