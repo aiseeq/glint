@@ -159,7 +159,9 @@ func (idx *selfExecIndex) addTests(a *selfExecAnalysis) {
 		}
 		idx.addTestFile(a, file.GoAST, pkgs[key])
 	}
-	for _, file := range files {
+	order := make(map[*ast.File]int, len(files))
+	for i, file := range files {
+		order[file.GoAST] = i
 		tp := pkgs[[2]string{filepath.Dir(file.Path), file.GoAST.Name.Name}]
 		testingPkgs := testingImportNames(file.GoAST)
 		for _, b := range tp.funcs {
@@ -184,7 +186,7 @@ func (idx *selfExecIndex) addTests(a *selfExecAnalysis) {
 	}
 	for dir, roots := range idx.rootsOf {
 		slices.SortFunc(roots, func(x, y *selfExecBody) int {
-			return cmp.Or(cmp.Compare(x.file.Name.Pos(), y.file.Name.Pos()), cmp.Compare(x.decl.Pos(), y.decl.Pos()))
+			return cmp.Or(cmp.Compare(order[x.file], order[y.file]), cmp.Compare(x.decl.Pos(), y.decl.Pos()))
 		})
 		idx.rootsOf[dir] = roots
 	}

@@ -2,7 +2,10 @@ package moneyrules
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
+	"go/importer"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"golang.org/x/tools/go/packages"
@@ -129,6 +132,35 @@ func TestBusinessConstantInCode_CgoNestedModuleNotAnalyzed(t *testing.T) {
 	violations, err := NewBusinessConstantInCodeRule().AnalyzeGoProject(project)
 	require.NoError(t, err)
 	assert.Empty(t, violations)
+}
+
+// The files of a load are parsed at once: the use a finding names must not
+// depend on which of them was parsed first.
+func TestBusinessConstantInCode_NamesTheSameUseInAnyParseOrder(t *testing.T) {
+	sources := map[string]string{
+		"a.go": "package app\n\nimport \"time\"\n\nconst reportDays = 15\n\nfunc first(now time.Time) time.Time { return now.AddDate(0, 0, reportDays) }\n",
+		"b.go": "package app\n\nimport \"time\"\n\nfunc second(now time.Time) time.Time { return now.AddDate(0, 0, reportDays) }\n",
+	}
+	for _, order := range [][]string{{"a.go", "b.go"}, {"b.go", "a.go"}} {
+		fset := token.NewFileSet()
+		var files []*ast.File
+		for _, name := range order {
+			file, err := parser.ParseFile(fset, name, sources[name], 0)
+			require.NoError(t, err)
+			files = append(files, file)
+		}
+		info := &types.Info{Uses: make(map[*ast.Ident]types.Object), Defs: make(map[*ast.Ident]types.Object), Types: make(map[ast.Expr]types.TypeAndValue), Selections: make(map[*ast.SelectorExpr]*types.Selection)}
+		_, err := (&types.Config{Importer: importer.Default()}).Check("app", fset, files, info)
+		require.NoError(t, err)
+
+		index, err := NewBusinessConstantInCodeRule().buildIndex(&core.GoProjectContext{FileSet: fset, Packages: []*core.GoPackageContext{{Package: &packages.Package{Syntax: files, TypesInfo: info}}}})
+
+		require.NoError(t, err)
+		require.Len(t, index.uses, 1)
+		for _, use := range index.uses {
+			assert.Equal(t, "a.go", fset.Position(use.pos).Filename, "parsed in order %v", order)
+		}
+	}
 }
 
 func TestBusinessConstantInCode_CalendarArithmetic(t *testing.T) {

@@ -184,7 +184,9 @@ func newValueFlow(prog *ssa.Program) *valueFlow {
 	for fn := range ssautil.AllFunctions(prog) {
 		flow.functions = append(flow.functions, fn)
 	}
-	slices.SortFunc(flow.functions, func(a, b *ssa.Function) int { return cmp.Compare(a.Pos(), b.Pos()) })
+	slices.SortFunc(flow.functions, func(a, b *ssa.Function) int {
+		return cmp.Or(core.ComparePositions(prog.Fset, a.Pos(), b.Pos()), strings.Compare(a.String(), b.String()))
+	})
 	for _, fn := range flow.functions {
 		for _, block := range fn.Blocks {
 			for _, instr := range block.Instrs {

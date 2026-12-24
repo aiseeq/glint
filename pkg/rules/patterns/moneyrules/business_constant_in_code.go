@@ -169,7 +169,7 @@ func (r *BusinessConstantInCodeRule) buildIndex(ctx *core.GoProjectContext) (*bu
 				case *ast.CallExpr:
 					settings.recordCall(info, node)
 					for _, use := range r.businessArgs(info, node) {
-						if prev, seen := uses[use.obj]; !seen || use.pos < prev.pos {
+						if prev, seen := uses[use.obj]; !seen || core.ComparePositions(ctx.FileSet, use.pos, prev.pos) < 0 {
 							uses[use.obj] = businessUse{pos: use.pos, kind: use.kind}
 						}
 					}

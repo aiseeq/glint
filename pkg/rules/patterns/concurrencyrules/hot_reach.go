@@ -1,7 +1,6 @@
 package concurrencyrules
 
 import (
-	"cmp"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -54,7 +53,9 @@ func hotFunctions(ctx *core.GoProjectContext, rule string, transitive bool) (map
 				roots = append(roots, decl)
 			}
 		}
-		slices.SortFunc(roots, func(a, b patternkit.TypedFuncDecl) int { return cmp.Compare(a.Decl.Pos(), b.Decl.Pos()) })
+		slices.SortFunc(roots, func(a, b patternkit.TypedFuncDecl) int {
+			return core.ComparePositions(ctx.FileSet, a.Decl.Pos(), b.Decl.Pos())
+		})
 
 		hot := make(map[*ast.FuncDecl]hotFunction, len(roots))
 		queue := make([]patternkit.TypedFuncDecl, 0, len(roots))
