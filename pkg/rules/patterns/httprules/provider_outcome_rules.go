@@ -217,20 +217,11 @@ func NewErrorPathSkipsFailureRecordingRule() *patternkit.TypedFuncRule {
 	}
 	r.Check = func(scope patternkit.FuncScope, fn *ast.FuncDecl) []patternkit.FuncFinding {
 		branches := errReturnBranches(scope.Info, fn.Body)
-		first := token.NoPos
-		var entities []types.Object
-		for _, branch := range branches {
-			if len(branch.entities) == 0 {
-				continue
-			}
-			if !first.IsValid() {
-				first = branch.stmt.Pos()
-			}
-			entities = append(entities, branch.entities...)
-		}
-		if !first.IsValid() {
+		recording := slices.IndexFunc(branches, func(b errBranch) bool { return len(b.entities) > 0 })
+		if recording < 0 {
 			return nil
 		}
+		first := branches[recording].stmt.Pos()
 		sources := errSourceCalls(fn.Body)
 		var findings []patternkit.FuncFinding
 		for _, branch := range branches {
@@ -240,9 +231,6 @@ func NewErrorPathSkipsFailureRecordingRule() *patternkit.TypedFuncRule {
 			// The recorder's own failure, and a claim another worker won, are
 			// not failures of the entity.
 			if source := sources[branch.stmt]; source != nil && patternkit.HasTokenIn(helpers.CalleeName(source), recorderWords, claimWords) {
-				continue
-			}
-			if !slices.ContainsFunc(entities, func(obj types.Object) bool { return helpers.DeclaredOutside(obj, branch.stmt) }) {
 				continue
 			}
 			findings = append(findings, patternkit.FuncFinding{Node: branch.ret, Message: "This error return skips the failure recording the function's other error returns make on the same entity — on this path the entity keeps its old status and no cause"})

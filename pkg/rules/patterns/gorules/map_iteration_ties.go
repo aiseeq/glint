@@ -61,7 +61,7 @@ func inspectLoopBody(rangeStmt *ast.RangeStmt, info *types.Info, visit func(ast.
 }
 
 // outerTargetOf reports whether an assignment target outlives one iteration:
-// a variable declared before the loop, a field, or an entry of a map other than
+// a variable declared outside the loop, a field, or an entry of a map other than
 // the one at the loop's own key. An entry at the key is written once per walk,
 // so nothing is chosen between entries there.
 func outerTargetOf(lhs ast.Expr, rangeStmt *ast.RangeStmt, info *types.Info) bool {

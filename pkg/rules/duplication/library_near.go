@@ -505,7 +505,12 @@ func goReaches(info *types.Info, node ast.Node) bool {
 // goPackageVar reports whether id names a variable of a package.
 func goPackageVar(info *types.Info, id *ast.Ident) bool {
 	v, ok := info.Uses[id].(*types.Var)
-	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+	return ok && goOfPackage(v)
+}
+
+// goOfPackage reports an object declared at the level of a package.
+func goOfPackage(obj types.Object) bool {
+	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
 // goReference reports whether a value of type t reaches what another value
@@ -1548,7 +1553,7 @@ func (w *goNearWalker) orderedSwap(x *ast.AssignStmt) *ast.AssignStmt {
 }
 
 // declaredBefore reports whether, at the first name where they differ, a
-// names a variable declared before the one b names. Variables of a package go
+// names an object declared before the one b names. Those of a package go
 // first and by name: their files are parsed in any order.
 func (w *goNearWalker) declaredBefore(a, b ast.Expr) bool {
 	left, right := goNames(a), goNames(b)
@@ -1560,7 +1565,7 @@ func (w *goNearWalker) declaredBefore(a, b ast.Expr) bool {
 		if l == nil || r == nil {
 			return false
 		}
-		if ofPackage, other := goPackageVar(w.n.info, left[k]), goPackageVar(w.n.info, right[k]); ofPackage || other {
+		if ofPackage, other := goOfPackage(l), goOfPackage(r); ofPackage || other {
 			return ofPackage && (!other || l.Name() < r.Name())
 		}
 		return l.Pos() < r.Pos()
