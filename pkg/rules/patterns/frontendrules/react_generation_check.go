@@ -22,10 +22,14 @@ type effectLoad struct{ fn, deps patternkit.JsSpanRange }
 // The hook's own effect retires the old generation, so the load needs no
 // cleanup of its own.
 type generationCheck struct {
-	// leaves matches if (!isCurrent()) return.
+	// leaves matches if (!isCurrent()) return, also written as a comparison.
 	leaves *regexp.Regexp
+	// call is the plain call of the check; affirmed matches one compared with
+	// true or not with false, which means the same.
+	call     string
+	affirmed *regexp.Regexp
 	// holds matches a condition that calls the check, negated one that calls
-	// it negated.
+	// it negated or compares it with anything else.
 	holds, negated *regexp.Regexp
 }
 
@@ -57,9 +61,11 @@ func generationChecks(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRang
 		}
 		call := regexp.QuoteMeta(name) + `\s*\(\s*\)`
 		checks = append(checks, &generationCheck{
-			leaves:  regexp.MustCompile(`\bif\s*\(\s*!\s*` + call + `\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
-			holds:   regexp.MustCompile(`(?:^|[^\w$.])` + call),
-			negated: regexp.MustCompile(`!\s*` + call),
+			leaves:   regexp.MustCompile(`\bif\s*\(\s*(?:!\s*` + call + `|` + call + `\s*(?:===?\s*false|!==?\s*true)\b)\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
+			holds:    regexp.MustCompile(`(?:^|[^\w$.])` + call),
+			negated:  regexp.MustCompile(`!\s*` + call + `|` + call + `\s*[=!]=|[=!]=\s*` + call),
+			call:     name + "()",
+			affirmed: regexp.MustCompile(call + `\s*(?:===?\s*true|!==?\s*false)\b|\b(?:true\s*===?|false\s*!==?)\s*` + call),
 		})
 	}
 	return checks
@@ -97,11 +103,12 @@ func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationChec
 
 // asserts reports a condition true only while the check holds.
 func (c *generationCheck) asserts(cond string) bool {
+	cond = c.affirmed.ReplaceAllLiteralString(cond, c.call)
 	return c.holds.MatchString(cond) && !c.negated.MatchString(cond) && !jsAlternative.MatchString(cond)
 }
 
 var (
-	jsAlternative = regexp.MustCompile(`\|\||\?`)
+	jsAlternative = regexp.MustCompile(`\|\||\?|!\s*\(`)
 	// jsLastCondition matches the condition of if (isCurrent()) before a statement.
 	jsLastCondition = regexp.MustCompile(`\bif\s*\(([^{};|]*)\)\s*$`)
 	jsCalleeTail    = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)

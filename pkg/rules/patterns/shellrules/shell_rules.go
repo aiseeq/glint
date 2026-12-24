@@ -1263,7 +1263,7 @@ func textArgument(text string, offset int) bool {
 		return false
 	}
 	switch wrappedCommand(innermost.Args) {
-	case "grep", "egrep", "fgrep", "zgrep", "rg":
+	case "grep", "egrep", "fgrep", "zgrep", "rg", "logger":
 		return true
 	case "echo", "printf":
 		return !piped

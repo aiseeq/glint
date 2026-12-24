@@ -479,6 +479,9 @@ type callGraph struct {
 	decls    map[*types.Func]patternkit.TypedFuncDecl
 	// readers — разобранные методы хранилищ: true, если тело только читает.
 	readers map[*types.Func]bool
+	proof   *patternkit.ReadProof
+	// owners — типы проекта по именам их методов, своих и встроенных.
+	owners map[string][]methodOwner
 }
 
 // onlyReads reports a store method that reads whatever its name says: its
@@ -508,30 +511,70 @@ func (g *callGraph) onlyReads(call *ast.CallExpr, info *types.Info) bool {
 }
 
 func (g *callGraph) bodyReads(method *types.Func) bool {
+	if g.proof == nil {
+		g.proof = &patternkit.ReadProof{Decls: g.decls, Loaded: make(map[*types.Package]bool)}
+		for _, pkg := range g.project.Packages {
+			if pkg != nil && pkg.Package != nil {
+				g.proof.Loaded[pkg.Package.Types] = true
+			}
+		}
+	}
 	decl, ok := g.decls[method]
-	return ok && patternkit.ProvenOnlyReads(g.decls, decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
+	return ok && g.proof.OnlyReads(decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
 }
 
+// everyImplementationReads looks at the types with a method of this name,
+// their own or of a type they embed. A type that embeds the interface answers
+// with another implementation.
 func (g *callGraph) everyImplementationReads(iface *types.Interface, name string) bool {
+	if g.owners == nil {
+		g.owners = g.methodOwners()
+	}
 	found := false
-	for _, node := range g.funcs {
-		if node.display != name || node.decl.Recv == nil {
+	for _, owner := range g.owners[name] {
+		if !types.Implements(owner.typ, iface) && !core.ImplementsBySignature(owner.typ, iface) {
 			continue
 		}
-		method, ok := node.info.Defs[node.decl.Name].(*types.Func)
-		if !ok {
-			continue
-		}
-		recv := method.Signature().Recv().Type()
-		if !types.Implements(recv, iface) && !core.ImplementsBySignature(recv, iface) {
-			continue
-		}
-		if !g.bodyReads(method) {
+		if !g.bodyReads(owner.method) {
 			return false
 		}
 		found = true
 	}
 	return found
+}
+
+// methodOwner is a type and the method it has under some name.
+type methodOwner struct {
+	typ    types.Type
+	method *types.Func
+}
+
+// methodOwners indexes the named types of the project outside its tests by
+// the names of their methods with a body.
+func (g *callGraph) methodOwners() map[string][]methodOwner {
+	owners := make(map[string][]methodOwner)
+	for _, pkg := range g.project.Packages {
+		if pkg == nil || pkg.Package == nil || pkg.Package.Types == nil {
+			continue
+		}
+		scope := pkg.Package.Types.Scope()
+		for _, name := range scope.Names() {
+			typeName, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || typeName.IsAlias() || types.IsInterface(typeName.Type()) ||
+				strings.HasSuffix(g.project.FileSet.Position(typeName.Pos()).Filename, "_test.go") {
+				continue
+			}
+			typ := types.NewPointer(typeName.Type())
+			for selection := range types.NewMethodSet(typ).Methods() {
+				method, ok := selection.Obj().(*types.Func)
+				if !ok || types.IsInterface(method.Signature().Recv().Type()) {
+					continue
+				}
+				owners[method.Name()] = append(owners[method.Name()], methodOwner{typ, core.SourceOf(g.project, method.Origin())})
+			}
+		}
+	}
+	return owners
 }
 
 // summary returns the write summary of a project function, or nil for a

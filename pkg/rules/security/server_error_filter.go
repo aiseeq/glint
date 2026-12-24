@@ -73,12 +73,14 @@ func newServerErrorFilter(fn *ast.FuncDecl) serverErrorFilter {
 		return serverErrorFilter{}
 	}
 	var filter serverErrorFilter
+	holders, results := holdersOf(fn)
 	for _, field := range fn.Type.Params.List {
 		for _, name := range field.Names {
 			if name.Name == status {
 				filter.status = len(filter.withheld)
 			}
-			returned, _ := returnedAt5xx(fn.Body.List, status, name.Name)
+			flow := detailFlow{status: status, holders: holders, results: results, carriers: map[string]bool{name.Name: true}}
+			returned, _ := flow.returned(fn.Body.List)
 			filter.withheld = append(filter.withheld, !returned)
 		}
 	}
@@ -114,33 +116,83 @@ func statusParameter(fn *ast.FuncDecl) string {
 	return status
 }
 
-// returnedAt5xx reports whether the statements may hand the parameter to the
+// detailFlow follows one parameter through a function answering with a 5xx.
+type detailFlow struct {
+	status string
+	// holders are the variables of the function a call can write into.
+	holders map[string]bool
+	// results are the named results.
+	results []string
+	// carriers hold the parameter: itself and the holders a call put it in.
+	carriers map[string]bool
+}
+
+// holdersOf returns the variables of a function besides the parameters whose
+// type keeps what a call is given to itself (string, int, bool).
+func holdersOf(fn *ast.FuncDecl) (holders map[string]bool, results []string) {
+	holders = make(map[string]bool)
+	for _, field := range fn.Type.Params.List {
+		if ident, ok := field.Type.(*ast.Ident); ok && (ident.Name == "string" || ident.Name == "int" || ident.Name == "bool") {
+			continue
+		}
+		for _, name := range field.Names {
+			holders[name.Name] = true
+		}
+	}
+	for _, field := range fn.Type.Results.List {
+		for _, name := range field.Names {
+			holders[name.Name] = true
+			results = append(results, name.Name)
+		}
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE {
+					holders[ident.Name] = true
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				holders[name.Name] = true
+			}
+		}
+		return true
+	})
+	return holders, results
+}
+
+// returned reports whether the statements may hand the parameter to the
 // result while the status is 5xx, and whether every path through them
-// returns. Any use besides a condition and a call on its own (a log) counts
-// as handing it over.
-func returnedAt5xx(stmts []ast.Stmt, status, param string) (returned, ends bool) {
+// returns. Any use besides a condition and a log counts as handing it over; a
+// call on its own puts it into the variables it is made with
+// (b.WriteString(details)).
+func (f *detailFlow) returned(stmts []ast.Stmt) (returned, ends bool) {
 	for _, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.ReturnStmt:
-			return returned || mentions(s, param), true
+			bare := len(s.Results) == 0 && slices.ContainsFunc(f.results, func(name string) bool { return f.carriers[name] })
+			return returned || bare || helpers.MentionsAnyName(s, f.carriers), true
 		case *ast.ExprStmt:
+			f.passedOn(s.X)
 		case *ast.BlockStmt:
-			inner, end := returnedAt5xx(s.List, status, param)
+			inner, end := f.returned(s.List)
 			if returned = returned || inner; end {
 				return returned, true
 			}
 		case *ast.IfStmt:
-			if s.Init != nil && mentions(s.Init, param) {
+			if s.Init != nil && helpers.MentionsAnyName(s.Init, f.carriers) {
 				return true, false
 			}
-			value, known := conditionAt5xx(s.Cond, status)
+			value, known := conditionAt5xx(s.Cond, f.status)
 			thenReturned, thenEnds := false, false
 			if !known || value {
-				thenReturned, thenEnds = returnedAt5xx(s.Body.List, status, param)
+				thenReturned, thenEnds = f.returned(s.Body.List)
 			}
 			elseReturned, elseEnds := false, false
 			if s.Else != nil && (!known || !value) {
-				elseReturned, elseEnds = returnedAt5xx([]ast.Stmt{s.Else}, status, param)
+				elseReturned, elseEnds = f.returned([]ast.Stmt{s.Else})
 			}
 			returned = returned || thenReturned || elseReturned
 			switch {
@@ -155,10 +207,25 @@ func returnedAt5xx(stmts []ast.Stmt, status, param string) (returned, ends bool)
 				return returned, true
 			}
 		default:
-			returned = returned || mentions(s, param)
+			returned = returned || helpers.MentionsAnyName(s, f.carriers)
 		}
 	}
 	return returned, false
+}
+
+// passedOn makes carriers of the variables a call on its own is made with
+// when it is given the parameter; a log keeps what it is given.
+func (f *detailFlow) passedOn(expr ast.Expr) {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || helpers.IsLoggerCall(call) || !helpers.MentionsAnyName(call, f.carriers) {
+		return
+	}
+	ast.Inspect(call, func(n ast.Node) bool {
+		if ident, ok := n.(*ast.Ident); ok && f.holders[ident.Name] {
+			f.carriers[ident.Name] = true
+		}
+		return true
+	})
 }
 
 // conditionAt5xx evaluates a condition knowing only that the status is 5xx.

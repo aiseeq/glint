@@ -373,6 +373,66 @@ func serve(w http.ResponseWriter, r *http.Request, err error) {
 	assert.Equal(t, []string{"api/server.go:19"}, projectFileLines(t, NewErrorDetailInAuthFailureResponseRule(), files))
 }
 
+// A helper that builds its text with calls of their own hands the details
+// over as much as one that returns them; a log keeps them.
+func TestErrorDetailResponseBuiltByCalls(t *testing.T) {
+	const helpersHead = `package httpx
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+func render(status int, message, details string) string {
+	`
+	const helpersTail = `
+}
+
+func Send(w http.ResponseWriter, status int, message, details string) {
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(render(status, message, details))
+}
+`
+	const server = `package api
+
+import (
+	"net/http"
+
+	"example.com/app/httpx"
+)
+
+func serve(w http.ResponseWriter, err error) {
+	httpx.Send(w, http.StatusBadGateway, "source unavailable", err.Error())
+}
+`
+	found := []string{"api/server.go:10"}
+	for name, tt := range map[string]struct {
+		body string
+		want []string
+	}{
+		"returned":                {"return details", found},
+		"builder":                 {"var b strings.Builder\n\tb.WriteString(details)\n\treturn b.String()", found},
+		"print to a builder":      {"var b strings.Builder\n\tfmt.Fprintf(&b, \"%s (%d)\", details, status)\n\treturn b.String()", found},
+		"values":                  {"v := url.Values{}\n\tv.Set(\"details\", details)\n\treturn v.Encode()", found},
+		"two builders":            {"var a, b strings.Builder\n\ta.WriteString(details)\n\tb.WriteString(a.String())\n\treturn b.String()", found},
+		"text of a builder":       {"var b strings.Builder\n\tb.WriteString(details)\n\ttext := b.String()\n\treturn text", found},
+		"builder in a branch":     {"var b strings.Builder\n\tif message != \"\" {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", found},
+		"print, then the message": {"var b strings.Builder\n\tfmt.Fprint(&b, details)\n\treturn fmt.Sprint(message)", nil},
+		"builder below 500":       {"var b strings.Builder\n\tb.WriteString(message)\n\tif status < 500 {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", nil},
+		"log":                     {"slog.Error(message, \"details\", details)\n\treturn message", nil},
+		"log of its own":          {"logger := slog.With(\"status\", status)\n\tlogger.Error(message, \"details\", details)\n\treturn message", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"httpx/helpers.go": helpersHead + tt.body + helpersTail, "api/server.go": server}
+			assert.ElementsMatch(t, tt.want, projectFileLines(t, NewErrorDetailIn5xxResponseRule(), files))
+		})
+	}
+}
+
 // A response type, named so or declared in a handler, carrying a debug
 // section; a debug switch of a config and a response without one are fine.
 func TestDebugFieldInResponse(t *testing.T) {

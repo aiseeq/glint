@@ -525,16 +525,18 @@ psql "${psql_args[@]}" -f schema.sql
 	}))
 }
 
-// The word psql in the text grep looks for or echo prints starts nothing; a
+// The word psql in the text grep looks for, echo prints or logger records starts nothing; a
 // here-string or a file after it is grep's own input.
 func TestPsqlInTheTextOfAnotherCommand(t *testing.T) {
-	assert.Equal(t, []string{"run.sh:1", "run.sh:2", "run.sh:3", "run.sh:4", "run.sh:5", "run.sh:6", "run.sh:9"}, patterntest.ShellFindings(t, "psql-script-without-on-error-stop", map[string]string{
+	assert.Equal(t, []string{"run.sh:1", "run.sh:10", "run.sh:2", "run.sh:3", "run.sh:4", "run.sh:5", "run.sh:6", "run.sh:9"}, patterntest.ShellFindings(t, "psql-script-without-on-error-stop", map[string]string{
 		"check.sh": `grep -q 'psql exit 23' <<< "$out" || fail "no exit code of the load: $out"
 if ! grep -q "psql failed" < "$log"; then exit 1; fi
 sudo grep -c psql < /etc/services
 echo "usage: psql -f schema.sql"
 printf '%s\n' "run psql < data.sql first"
 sed -n 1p "$log" | grep 'psql -f'
+logger 'usage: psql -f schema.sql'
+sudo logger -t load "psql -f schema.sql failed"
 `,
 		"run.sh": `sudo -u postgres psql -f schema.sql
 docker exec -i db psql -U app < data.sql
@@ -545,6 +547,7 @@ psql app <<EOF
 select 1;
 EOF
 grep psql <(psql -f schema.sql 2>&1)
+logger "loaded: $(psql -f schema.sql)"
 `,
 	}))
 }

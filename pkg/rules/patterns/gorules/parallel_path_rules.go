@@ -696,7 +696,7 @@ func persistenceMethod(scope patternkit.FuncScope, fn *types.Func) bool {
 	if helpers.IsWriteName(fn.Name()) {
 		return true
 	}
-	if !patternkit.IsDataAccessReceiver(patternkit.ShortTypeName(patternkit.NamedStruct(sig.Recv().Type()))) {
+	if !patternkit.IsStoreType(patternkit.NamedStruct(sig.Recv().Type())) {
 		return false
 	}
 	decl, ok := scope.Decls[fn.Origin()]

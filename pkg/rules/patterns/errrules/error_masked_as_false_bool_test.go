@@ -715,6 +715,121 @@ func (r *runner) light(name string) bool {
 			expectedCount: 1,
 		},
 		{
+			name: "whether there is an error written to stderr — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(stderr, "load failed:", err != nil)
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 1,
+		},
+		{
+			name: "whether the error is of a kind written to stderr — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintf(stderr, "load failed, gone: %v\\n", errors.Is(err, errGone))
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 1,
+		},
+		{
+			name: "whether there is an error handed to a log wrapper — flagged",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		a.warn("load failed", "failed", err != nil)
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 1,
+		},
+		{
+			name: "error written to stderr next to its kind",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(stderr, err, errors.Is(err, errGone))
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 0,
+		},
+		{
+			name: "error wrapped for stderr",
+			path: "/src/cmd/tool/history.go",
+			code: `package main
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+var errGone = errors.New("gone")
+func load(name string) (string, error) { return "", nil }
+func light(name string, a app, stderr io.Writer) bool {
+	h, err := load(name)
+	if err != nil {
+		fmt.Fprintln(stderr, fmt.Errorf("load %s: %w", name, err))
+		return false
+	}
+	return h != ""
+}
+type app struct{}
+func (app) warn(text string, args ...any) {}`,
+			expectedCount: 0,
+		},
+		{
 			name: "error written to stderr under a condition — flagged",
 			path: "/src/cmd/tool/history.go",
 			code: `package main

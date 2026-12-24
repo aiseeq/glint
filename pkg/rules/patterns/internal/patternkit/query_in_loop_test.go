@@ -2,6 +2,18 @@ package patternkit
 
 import "testing"
 
+func TestIsStoreType(t *testing.T) {
+	for name, want := range map[string]bool{
+		"example.com/app/storage.store": true, "example.com/app/postgres.repo": true, "example.com/app/db.repository": true,
+		"example.com/app/storage.OrderStore": true, "store": true,
+		"example.com/app/store.restore": false, "example.com/app/repo.Client": false, "example.com/store.v2/api.Client": false, "": false,
+	} {
+		if got := IsStoreType(name); got != want {
+			t.Errorf("IsStoreType(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestIsDataAccessReceiver(t *testing.T) {
 	for name, want := range map[string]bool{
 		"db": true, "ledgerDB": true, "repo": true, "walletRepo": true, "repository": true, "Repository": true,

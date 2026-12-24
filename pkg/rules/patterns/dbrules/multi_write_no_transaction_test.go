@@ -1296,6 +1296,168 @@ func (s *Service) Save(ctx context.Context) error {
 	}
 }
 
+// A SELECT in a store method named after a write does not make it a read:
+// whatever is handed the context and is not shown to read may write.
+func TestMultiWriteNoTransactionRule_SelectThenWrite(t *testing.T) {
+	const imports = "\"database/sql\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"time\""
+	const store = `
+type Pool struct{ *sql.DB }
+
+func (p *Pool) CopyFrom(ctx context.Context, table string, rows []any) (int64, error) { return 0, nil }
+func (p *Pool) NamedExecContext(ctx context.Context, q string, arg any) (sql.Result, error) { return nil, nil }
+
+var insertItem = fmt.Sprintf("INSERT INTO %%s DEFAULT VALUES RETURNING id", "items")
+
+type OrderRepo struct {
+	db     *Pool
+	low    *store
+	log    *auditLog
+	events publisher
+	clock  func(ctx context.Context) time.Time
+	hook   func(ctx context.Context) error
+}
+
+type publisher interface{ Append(ctx context.Context) error }
+
+type store struct{ db *sql.DB }
+
+func (s *store) addItem(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO items DEFAULT VALUES")
+	return err
+}
+
+type auditLog struct{ db *sql.DB }
+
+func (s *auditLog) Append(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO audit DEFAULT VALUES")
+	return err
+}
+
+func appendOutbox(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO outbox DEFAULT VALUES")
+	return err
+}
+
+func throughOutbox(ctx context.Context, db *sql.DB) error { return appendOutbox(ctx, db) }
+
+func attempt(ctx context.Context, db *sql.DB, left int) error {
+	if left == 0 {
+		return nil
+	}
+	return attempt(ctx, db, left-1)
+}
+
+func total(ctx context.Context, db *sql.DB) error {
+	var n int
+	return db.QueryRowContext(ctx, "SELECT sum(n) FROM items").Scan(&n)
+}
+
+func tenant(ctx context.Context) string { return fmt.Sprint(ctx.Value("tenant")) }
+
+func (r *OrderRepo) CreateOrder(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO orders DEFAULT VALUES")
+	return err
+}
+
+func (r *OrderRepo) CreateItems(ctx context.Context, rows []any) error {
+	var n int
+	if err := r.db.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&n); err != nil {
+		return err
+	}
+	%s
+}
+
+func Save(ctx context.Context, repo *OrderRepo, rows []any) error {
+	if err := repo.CreateOrder(ctx); err != nil {
+		return err
+	}
+	return repo.CreateItems(ctx, rows)
+}
+
+var _ = slog.InfoContext
+`
+	tests := []struct {
+		name, rest string
+		want       int
+	}{
+		{"INSERT text", `_, err := r.db.ExecContext(ctx, "INSERT INTO items DEFAULT VALUES"); return err`, 1},
+		{"bulk copy", `_, err := r.db.CopyFrom(ctx, "items", rows); return err`, 1},
+		{"package function", `return appendOutbox(ctx, r.db.DB)`, 1},
+		{"package function through another", `return throughOutbox(ctx, r.db.DB)`, 1},
+		{"type not named a store", `return r.log.Append(ctx)`, 1},
+		{"type named store", `return r.low.addItem(ctx)`, 1},
+		{"named exec of a variable", `_, err := r.db.NamedExecContext(ctx, insertItem, rows); return err`, 1},
+		{"query of a variable", `return r.db.QueryRowContext(ctx, insertItem).Scan(&n)`, 1},
+		{"interface of the project", `return r.events.Append(ctx)`, 1},
+		{"function value", `return r.hook(ctx)`, 1},
+		{"nothing more", `return nil`, 0},
+		{"log and a deadline", `ctx, cancel := context.WithTimeout(ctx, time.Second); defer cancel(); slog.InfoContext(ctx, "items", "n", n); return ctx.Err()`, 0},
+		{"package function that reads", `return total(ctx, r.db.DB)`, 0},
+		{"package function without a store", `fmt.Println(tenant(ctx)); return nil`, 0},
+		{"recursive package function that writes nothing", `return attempt(ctx, r.db.DB, 3)`, 0},
+		{"read in a transaction", `tx, err := r.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback(); return tx.QueryRowContext(ctx, "SELECT 1").Scan(&n)`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(store, tt.rest)
+			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), imports, body), tt.want)
+		})
+	}
+}
+
+// A type implements an interface with the methods of a type it embeds as
+// well. One that embeds the interface itself answers with another
+// implementation.
+func TestMultiWriteNoTransactionRule_EmbeddedImplementation(t *testing.T) {
+	const store = `
+type baseRepo struct{ db *sql.DB }
+
+func (r *baseRepo) CreateKey(ctx context.Context) error {
+	%s
+}
+
+type SQLRepo struct{ *baseRepo }
+
+func (r *SQLRepo) CreateOrder(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO orders DEFAULT VALUES")
+	return err
+}
+
+type DryRepo struct{ db *sql.DB }
+
+func (r *DryRepo) CreateKey(ctx context.Context) error {
+	var n int
+	return r.db.QueryRowContext(ctx, "SELECT count(*) FROM keys").Scan(&n)
+}
+func (r *DryRepo) CreateOrder(ctx context.Context) error { return nil }
+
+type tracedRepo struct{ orderRepo }
+
+type orderRepo interface {
+	CreateKey(ctx context.Context) error
+	CreateOrder(ctx context.Context) error
+}
+
+func Save(ctx context.Context, repo orderRepo) error {
+	if err := repo.CreateKey(ctx); err != nil {
+		return err
+	}
+	return repo.CreateOrder(ctx)
+}
+`
+	for name, tt := range map[string]struct {
+		body string
+		want int
+	}{
+		"the embedded type writes": {`_, err := r.db.ExecContext(ctx, "INSERT INTO keys DEFAULT VALUES"); return err`, 1},
+		"the embedded type reads":  {`var n int; return r.db.QueryRowContext(ctx, "SELECT 1 FROM keys").Scan(&n)`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), `"database/sql"`, fmt.Sprintf(store, tt.body)), tt.want)
+		})
+	}
+}
+
 // A store method named after a write that only runs a SELECT writes nothing.
 // Its body answers for it, be it called on the store or through an interface
 // every implementation of which only reads.

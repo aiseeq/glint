@@ -393,7 +393,7 @@ func (r *ErrorMaskedAsFalseBoolRule) hasLoggingCall(body *ast.BlockStmt, info *t
 // assigned anew is another error. A variable computed from the error does not
 // count: retry := isRetryable(err) keeps none of its text.
 func handsErrorToLogWrapper(body *ast.BlockStmt, info *types.Info, errName string, ret *ast.ReturnStmt) bool {
-	usesErr := func(expr ast.Expr) bool { return usesVariable(expr, errName) }
+	usesErr := func(expr ast.Expr) bool { return handsVariable(expr, errName, info) }
 	for _, stmt := range body.List {
 		if stmt.Pos() > ret.Pos() || rebindsVariable(stmt, errName) {
 			return false
@@ -440,17 +440,46 @@ func rebindsVariable(stmt ast.Stmt, name string) bool {
 	return found
 }
 
+// handsVariable reports a use of the variable in expr past what only asks
+// about it: err != nil and errors.Is(err, errGone) keep none of its text.
+func handsVariable(expr ast.Expr, name string, info *types.Info) bool {
+	return usesVariableOutside(expr, name, func(e ast.Expr) bool {
+		if info != nil {
+			if typ := info.TypeOf(e); typ != nil && typ != types.Typ[types.Invalid] {
+				basic, ok := typ.Underlying().(*types.Basic)
+				return ok && basic.Info()&types.IsBoolean != 0
+			}
+		}
+		switch e := e.(type) {
+		case *ast.BinaryExpr:
+			return e.Op != token.ADD
+		case *ast.CallExpr:
+			sel, ok := e.Fun.(*ast.SelectorExpr)
+			return ok && helpers.IsIdentNamed(sel.X, "errors") && (sel.Sel.Name == "Is" || sel.Sel.Name == "As")
+		}
+		return false
+	})
+}
+
 // usesVariable reports a use of the variable in expr. The name after a dot and
 // the key of a literal are fields, not the variable: res.err, attrs{err: "none"}.
 func usesVariable(expr ast.Expr, name string) bool {
+	return usesVariableOutside(expr, name, func(ast.Expr) bool { return false })
+}
+
+// usesVariableOutside is usesVariable without the parts of expr skip reports.
+func usesVariableOutside(expr ast.Expr, name string, skip func(ast.Expr) bool) bool {
 	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && skip(e) {
+			return false
+		}
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
-			found = found || usesVariable(node.X, name)
+			found = found || usesVariableOutside(node.X, name, skip)
 			return false
 		case *ast.KeyValueExpr:
-			found = found || usesVariable(node.Value, name)
+			found = found || usesVariableOutside(node.Value, name, skip)
 			return false
 		case *ast.Ident:
 			found = found || node.Name == name
