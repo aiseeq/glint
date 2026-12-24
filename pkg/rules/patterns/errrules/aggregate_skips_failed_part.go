@@ -339,7 +339,7 @@ func continuesOnly(body *ast.BlockStmt) bool {
 }
 
 // accumulates reports acc = append(acc, v...), acc = acc.Add(v) or acc += v
-// for a variable declared before the loop.
+// for a variable declared outside the loop.
 func accumulates(stmt ast.Stmt, values map[string]bool, loop ast.Node) bool {
 	assign, ok := stmt.(*ast.AssignStmt)
 	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || assign.Tok == token.DEFINE {

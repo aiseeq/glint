@@ -1479,6 +1479,56 @@ func Save(ctx context.Context, repo orderRepo) error {
 	}
 }
 
+// The Log of a logger a store embeds, and one that answers nothing, print; a Log
+// of the store that returns an error may keep its log in the database.
+func TestMultiWriteNoTransactionRule_LogOfStore(t *testing.T) {
+	const store = `
+type journal struct{}
+
+func (j *journal) Log(msg string) error { slog.Info(msg); return nil }
+
+type OrderRepo struct {
+	*journal
+	db *sql.DB
+}
+
+%s
+
+func (r *OrderRepo) CreateKey(ctx context.Context) error {
+	var n int
+	if err := r.db.QueryRowContext(ctx, "SELECT count(*) FROM keys").Scan(&n); err != nil {
+		return err
+	}
+	r.Log("counted")
+	return nil
+}
+
+func (r *OrderRepo) CreateOrder(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, "INSERT INTO orders DEFAULT VALUES")
+	return err
+}
+
+func Save(ctx context.Context, r *OrderRepo) error {
+	if err := r.CreateKey(ctx); err != nil {
+		return err
+	}
+	return r.CreateOrder(ctx)
+}
+`
+	for name, tt := range map[string]struct {
+		own  string
+		want int
+	}{
+		"embedded logger":     {"", 0},
+		"own, prints":         {`func (r *OrderRepo) Log(msg string) { slog.Info(msg) }`, 0},
+		"own, returns errors": {`func (r *OrderRepo) Log(msg string) error { _, err := r.db.Exec("INSERT INTO log VALUES ($1)", msg); return err }`, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), "\"database/sql\"\n\t\"log/slog\"", fmt.Sprintf(store, tt.own)), tt.want)
+		})
+	}
+}
+
 // A store method named after a write that only runs a SELECT writes nothing.
 // Its body answers for it, be it called on the store or through an interface
 // every implementation of which only reads.
