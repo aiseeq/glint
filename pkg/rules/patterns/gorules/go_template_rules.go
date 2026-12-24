@@ -1040,7 +1040,8 @@ func dedupeFindings(findings []projectFinding) []projectFinding {
 
 // HtmxSwapTargetRule detects an hx-get that swaps only the list of a page
 // while the count and the pagination of that list live outside the target:
-// after the request they still show the first load.
+// after the request they still show the first load. A count that a request of
+// its own reloads on the same events is not reported.
 type HtmxSwapTargetRule struct {
 	*rules.BaseRule
 }
@@ -1068,6 +1069,7 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 		return nil
 	}
 	text := string(ctx.Content)
+	var page *htmxTemplate
 	var violations []*core.Violation
 	for _, tag := range htmxGetTag.FindAllStringIndex(text, -1) {
 		open := text[tag[0]:tag[1]]
@@ -1079,9 +1081,16 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 		if start < 0 || !rendersList(text[start:end]) {
 			continue
 		}
+		var refresh *listRefresh
+		if trigger, ok := htmxAttributeValue(open, "hx-trigger"); ok {
+			if page == nil {
+				page = parseHtmxTemplate(text)
+			}
+			refresh = page.refreshOf(tag[0], trigger)
+		}
 		counter := ""
 		for _, c := range listCounter.FindAllStringSubmatchIndex(text, -1) {
-			if c[1] <= start || c[0] >= end {
+			if (c[1] <= start || c[0] >= end) && (refresh == nil || !refresh.covers(c[0])) {
 				counter = text[c[2]:c[3]]
 				break
 			}
@@ -1126,6 +1135,7 @@ type htmxHTMLTag struct {
 	name   string
 	attrs  string
 	start  int
+	end    int // after the closing tag, -1 when the file has none
 	parent int
 }
 
@@ -1147,15 +1157,15 @@ func (r *HtmxSelectInheritedByDescendantRequestRule) AnalyzeFile(ctx *core.FileC
 	for _, child := range tags {
 		if !htmxRequest.MatchString(child.attrs) ||
 			!hasHtmxAttribute(child.attrs, "hx-target") || hasHtmxAttribute(child.attrs, "hx-select") ||
-			disinheritsHtmxSelect(child.attrs) {
+			disinheritsHtmx(child.attrs, "hx-select") {
 			continue
 		}
 		for parentIndex := child.parent; parentIndex >= 0; parentIndex = tags[parentIndex].parent {
 			parent := tags[parentIndex]
-			if disinheritsHtmxSelect(parent.attrs) || hasHtmxAttribute(parent.attrs, "hx-select") {
+			if disinheritsHtmx(parent.attrs, "hx-select") || hasHtmxAttribute(parent.attrs, "hx-select") {
 				if hasHtmxAttribute(parent.attrs, "hx-select") &&
 					(hasHtmxAttribute(parent.attrs, "hx-get") || hasHtmxAttribute(parent.attrs, "hx-trigger")) &&
-					!disinheritsHtmxSelect(parent.attrs) && !reported[parentIndex] {
+					!disinheritsHtmx(parent.attrs, "hx-select") && !reported[parentIndex] {
 					line := strings.Count(text[:parent.start], "\n") + 1
 					reported[parentIndex] = true
 					if ctx.IsSuppressed(line, r.Name()) {
@@ -1185,6 +1195,7 @@ func parseHtmxHTMLTags(text string) []htmxHTMLTag {
 			for pos := len(stack) - 1; pos >= 0; pos-- {
 				idx := stack[pos]
 				if tags[idx].name == name {
+					tags[idx].end = match[1]
 					stack = stack[:pos]
 					break
 				}
@@ -1197,7 +1208,7 @@ func parseHtmxHTMLTags(text string) []htmxHTMLTag {
 		}
 		attrs := text[match[0]:match[1]]
 		idx := len(tags)
-		tags = append(tags, htmxHTMLTag{name: name, attrs: attrs, start: match[0], parent: parent})
+		tags = append(tags, htmxHTMLTag{name: name, attrs: attrs, start: match[0], end: -1, parent: parent})
 		if !void[name] && !strings.HasSuffix(strings.TrimSpace(attrs[:len(attrs)-1]), "/") {
 			stack = append(stack, idx)
 		}
@@ -1206,23 +1217,26 @@ func parseHtmxHTMLTags(text string) []htmxHTMLTag {
 }
 
 func hasHtmxAttribute(tag, name string) bool {
-	for _, attribute := range parseHtmxAttributes(tag) {
-		if strings.EqualFold(attribute.name, name) {
-			return true
-		}
-	}
-	return false
+	_, ok := htmxAttributeValue(tag, name)
+	return ok
 }
 
-func disinheritsHtmxSelect(tag string) bool {
+func htmxAttributeValue(tag, name string) (string, bool) {
 	for _, attribute := range parseHtmxAttributes(tag) {
-		if !strings.EqualFold(attribute.name, "hx-disinherit") {
-			continue
+		if strings.EqualFold(attribute.name, name) {
+			return attribute.value, true
 		}
-		for inherited := range strings.FieldsSeq(attribute.value) {
-			if inherited == "*" || inherited == "hx-select" {
-				return true
-			}
+	}
+	return "", false
+}
+
+// disinheritsHtmx reports an element whose descendants do not inherit the
+// attribute from it.
+func disinheritsHtmx(tag, name string) bool {
+	value, _ := htmxAttributeValue(tag, "hx-disinherit")
+	for inherited := range strings.FieldsSeq(value) {
+		if inherited == "*" || inherited == name {
+			return true
 		}
 	}
 	return false
