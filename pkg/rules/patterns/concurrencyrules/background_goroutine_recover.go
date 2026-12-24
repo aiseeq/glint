@@ -4,9 +4,11 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -106,7 +108,8 @@ func endSignal(info *types.Info, call *ast.CallExpr) types.Object {
 
 // waitsFor reports a receive from the channel or a Wait of the group signal,
 // anywhere in the function but the goroutine itself. A select with a default
-// only checks its channels and goes on.
+// only checks its channels and goes on, unless an endless loop repeats it
+// until the signal comes.
 func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal types.Object) bool {
 	waits := false
 	checks := make(map[ast.Node]bool)
@@ -115,6 +118,10 @@ func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal
 			return false
 		}
 		switch node := n.(type) {
+		case *ast.ForStmt:
+			waits = waits || node.Cond == nil && slices.ContainsFunc(node.Body.List, func(s ast.Stmt) bool { return leavesOn(info, s, signal) })
+		case *ast.RangeStmt:
+			waits = waits || usedVar(info, node.X) == signal
 		case *ast.SelectStmt:
 			for _, check := range nonBlockingChecks(node) {
 				checks[check] = true
@@ -129,6 +136,30 @@ func waitsFor(info *types.Info, starter *ast.BlockStmt, stmt *ast.GoStmt, signal
 		return !waits
 	})
 	return waits
+}
+
+// leavesOn reports a select that leaves the loop around it once the signal
+// comes. A plain break leaves only the select.
+func leavesOn(info *types.Info, stmt ast.Stmt, signal types.Object) bool {
+	sel, ok := stmt.(*ast.SelectStmt)
+	return ok && slices.ContainsFunc(sel.Body.List, func(s ast.Stmt) bool {
+		clause, ok := s.(*ast.CommClause)
+		if !ok || clause.Comm == nil || len(clause.Body) == 0 {
+			return false
+		}
+		switch last := clause.Body[len(clause.Body)-1].(type) {
+		case *ast.ReturnStmt:
+		case *ast.BranchStmt:
+			if last.Label == nil || last.Tok == token.CONTINUE {
+				return false
+			}
+		default:
+			return false
+		}
+		return helpers.ContainsNode[*ast.UnaryExpr](clause.Comm, func(receive *ast.UnaryExpr) bool {
+			return receive.Op == token.ARROW && usedVar(info, receive.X) == signal
+		})
+	})
 }
 
 // nonBlockingChecks returns the communications of a select with a default,

@@ -385,16 +385,30 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"text/tabwriter"
 )
 
-func render(status int, message, details string) string {
+func audit(target any, details string)  {}
+func requestID(r *http.Request) string { return r.Header.Get("X-Request-ID") }
+
+type page struct {
+	title string
+	buf   strings.Builder
+	seen  map[string]int
+}
+
+func (p *page) add(text string) { p.buf.WriteString(text) }
+
+var _ = tabwriter.NewWriter
+
+func (p *page) render(r *http.Request, status int, message, details string) string {
 	`
 	const helpersTail = `
 }
 
-func Send(w http.ResponseWriter, status int, message, details string) {
+func Send(w http.ResponseWriter, r *http.Request, status int, message, details string) {
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(render(status, message, details))
+	json.NewEncoder(w).Encode(new(page).render(r, status, message, details))
 }
 `
 	const server = `package api
@@ -405,8 +419,8 @@ import (
 	"example.com/app/httpx"
 )
 
-func serve(w http.ResponseWriter, err error) {
-	httpx.Send(w, http.StatusBadGateway, "source unavailable", err.Error())
+func serve(w http.ResponseWriter, r *http.Request, err error) {
+	httpx.Send(w, r, http.StatusBadGateway, "source unavailable", err.Error())
 }
 `
 	found := []string{"api/server.go:10"}
@@ -424,6 +438,15 @@ func serve(w http.ResponseWriter, err error) {
 		"print, then the message": {"var b strings.Builder\n\tfmt.Fprint(&b, details)\n\treturn fmt.Sprint(message)", nil},
 		"builder below 500":       {"var b strings.Builder\n\tb.WriteString(message)\n\tif status < 500 {\n\t\tb.WriteString(details)\n\t}\n\treturn b.String()", nil},
 		"log":                     {"slog.Error(message, \"details\", details)\n\treturn message", nil},
+		"encoder over a builder":  {"var b strings.Builder\n\tenc := json.NewEncoder(&b)\n\tenc.Encode(map[string]string{\"d\": details})\n\treturn b.String()", found},
+		"writer over a builder":   {"var b strings.Builder\n\ttw := tabwriter.NewWriter(&b, 0, 8, 1, ' ', 0)\n\tfmt.Fprint(tw, details)\n\ttw.Flush()\n\treturn b.String()", found},
+		"function over a builder": {"var b strings.Builder\n\tline := func(s string) { b.WriteString(s) }\n\tline(details)\n\treturn b.String()", found},
+		"field of the receiver":   {"p.buf.WriteString(details)\n\treturn p.buf.String()", found},
+		"method of the receiver":  {"p.add(details)\n\treturn p.buf.String()", found},
+		"another field":           {"p.seen[message]++\n\taudit(p.seen, details)\n\treturn p.title + message", nil},
+		"audit of the request":    {"audit(r, details)\n\treturn message + requestID(r)", nil},
+		"audit in a branch":       {"if status >= 500 {\n\t\taudit(r, details)\n\t}\n\treturn message + requestID(r)", nil},
+		"audit of the context":    {"ctx := r.Context()\n\taudit(ctx, details)\n\treturn message + fmt.Sprint(ctx.Value(\"id\"))", nil},
 		"log of its own":          {"logger := slog.With(\"status\", status)\n\tlogger.Error(message, \"details\", details)\n\treturn message", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

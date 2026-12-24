@@ -512,15 +512,15 @@ func (g *callGraph) onlyReads(call *ast.CallExpr, info *types.Info) bool {
 
 func (g *callGraph) bodyReads(method *types.Func) bool {
 	if g.proof == nil {
-		g.proof = &patternkit.ReadProof{Decls: g.decls, Loaded: make(map[*types.Package]bool)}
+		g.proof = &patternkit.ReadProof{Loaded: make(map[string]bool)}
 		for _, pkg := range g.project.Packages {
 			if pkg != nil && pkg.Package != nil {
-				g.proof.Loaded[pkg.Package.Types] = true
+				g.proof.Loaded[pkg.Package.PkgPath] = true
 			}
 		}
 	}
 	decl, ok := g.decls[method]
-	return ok && g.proof.OnlyReads(decl, patternkit.NamedStruct(method.Signature().Recv().Type()))
+	return ok && g.proof.OnlyReads(decl)
 }
 
 // everyImplementationReads looks at the types with a method of this name,

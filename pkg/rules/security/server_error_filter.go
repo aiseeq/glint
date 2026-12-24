@@ -3,6 +3,7 @@ package security
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"slices"
 	"strconv"
 
@@ -74,12 +75,16 @@ func newServerErrorFilter(fn *ast.FuncDecl) serverErrorFilter {
 	}
 	var filter serverErrorFilter
 	holders, results := holdersOf(fn)
+	receiver := ""
+	if fn.Recv != nil && len(fn.Recv.List) == 1 && len(fn.Recv.List[0].Names) == 1 {
+		receiver = fn.Recv.List[0].Names[0].Name
+	}
 	for _, field := range fn.Type.Params.List {
 		for _, name := range field.Names {
 			if name.Name == status {
 				filter.status = len(filter.withheld)
 			}
-			flow := detailFlow{status: status, holders: holders, results: results, carriers: map[string]bool{name.Name: true}}
+			flow := detailFlow{status: status, receiver: receiver, holders: holders, results: results, carriers: map[string]bool{name.Name: true}}
 			returned, _ := flow.returned(fn.Body.List)
 			filter.withheld = append(filter.withheld, !returned)
 		}
@@ -118,9 +123,10 @@ func statusParameter(fn *ast.FuncDecl) string {
 
 // detailFlow follows one parameter through a function answering with a 5xx.
 type detailFlow struct {
-	status string
-	// holders are the variables of the function a call can write into.
-	holders map[string]bool
+	status, receiver string
+	// holders are the variables of the function a call can write into, each
+	// with the ones it was made with (enc := json.NewEncoder(&buf)).
+	holders map[string]map[string]bool
 	// results are the named results.
 	results []string
 	// carriers hold the parameter: itself and the holders a call put it in.
@@ -128,39 +134,65 @@ type detailFlow struct {
 }
 
 // holdersOf returns the variables of a function besides the parameters whose
-// type keeps what a call is given to itself (string, int, bool).
-func holdersOf(fn *ast.FuncDecl) (holders map[string]bool, results []string) {
-	holders = make(map[string]bool)
+// type keeps what a call is given to itself: a string, a number, a request.
+func holdersOf(fn *ast.FuncDecl) (holders map[string]map[string]bool, results []string) {
+	holders = make(map[string]map[string]bool)
+	kept := make(map[string]bool)
 	for _, field := range fn.Type.Params.List {
-		if ident, ok := field.Type.(*ast.Ident); ok && (ident.Name == "string" || ident.Name == "int" || ident.Name == "bool") {
-			continue
-		}
 		for _, name := range field.Names {
-			holders[name.Name] = true
+			switch types.ExprString(field.Type) {
+			case "string", "int", "bool", "context.Context", "*http.Request":
+				kept[name.Name] = true
+			default:
+				holders[name.Name] = make(map[string]bool)
+			}
 		}
 	}
 	for _, field := range fn.Type.Results.List {
 		for _, name := range field.Names {
-			holders[name.Name] = true
+			holders[name.Name] = make(map[string]bool)
 			results = append(results, name.Name)
 		}
 	}
+	madeOf := make(map[string][]ast.Expr)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE {
-					holders[ident.Name] = true
+				if ident, ok := lhs.(*ast.Ident); ok && n.Tok == token.DEFINE && !kept[ident.Name] && !makesContext(n.Rhs) {
+					holders[ident.Name] = make(map[string]bool)
+					madeOf[ident.Name] = append(madeOf[ident.Name], n.Rhs...)
 				}
 			}
 		case *ast.ValueSpec:
 			for _, name := range n.Names {
-				holders[name.Name] = true
+				holders[name.Name] = make(map[string]bool)
+				madeOf[name.Name] = append(madeOf[name.Name], n.Values...)
 			}
 		}
 		return true
 	})
+	for name, values := range madeOf {
+		for _, value := range values {
+			ast.Inspect(value, func(n ast.Node) bool {
+				if source, ok := n.(*ast.Ident); ok && holders[source.Name] != nil {
+					holders[name][source.Name], holders[source.Name][name] = true, true
+				}
+				return true
+			})
+		}
+	}
 	return holders, results
+}
+
+// makesContext reports r.Context() and the functions of package context.
+func makesContext(values []ast.Expr) bool {
+	call, ok := ast.Unparen(values[0]).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && (sel.Sel.Name == "Context" || helpers.IsIdentNamed(sel.X, "context"))
 }
 
 // returned reports whether the statements may hand the parameter to the
@@ -214,18 +246,41 @@ func (f *detailFlow) returned(stmts []ast.Stmt) (returned, ends bool) {
 }
 
 // passedOn makes carriers of the variables a call on its own is made with
-// when it is given the parameter; a log keeps what it is given.
+// when it is given the parameter; a log keeps what it is given. Of the
+// receiver it is the field the call uses (p.buf.WriteString(details)), or the
+// whole of it for a method of its own.
 func (f *detailFlow) passedOn(expr ast.Expr) {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
 	if !ok || helpers.IsLoggerCall(call) || !helpers.MentionsAnyName(call, f.carriers) {
 		return
 	}
 	ast.Inspect(call, func(n ast.Node) bool {
-		if ident, ok := n.(*ast.Ident); ok && f.holders[ident.Name] {
-			f.carriers[ident.Name] = true
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if f.receiver != "" && helpers.IsIdentNamed(n.X, f.receiver) {
+				if n == call.Fun {
+					f.carriers[f.receiver] = true
+				} else {
+					f.carriers[n.Sel.Name] = true
+				}
+			}
+		case *ast.Ident:
+			f.carry(n.Name)
 		}
 		return true
 	})
+}
+
+// carry marks a holder and the ones it shares its contents with.
+func (f *detailFlow) carry(name string) {
+	shared, ok := f.holders[name]
+	if !ok || f.carriers[name] {
+		return
+	}
+	f.carriers[name] = true
+	for other := range shared {
+		f.carry(other)
+	}
 }
 
 // conditionAt5xx evaluates a condition knowing only that the status is 5xx.

@@ -5,7 +5,7 @@ import "testing"
 func TestIsStoreType(t *testing.T) {
 	for name, want := range map[string]bool{
 		"example.com/app/storage.store": true, "example.com/app/postgres.repo": true, "example.com/app/db.repository": true,
-		"example.com/app/storage.OrderStore": true, "store": true,
+		"example.com/app/storage.OrderStore": true, "store": true, "example.com/app/storage.Repository[example.com/app/model.Order]": true,
 		"example.com/app/store.restore": false, "example.com/app/repo.Client": false, "example.com/store.v2/api.Client": false, "": false,
 	} {
 		if got := IsStoreType(name); got != want {

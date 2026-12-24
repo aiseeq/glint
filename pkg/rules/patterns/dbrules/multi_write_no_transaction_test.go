@@ -1315,9 +1315,21 @@ type OrderRepo struct {
 	events publisher
 	clock  func(ctx context.Context) time.Time
 	hook   func(ctx context.Context) error
+	stmt   *sql.Stmt
+	insert string
+	reader querier
 }
 
-type publisher interface{ Append(ctx context.Context) error }
+var queries = map[string]string{"insert": "INSERT INTO items DEFAULT VALUES RETURNING id"}
+
+type querier interface {
+	QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
+}
+
+type publisher interface {
+	Append(ctx context.Context) error
+	Publish(name string) error
+}
 
 type store struct{ db *sql.DB }
 
@@ -1338,21 +1350,12 @@ func appendOutbox(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-func throughOutbox(ctx context.Context, db *sql.DB) error { return appendOutbox(ctx, db) }
-
-func attempt(ctx context.Context, db *sql.DB, left int) error {
-	if left == 0 {
-		return nil
-	}
-	return attempt(ctx, db, left-1)
-}
+func (s *store) GetOrAdd(ctx context.Context) error { return s.addItem(ctx) }
 
 func total(ctx context.Context, db *sql.DB) error {
 	var n int
 	return db.QueryRowContext(ctx, "SELECT sum(n) FROM items").Scan(&n)
 }
-
-func tenant(ctx context.Context) string { return fmt.Sprint(ctx.Value("tenant")) }
 
 func (r *OrderRepo) CreateOrder(ctx context.Context) error {
 	_, err := r.db.ExecContext(ctx, "INSERT INTO orders DEFAULT VALUES")
@@ -1383,7 +1386,14 @@ var _ = slog.InfoContext
 		{"INSERT text", `_, err := r.db.ExecContext(ctx, "INSERT INTO items DEFAULT VALUES"); return err`, 1},
 		{"bulk copy", `_, err := r.db.CopyFrom(ctx, "items", rows); return err`, 1},
 		{"package function", `return appendOutbox(ctx, r.db.DB)`, 1},
-		{"package function through another", `return throughOutbox(ctx, r.db.DB)`, 1},
+		{"read by name that writes", `return r.low.GetOrAdd(ctx)`, 1},
+		{"query kept in a map", `return r.db.QueryRowContext(ctx, queries["insert"]).Scan(&n)`, 1},
+		{"query kept in a field", `return r.db.QueryRowContext(ctx, r.insert).Scan(&n)`, 1},
+		{"query kept in a field, no context", `return r.db.QueryRow(r.insert).Scan(&n)`, 1},
+		{"query put in a variable", `q := "SELECT 1"; if n > 0 { q = r.insert }; return r.db.QueryRowContext(ctx, q).Scan(&n)`, 1},
+		{"prepared statement", `return r.stmt.QueryRowContext(ctx, 1).Scan(&n)`, 1},
+		{"interface of the project, no context", `return r.events.Publish("items")`, 1},
+		{"package function, even one that reads", `return total(ctx, r.db.DB)`, 1},
 		{"type not named a store", `return r.log.Append(ctx)`, 1},
 		{"type named store", `return r.low.addItem(ctx)`, 1},
 		{"named exec of a variable", `_, err := r.db.NamedExecContext(ctx, insertItem, rows); return err`, 1},
@@ -1392,9 +1402,9 @@ var _ = slog.InfoContext
 		{"function value", `return r.hook(ctx)`, 1},
 		{"nothing more", `return nil`, 0},
 		{"log and a deadline", `ctx, cancel := context.WithTimeout(ctx, time.Second); defer cancel(); slog.InfoContext(ctx, "items", "n", n); return ctx.Err()`, 0},
-		{"package function that reads", `return total(ctx, r.db.DB)`, 0},
-		{"package function without a store", `fmt.Println(tenant(ctx)); return nil`, 0},
-		{"recursive package function that writes nothing", `return attempt(ctx, r.db.DB, 3)`, 0},
+		{"another SELECT in a variable", `const table = "items"; q := "SELECT max(n) FROM " + table; return r.db.QueryRowContext(ctx, q).Scan(&n)`, 0},
+		{"interface that runs a SELECT", `return r.reader.QueryRowContext(ctx, "SELECT 1").Scan(&n)`, 0},
+		{"error of the read", `if n < 0 { return fmt.Errorf("items: %%d %%s", n, ctx.Err().Error()) }; return nil`, 0},
 		{"read in a transaction", `tx, err := r.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback(); return tx.QueryRowContext(ctx, "SELECT 1").Scan(&n)`, 0},
 	}
 	for _, tt := range tests {

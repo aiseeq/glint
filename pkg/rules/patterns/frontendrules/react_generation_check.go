@@ -2,6 +2,7 @@ package frontendrules
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
@@ -61,7 +62,7 @@ func generationChecks(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRang
 		}
 		call := regexp.QuoteMeta(name) + `\s*\(\s*\)`
 		checks = append(checks, &generationCheck{
-			leaves:   regexp.MustCompile(`\bif\s*\(\s*(?:!\s*` + call + `|` + call + `\s*(?:===?\s*false|!==?\s*true)\b)\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
+			leaves:   regexp.MustCompile(`\bif\s*\(\s*(?:!\s*` + call + `|` + call + `\s*(?:===?\s*false|!==?\s*true)\b|(?:false\s*===?|true\s*!==?)\s*` + call + `)\s*(?:\|\|[^{};&]*)?\)\s*\{?\s*return\b`),
 			holds:    regexp.MustCompile(`(?:^|[^\w$.])` + call),
 			negated:  regexp.MustCompile(`!\s*` + call + `|` + call + `\s*[=!]=|[=!]=\s*` + call),
 			call:     name + "()",
@@ -103,14 +104,41 @@ func checkedBefore(f patternkit.JsFlat, start, pos int, checks []*generationChec
 
 // asserts reports a condition true only while the check holds.
 func (c *generationCheck) asserts(cond string) bool {
-	cond = c.affirmed.ReplaceAllLiteralString(cond, c.call)
+	cond = c.withoutOtherGroups(c.affirmed.ReplaceAllLiteralString(cond, c.call))
 	return c.holds.MatchString(cond) && !c.negated.MatchString(cond) && !jsAlternative.MatchString(cond)
 }
 
+// withoutOtherGroups empties the parentheses that do not hold the check: what
+// is negated or alternative within them says nothing about it.
+func (c *generationCheck) withoutOtherGroups(cond string) string {
+	var out strings.Builder
+	for i := 0; i < len(cond); i++ {
+		out.WriteByte(cond[i])
+		if cond[i] != '(' {
+			continue
+		}
+		depth, end := 1, i+1
+		for ; end < len(cond) && depth > 0; end++ {
+			switch cond[end] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		}
+		if depth == 0 && !c.holds.MatchString(cond[i:end]) {
+			i = end - 1
+			out.WriteByte(')')
+		}
+	}
+	return out.String()
+}
+
 var (
-	jsAlternative = regexp.MustCompile(`\|\||\?|!\s*\(`)
+	// jsAlternative matches || and ?, and a negated group that holds something.
+	jsAlternative = regexp.MustCompile(`\|\||\?|!\s*[\w$.]*\s*\(\s*[^)\s]`)
 	// jsLastCondition matches the condition of if (isCurrent()) before a statement.
-	jsLastCondition = regexp.MustCompile(`\bif\s*\(([^{};|]*)\)\s*$`)
+	jsLastCondition = regexp.MustCompile(`\bif\s*\(([^{};]*)\)\s*$`)
 	jsCalleeTail    = regexp.MustCompile(`[A-Za-z_$][\w$]*\s*$`)
 )
 

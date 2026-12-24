@@ -1181,6 +1181,7 @@ var (
 func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Violation {
 	setsOnErrorStop := strings.Contains(strings.Join(src.Ctx.Lines, "\n"), "ON_ERROR_STOP")
 	commandVars := psqlCommandVariables(src)
+	funcs := src.Functions()
 	reportedVars := make(map[string]bool)
 	var out []*core.Violation
 	for _, l := range src.Lines {
@@ -1197,7 +1198,7 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 				}
 				continue
 			}
-			at := startedPsql(seg.Text)
+			at := startedPsql(seg.Text, funcs)
 			if at == nil {
 				continue
 			}
@@ -1219,9 +1220,9 @@ func checkPsqlOnErrorStop(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 
 // startedPsql locates the first psql of the text that is a command, not the
 // text of another one: the second in grep psql <(psql -f x.sql).
-func startedPsql(text string) []int {
+func startedPsql(text string, funcs map[string]patternkit.ShellFunc) []int {
 	for _, at := range psqlCommand.FindAllStringIndex(text, -1) {
-		if !textArgument(text, at[0]+strings.Index(text[at[0]:], "psql")) {
+		if !textArgument(text, at[0]+strings.Index(text[at[0]:], "psql"), funcs) {
 			return at
 		}
 	}
@@ -1231,8 +1232,9 @@ func startedPsql(text string) []int {
 // textArgument reports an offset inside an argument of a command that only
 // searches for the text or prints it: grep 'psql exit' <<< "$out". A command
 // substitution within the argument runs, and so may a text printed into a
-// pipe (echo "psql -f x.sql" | ssh host bash).
-func textArgument(text string, offset int) bool {
+// pipe (echo "psql -f x.sql" | ssh host bash). A function of the script
+// under such a name may run it too.
+func textArgument(text string, offset int, funcs map[string]patternkit.ShellFunc) bool {
 	command := patternkit.CommandPrefix.ReplaceAllString(text, "")
 	file := parseShellUnit(command)
 	if file == nil {
@@ -1262,7 +1264,11 @@ func textArgument(text string, offset int) bool {
 	if innermost == nil {
 		return false
 	}
-	switch wrappedCommand(innermost.Args) {
+	name := wrappedCommand(innermost.Args)
+	if _, own := funcs[name]; own {
+		return false
+	}
+	switch name {
 	case "grep", "egrep", "fgrep", "zgrep", "rg", "logger":
 		return true
 	case "echo", "printf":

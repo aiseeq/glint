@@ -3,6 +3,7 @@ package patternkit
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"regexp"
 	"slices"
@@ -35,8 +36,9 @@ func ShortTypeName(name string) string {
 }
 
 // IsStoreType reports a type, named with its package, that is a store by its
-// own name: example.com/app/storage.store.
+// own name: example.com/app/storage.store, storage.Repository[int].
 func IsStoreType(name string) bool {
+	name, _, _ = strings.Cut(name, "[")
 	return IsDataAccessReceiver(name[strings.LastIndex(name, ".")+1:])
 }
 
@@ -93,26 +95,23 @@ func OnlyReads(decls map[*types.Func]TypedFuncDecl, decl TypedFuncDecl, recv str
 }
 
 // ReadProof answers for the methods named after a write that only read. The
-// name speaks for a write, so whatever may write and is not shown to read
-// leaves the method a write.
+// name speaks for a write, so the body has to show the opposite by itself:
+// what it hands to other functions of the project is out of sight, and the
+// method stays a write.
 type ReadProof struct {
-	Decls map[*types.Func]TypedFuncDecl
-	// Loaded holds the packages with source: what their interfaces do is not
-	// known from the name of the library they come from.
-	Loaded map[*types.Package]bool
-	// writers are the loaded functions examined so far: true, if one may
-	// write. One still being examined adds nothing to its own calls.
-	writers map[*types.Func]bool
+	// Loaded holds the paths of the packages with source.
+	Loaded map[string]bool
 }
 
-// OnlyReads is the function of the same name for a method named after a
+// OnlyReads reports a body that shows a SELECT and makes no call that may
 // write. A SELECT may do the writing in a database function
 // (SELECT create_order($1), nextval), so its texts call none but the built-in
-// functions that only compute, and every loaded function it calls is held to
-// the same.
-func (p *ReadProof) OnlyReads(decl TypedFuncDecl, recv string) bool {
-	reads, _ := bodySQL(decl, computesOnly)
-	return reads && !p.mayWrite(decl, recv)
+// functions that only compute.
+func (p *ReadProof) OnlyReads(decl TypedFuncDecl) bool {
+	reads, writes := bodySQL(decl, computesOnly)
+	return reads && !writes && !helpers.ContainsNode[*ast.CallExpr](decl.Decl.Body, func(call *ast.CallExpr) bool {
+		return p.mayWrite(decl, call)
+	})
 }
 
 // computesOnly reports SQL that calls no function that may write.
@@ -125,64 +124,90 @@ func computesOnly(sql string) bool {
 	return true
 }
 
-func (p *ReadProof) mayWrite(decl TypedFuncDecl, recv string) bool {
-	if _, writes := bodySQL(decl, computesOnly); writes {
+// txControl matches the calls around the statements of a transaction.
+var txControl = regexp.MustCompile(`^(?:Begin|Commit|Rollback)`)
+
+// mayWrite reports a call that is not seen to be harmless: a query whose SQL
+// is not in the body, a function of the project, a function value, a library
+// call that is handed the context.
+func (p *ReadProof) mayWrite(decl TypedFuncDecl, call *ast.CallExpr) bool {
+	if kind := decl.Info.Types[call.Fun]; kind.IsType() || kind.IsBuiltin() || helpers.IsLoggerCallTyped(call, decl.Info) {
+		return false
+	}
+	if _, literal := ast.Unparen(call.Fun).(*ast.FuncLit); literal || IsNamedType(decl.Info.TypeOf(call.Fun), "context", "CancelFunc") {
+		return false // the calls of a literal are looked at as well
+	}
+	callee := helpers.CalledFunc(call, decl.Info)
+	if callee == nil || namedAsWrite(call) {
 		return true
 	}
-	writes := false
+	recv := callee.Signature().Recv()
+	reads := isReadName(callee.Name())
+	if slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return showsStatement(decl, arg) }) {
+		return !reads && (recv == nil || !types.IsInterface(recv.Type()))
+	}
+	switch pkg := callee.Pkg(); {
+	case pkg == nil || pkg.Path() == "context": // error.Error, context.WithTimeout
+		return false
+	case p.Loaded[pkg.Path()]:
+		return true
+	}
+	if txControl.MatchString(callee.Name()) {
+		return false
+	}
+	return reads && recv != nil || slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return IsContextArg(decl.Info.TypeOf(arg)) })
+}
+
+// showsStatement reports an argument whose SQL is in sight: a constant, or a
+// variable of the function that only constants are assigned to. bodySQL has
+// read the text itself.
+func showsStatement(decl TypedFuncDecl, arg ast.Expr) bool {
+	constantSQL := func(expr ast.Expr) bool {
+		value := decl.Info.Types[expr].Value
+		return value != nil && value.Kind() == constant.String && sqlStatement.MatchString(constant.StringVal(value))
+	}
+	if constantSQL(arg) {
+		return true
+	}
+	ident, ok := ast.Unparen(arg).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	variable, ok := decl.Info.Uses[ident].(*types.Var)
+	if !ok {
+		return false
+	}
+	shown, hidden := false, false
+	assigned := func(target ast.Expr, values []ast.Expr, i, targets int) {
+		if name, ok := ast.Unparen(target).(*ast.Ident); !ok || decl.Info.ObjectOf(name) != variable {
+			return
+		}
+		if len(values) == targets && constantSQL(values[i]) {
+			shown = true
+		} else {
+			hidden = true
+		}
+	}
 	ast.Inspect(decl.Decl.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.CallExpr:
-			writes = writes || namedAsWrite(n) || callsMethodOf(p.Decls, decl.Info, n, recv) || p.calleeMayWrite(n, decl.Info)
-		case *ast.Ident:
-			writes = writes || packageText(decl.Info.Uses[n])
-		}
-		return !writes
-	})
-	return writes
-}
-
-// calleeMayWrite looks into a loaded callee. One without a body is a function
-// value or a method of a project's interface: handed the context, it may do
-// anything unless it logs or is named a read.
-func (p *ReadProof) calleeMayWrite(call *ast.CallExpr, info *types.Info) bool {
-	callee := helpers.CalledFunc(call, info)
-	if callee != nil {
-		callee = callee.Origin()
-		if decl, loaded := p.Decls[callee]; loaded {
-			if storeRead(callee) {
-				return false
+		case *ast.AssignStmt:
+			for i, target := range n.Lhs {
+				assigned(target, n.Rhs, i, len(n.Lhs))
 			}
-			writes, known := p.writers[callee]
-			if !known {
-				if p.writers == nil {
-					p.writers = make(map[*types.Func]bool)
+		case *ast.ValueSpec:
+			for i, name := range n.Names {
+				if len(n.Values) > 0 {
+					assigned(name, n.Values, i, len(n.Names))
 				}
-				p.writers[callee] = false
-				writes = p.mayWrite(decl, "")
-				p.writers[callee] = writes
 			}
-			return writes
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				assigned(n.X, nil, 0, 1)
+			}
 		}
-		if !p.Loaded[callee.Pkg()] || isReadName(callee.Name()) {
-			return false
-		}
-	}
-	if _, literal := ast.Unparen(call.Fun).(*ast.FuncLit); literal || helpers.IsLoggerCallTyped(call, info) {
-		return false
-	}
-	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return IsContextArg(info.TypeOf(arg)) })
-}
-
-// packageText reports a string variable of a package: SQL kept in one is out
-// of sight.
-func packageText(obj types.Object) bool {
-	v, ok := obj.(*types.Var)
-	if !ok || !IsPackageLevelVar(v) {
-		return false
-	}
-	basic, ok := v.Type().Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsString != 0
+		return true
+	})
+	return shown && !hidden
 }
 
 // namedAsWrite reports a call whose name says it writes.
@@ -240,11 +265,6 @@ func callsMethodOf(decls map[*types.Func]TypedFuncDecl, info *types.Info, call *
 	}
 	_, loaded := decls[callee.Origin()]
 	return loaded && IsStoreType(owner) && !isReadName(callee.Name())
-}
-
-// storeRead reports a store's method named a read.
-func storeRead(method *types.Func) bool {
-	return IsStoreType(receiverStruct(method)) && isReadName(method.Name())
 }
 
 // receiverStruct names the struct a method belongs to, "" for a function.
