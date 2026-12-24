@@ -1,6 +1,7 @@
 package frontendrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,4 +95,59 @@ func TestReactEffectAsyncWithoutCleanupLoaderTemplateURL(t *testing.T) {
 }
 `
 	assert.Equal(t, []int{7}, reportedLines(t, NewReactEffectAsyncWithoutCleanupRule(), "app/invoice/page.tsx", source))
+}
+
+// A hook of the project keeps the generation of the selection and hands out a
+// check of it; its own cleanup retires the old one. A loader that asks the
+// check before every state write after an await drops the late answer itself.
+func TestReactEffectAsyncWithoutCleanupGenerationHook(t *testing.T) {
+	const page = `export default function Page() {
+  const [rows, setRows] = useState([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const isCurrent = useGeneration(selectedId)
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const found = await api.list(selectedId)
+      if (!isCurrent()) return
+      setRows(found)
+    } catch (err) {
+      if (!isCurrent()) return
+      setError(String(err))
+    } finally {
+      if (isCurrent()) setLoading(false)
+    }
+  }, [selectedId, isCurrent])
+  useEffect(() => { void load() }, [load])
+  return null
+}
+`
+	tests := []struct {
+		name, old, new string
+		want           []int
+	}{
+		{name: "every write is behind the check"},
+		{name: "blocks and further conditions", old: "if (isCurrent()) setLoading(false)", new: "if (mode && isCurrent()) { setLoading(false) }"},
+		{name: "a check that also returns on no rows", old: "if (!isCurrent()) return\n      setRows", new: "if (!isCurrent() || !found) { return }\n      setRows"},
+		{name: "catch writes without it", old: "      if (!isCurrent()) return\n      setError", new: "\n      setError", want: []int{19}},
+		{name: "finally writes without it", old: "if (isCurrent()) setLoading(false)", new: "setLoading(false)", want: []int{19}},
+		{name: "either condition lets the write through", old: "if (isCurrent()) setLoading(false)", new: "if (mode || isCurrent()) setLoading(false)", want: []int{19}},
+		{name: "another await after the check", old: "setRows(found)", new: "setRows(await api.details(found))", want: []int{19}},
+		{name: "another load after the check", old: "setRows(found)", new: "const more = await api.details(found)\n      setRows(more)", want: []int{20}},
+		{name: "a check in another block", old: "if (!isCurrent()) return\n      setRows", new: "if (mode) { if (!isCurrent()) return }\n      setRows", want: []int{19}},
+		{name: "a plain function", old: "= useGeneration(selectedId)", new: "= () => selectedId === shown", want: []int{19}},
+		{name: "a callback of the component", old: "= useGeneration(selectedId)", new: "= useCallback(() => true, [])", want: []int{19}},
+		{name: "not a dependency of the loader", old: "[selectedId, isCurrent]", new: "[selectedId]", want: []int{19}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, page, tt.old)
+			source := strings.Replace(page, tt.old, tt.new, 1)
+			if tt.old == "" {
+				source = page
+			}
+			assert.ElementsMatch(t, tt.want, reportedLines(t, NewReactEffectAsyncWithoutCleanupRule(), "app/page.tsx", source))
+		})
+	}
 }

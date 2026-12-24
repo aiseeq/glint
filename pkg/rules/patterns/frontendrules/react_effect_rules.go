@@ -103,11 +103,11 @@ func runsOnce(f patternkit.JsFlat, deps patternkit.JsSpanRange) bool {
 }
 
 // setsAfterLoad reports an effect body, starting at start, that calls the
-// setter once a load answered.
-func setsAfterLoad(f patternkit.JsFlat, scope, start int, body, setter string) bool {
+// setter once a load answered with none of the checks before it.
+func setsAfterLoad(f patternkit.JsFlat, scope, start int, body, setter string, checks []*generationCheck) bool {
 	call := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(setter) + `\s*\(`)
 	for _, c := range call.FindAllStringIndex(body, -1) {
-		if calledAfterLoad(f, scope, start+c[0]) {
+		if pos := start + c[0]; calledAfterLoad(f, scope, pos) && !checkedBefore(f, start, c[1]+start-1, checks) {
 			return true
 		}
 	}
@@ -141,17 +141,18 @@ func (r *ReactEffectAsyncWithoutCleanupRule) AnalyzeFile(ctx *core.FileContext) 
 		scope, setter := f.EnclosingBrace(m[0]), ""
 		// The load is the effect's own, or that of a useCallback loader of
 		// the component the effect calls.
-		loads := []patternkit.JsSpanRange{args[0]}
+		loads := []effectLoad{{fn: args[0], deps: args[len(args)-1]}}
 		if !jsAsyncWork.MatchString(body) {
 			loads = callbackLoaders(f, scope, body)
 		}
 		for _, load := range loads {
-			loadBody := f.Code[load.Start:load.End]
-			if load != args[0] && jsLoaderGuard.MatchString(loadBody) {
+			loadBody := f.Code[load.fn.Start:load.fn.End]
+			checks := generationChecks(f, scope, load.deps)
+			if load.fn != args[0] && jsLoaderGuard.MatchString(loadBody) {
 				continue
 			}
 			for _, pair := range pairs {
-				if name := f.Code[pair[4]:pair[5]]; f.EnclosingBrace(pair[0]) == scope && setsAfterLoad(f, scope, load.Start, loadBody, name) {
+				if name := f.Code[pair[4]:pair[5]]; f.EnclosingBrace(pair[0]) == scope && setsAfterLoad(f, scope, load.fn.Start, loadBody, name, checks) {
 					setter = name
 					break
 				}
@@ -519,8 +520,8 @@ func loadersRunOnce(f patternkit.JsFlat, scope int, deps patternkit.JsSpanRange)
 // loadData() }, [loadData]) loads through them. A loader whose dependencies
 // never change, called with no arguments, asks the same thing every time: a
 // late answer is not one for another key.
-func callbackLoaders(f patternkit.JsFlat, scope int, body string) []patternkit.JsSpanRange {
-	var loads []patternkit.JsSpanRange
+func callbackLoaders(f patternkit.JsFlat, scope int, body string) []effectLoad {
+	var loads []effectLoad
 	seen := make(map[string]bool)
 	for _, call := range jsCallName.FindAllStringSubmatch(body, -1) {
 		name, noArgs := call[1], call[2] != ""
@@ -536,7 +537,7 @@ func callbackLoaders(f patternkit.JsFlat, scope int, body string) []patternkit.J
 		if len(args) == 0 || (noArgs && len(args) >= 2 && runsOnce(f, args[len(args)-1])) || !loaderReadsDeps(f, args) {
 			continue
 		}
-		loads = append(loads, args[0])
+		loads = append(loads, effectLoad{fn: args[0], deps: args[len(args)-1]})
 	}
 	return loads
 }
