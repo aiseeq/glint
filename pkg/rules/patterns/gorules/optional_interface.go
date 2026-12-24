@@ -181,12 +181,7 @@ func newValueFlow(prog *ssa.Program) *valueFlow {
 		memo:    make(map[ssa.Value]heldTypes),
 		busy:    make(map[ssa.Value]bool),
 	}
-	for fn := range ssautil.AllFunctions(prog) {
-		flow.functions = append(flow.functions, fn)
-	}
-	slices.SortFunc(flow.functions, func(a, b *ssa.Function) int {
-		return cmp.Or(core.ComparePositions(prog.Fset, a.Pos(), b.Pos()), strings.Compare(a.String(), b.String()))
-	})
+	flow.functions = inSourceOrder(prog.Fset, ssautil.AllFunctions(prog))
 	for _, fn := range flow.functions {
 		for _, block := range fn.Blocks {
 			for _, instr := range block.Instrs {
@@ -195,6 +190,44 @@ func newValueFlow(prog *ssa.Program) *valueFlow {
 		}
 	}
 	return flow
+}
+
+// inSourceOrder lists the functions by file name and place, those without a
+// place by name. It asks for each file once: a program holds every function of
+// the standard library it links.
+func inSourceOrder(fset *token.FileSet, all map[*ssa.Function]bool) []*ssa.Function {
+	byFile := make(map[*token.File][]*ssa.Function)
+	for fn := range all {
+		file := fset.File(fn.Pos())
+		byFile[file] = append(byFile[file], fn)
+	}
+	names := make(map[*ssa.Function]string)
+	name := func(fn *ssa.Function) string {
+		if names[fn] == "" {
+			names[fn] = fn.String()
+		}
+		return names[fn]
+	}
+	files := slices.SortedFunc(maps.Keys(byFile), func(a, b *token.File) int {
+		switch {
+		case a == nil:
+			return -1
+		case b == nil:
+			return 1
+		}
+		return strings.Compare(a.Name(), b.Name())
+	})
+	ordered := make([]*ssa.Function, 0, len(all))
+	for _, file := range files {
+		slices.SortFunc(byFile[file], func(a, b *ssa.Function) int {
+			if order := cmp.Compare(a.Pos(), b.Pos()); order != 0 {
+				return order
+			}
+			return strings.Compare(name(a), name(b))
+		})
+		ordered = append(ordered, byFile[file]...)
+	}
+	return ordered
 }
 
 // index records what one instruction stores and calls.
