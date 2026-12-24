@@ -242,7 +242,7 @@ func NewErrorPathSkipsFailureRecordingRule() *patternkit.TypedFuncRule {
 			if source := sources[branch.stmt]; source != nil && patternkit.HasTokenIn(helpers.CalleeName(source), recorderWords, claimWords) {
 				continue
 			}
-			if !anyDeclaredBefore(entities, branch.stmt.Pos()) {
+			if !slices.ContainsFunc(entities, func(obj types.Object) bool { return helpers.DeclaredOutside(obj, branch.stmt) }) {
 				continue
 			}
 			findings = append(findings, patternkit.FuncFinding{Node: branch.ret, Message: "This error return skips the failure recording the function's other error returns make on the same entity — on this path the entity keeps its old status and no cause"})
@@ -371,15 +371,6 @@ func insideRecordingBranch(branches []errBranch, branch errBranch) bool {
 	for _, other := range branches {
 		if len(other.entities) > 0 && other.stmt != branch.stmt &&
 			branch.stmt.Pos() >= other.stmt.Pos() && branch.stmt.End() <= other.stmt.End() {
-			return true
-		}
-	}
-	return false
-}
-
-func anyDeclaredBefore(objects []types.Object, pos token.Pos) bool {
-	for _, obj := range objects {
-		if obj.Pos() < pos {
 			return true
 		}
 	}

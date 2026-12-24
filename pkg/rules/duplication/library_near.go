@@ -1548,14 +1548,22 @@ func (w *goNearWalker) orderedSwap(x *ast.AssignStmt) *ast.AssignStmt {
 }
 
 // declaredBefore reports whether, at the first name where they differ, a
-// names a variable declared before the one b names.
+// names a variable declared before the one b names. Variables of a package go
+// first and by name: their files are parsed in any order.
 func (w *goNearWalker) declaredBefore(a, b ast.Expr) bool {
 	left, right := goNames(a), goNames(b)
 	for k := range min(len(left), len(right)) {
 		l, r := w.n.info.ObjectOf(left[k]), w.n.info.ObjectOf(right[k])
-		if l != r {
-			return l != nil && r != nil && l.Pos() < r.Pos()
+		if l == r {
+			continue
 		}
+		if l == nil || r == nil {
+			return false
+		}
+		if ofPackage, other := goPackageVar(w.n.info, left[k]), goPackageVar(w.n.info, right[k]); ofPackage || other {
+			return ofPackage && (!other || l.Name() < r.Name())
+		}
+		return l.Pos() < r.Pos()
 	}
 	return false
 }

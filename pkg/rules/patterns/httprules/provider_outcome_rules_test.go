@@ -380,3 +380,43 @@ func (s *Service) Refresh(order *domain.Order) error {
 }
 `)))
 }
+
+// A variable of the package outlives the branch wherever it is declared: files
+// are parsed at once, so its position may lie on either side of the branch.
+func TestErrorPathSkipsFailureRecordingOfPackageVariable(t *testing.T) {
+	assert.Equal(t, []string{"service/service.go:29"}, patterntest.TypedFuncFindings(t, NewErrorPathSkipsFailureRecordingRule(), providerOutcomeFiles(`package service
+
+import (
+	"fmt"
+	"strconv"
+
+	"example.com/rulestest/domain"
+	"example.com/rulestest/storage"
+)
+
+type Service struct {
+	repo *storage.Repo
+}
+
+func (s *Service) recordError(order *domain.Order, operation string, err error) {
+	_ = s.repo.UpdateStatusWithError(order.ID, domain.StatusError, operation, err.Error(), order.Version)
+}
+
+func (s *Service) rate(order *domain.Order) (string, error) { return "1", nil }
+
+func (s *Service) Quote() error {
+	rate, err := s.rate(current)
+	if err != nil {
+		s.recordError(current, "get rate", err)
+		return fmt.Errorf("get rate: %w", err)
+	}
+	if _, err := strconv.Atoi(rate); err != nil {
+		// The order keeps its old status here.
+		return fmt.Errorf("parse rate: %w", err)
+	}
+	return nil
+}
+
+var current *domain.Order
+`)))
+}

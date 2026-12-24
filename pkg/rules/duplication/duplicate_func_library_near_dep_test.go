@@ -892,6 +892,27 @@ func TestRestPartners(t *testing.T) {
 	}
 }
 
+// Variables of a package keep their order in a swap whichever of their files
+// was parsed first.
+func TestGoNearBodySwapOfPackageVariables(t *testing.T) {
+	swap := `
+func payprovSwap() int {
+	low, high = high, low
+	return low - high
+}
+
+func payprovSwapBack() int {
+	high, low = low, high
+	return low - high
+}
+`
+	first := goNearBodiesOf(t, "package app\n\nvar low int\n\nvar high int\n"+swap)
+	second := goNearBodiesOf(t, "package app\n\nvar high int\n\nvar low int\n"+swap)
+
+	assert.Equal(t, first["payprovSwap"].Tokens, first["payprovSwapBack"].Tokens)
+	assert.Equal(t, first["payprovSwap"].Tokens, second["payprovSwap"].Tokens)
+}
+
 // A swap prints alike from either end; another assignment of two values
 // prints as written.
 func TestGoNearBodySwapOrder(t *testing.T) {

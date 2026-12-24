@@ -112,7 +112,7 @@ func takesFirstLeg(info *types.Info, loop *ast.RangeStmt, params map[types.Objec
 				continue
 			}
 			obj := info.ObjectOf(ident)
-			if obj == nil || obj.Pos() >= loop.Pos() {
+			if !helpers.DeclaredOutside(obj, loop) {
 				continue
 			}
 			assigned[obj] = true

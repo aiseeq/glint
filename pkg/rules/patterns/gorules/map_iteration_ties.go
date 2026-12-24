@@ -68,8 +68,7 @@ func outerTargetOf(lhs ast.Expr, rangeStmt *ast.RangeStmt, info *types.Info) boo
 	key, _ := rangeTargetNames(rangeStmt)
 	switch node := ast.Unparen(lhs).(type) {
 	case *ast.Ident:
-		obj := info.ObjectOf(node)
-		return obj != nil && obj.Pos() < rangeStmt.Pos()
+		return helpers.DeclaredOutside(info.ObjectOf(node), rangeStmt)
 	case *ast.SelectorExpr:
 		return !rowOfKey(node.X, key)
 	case *ast.IndexExpr:

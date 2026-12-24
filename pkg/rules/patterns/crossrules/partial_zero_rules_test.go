@@ -409,3 +409,62 @@ func ConvertIndexed(wallet string, b *Block) *Tx {
 `,
 	}))
 }
+
+// A variable of the package outlives the loop wherever it is declared: files
+// are parsed at once, so its position may lie on either side of the loop.
+func TestLoopRulesSeePackageVariableDeclaredBelow(t *testing.T) {
+	assert.Equal(t, []string{"growth/growth.go:9"}, patterntest.TypedFuncFindings(t, moneyrules.NewDecimalProductUnroundedRule(), map[string]string{
+		"growth/growth.go": `package growth
+
+import "github.com/shopspring/decimal"
+
+type Step struct{ Start, End decimal.Decimal }
+
+func Compound(steps []Step) decimal.Decimal {
+	for _, s := range steps {
+		growth = growth.Mul(s.End.Div(s.Start))
+	}
+	return growth
+}
+
+var growth = decimal.NewFromInt(1)
+`,
+	}))
+	assert.Equal(t, []string{"chain/convert.go:21"}, patterntest.TypedFuncFindings(t, moneyrules.NewConverterKeepsFirstLegRule(), map[string]string{
+		"chain/convert.go": `package chain
+
+import "github.com/shopspring/decimal"
+
+type Change struct {
+	Owner, Coin string
+	Amount      decimal.Decimal
+}
+
+type Block struct {
+	Digest  string
+	Changes []Change
+}
+
+type Tx struct {
+	Hash, Coin string
+	Amount     decimal.Decimal
+}
+
+func Convert(wallet string, b *Block) *Tx {
+	for _, c := range b.Changes {
+		if c.Owner == wallet {
+			amount = c.Amount
+			coin = c.Coin
+			break
+		}
+	}
+	return &Tx{Hash: b.Digest, Coin: coin, Amount: amount}
+}
+
+var (
+	amount decimal.Decimal
+	coin   string
+)
+`,
+	}))
+}

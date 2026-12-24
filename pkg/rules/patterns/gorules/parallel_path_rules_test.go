@@ -1,10 +1,14 @@
 package gorules
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The webhook stores the provider's raw status next to the mapped one; the
@@ -574,4 +578,20 @@ func (r *DepositRepo) CloseAll(ctx context.Context) error {
 }
 `,
 	}))
+}
+
+// Methods of two types may share the name and the place of a literal in them:
+// the file decides then, not the order the declarations came in.
+func TestDeclaredNameOrderOfEqualMethods(t *testing.T) {
+	fset := token.NewFileSet()
+	declared := func(file, receiver string) declaredName {
+		parsed, err := parser.ParseFile(fset, file, "package admin\n\nfunc ("+receiver+") Fields() string { return \"name\" }\n", 0)
+		require.NoError(t, err)
+		fn := parsed.Decls[0].(*ast.FuncDecl)
+		return declaredName{lit: fn.Body.List[0].(*ast.ReturnStmt).Results[0].(*ast.BasicLit), fn: fn, fset: fset}
+	}
+	user, admin := declared("user.go", "User"), declared("role.go", "Role")
+
+	assert.True(t, admin.before(user))
+	assert.False(t, user.before(admin))
 }

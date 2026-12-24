@@ -1186,7 +1186,7 @@ func (c *sqlTaintCheck) deferredLoopWrite(v *types.Var, validation sqlValidation
 		return false
 	}
 	for _, loop := range c.loops {
-		if v.Pos() < loop.Pos() && loop.Pos() <= validation.at && validation.at < loop.End() &&
+		if helpers.DeclaredOutside(v, loop) && loop.Pos() <= validation.at && validation.at < loop.End() &&
 			loop.Pos() <= write && write < loop.End() && loop.Pos() <= c.at && c.at < loop.End() {
 			return true
 		}

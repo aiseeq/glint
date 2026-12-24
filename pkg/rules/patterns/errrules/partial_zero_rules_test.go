@@ -441,3 +441,35 @@ func Fee(kind string, assets decimal.Decimal, v *decimal.Decimal) decimal.Decima
 `,
 	}))
 }
+
+// A variable of the package outlives the loop wherever it is declared: files
+// are parsed at once, so its position may lie on either side of the loop.
+func TestBatchAbortsOnItemErrorCountsInPackageVariable(t *testing.T) {
+	assert.Equal(t, []string{"batch/run.go:17"}, patterntest.TypedFuncFindings(t, NewBatchAbortsOnItemErrorRule(), map[string]string{
+		"batch/run.go": `package batch
+
+import "errors"
+
+var errNotFound = errors.New("not found")
+
+type client interface{ Mark(id string) error }
+
+func Reconcile(c client, ids []string) (int, error) {
+	for _, id := range ids {
+		err := c.Mark(id)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			// The items after this one stay unmarked.
+			return corrected, err
+		}
+		corrected++
+	}
+	return corrected, nil
+}
+
+var corrected int
+`,
+	}))
+}

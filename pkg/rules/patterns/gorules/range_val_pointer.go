@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -200,11 +201,7 @@ func assignsOutsideLoop(assign *ast.AssignStmt, rhs ast.Node, rangeStmt *ast.Ran
 		if root == nil {
 			return false
 		}
-		obj := info.ObjectOf(root)
-		if obj == nil {
-			return false
-		}
-		return obj.Pos() < rangeStmt.Pos() || obj.Pos() >= rangeStmt.End()
+		return helpers.DeclaredOutside(info.ObjectOf(root), rangeStmt)
 	}
 	return false
 }

@@ -168,7 +168,7 @@ func conditionOnError(info *types.Info, cond ast.Expr) bool {
 	return found
 }
 
-// loopAccumulators returns the variables declared before a loop that its
+// loopAccumulators returns the variables declared outside a loop that its
 // body accumulates: x++, x += y, x = append(x, ...).
 func loopAccumulators(info *types.Info, loop *ast.RangeStmt) map[types.Object]bool {
 	accumulated := make(map[types.Object]bool)
@@ -178,7 +178,7 @@ func loopAccumulators(info *types.Info, loop *ast.RangeStmt) map[types.Object]bo
 			return nil
 		}
 		obj := info.ObjectOf(ident)
-		if obj == nil || obj.Pos() >= loop.Pos() {
+		if !helpers.DeclaredOutside(obj, loop) {
 			return nil
 		}
 		return obj

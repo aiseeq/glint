@@ -513,17 +513,21 @@ type packageForms struct {
 
 // declaredName is one declaration of a form field name.
 type declaredName struct {
-	lit *ast.BasicLit
-	fn  *ast.FuncDecl
+	lit  *ast.BasicLit
+	fn   *ast.FuncDecl
+	fset *token.FileSet
 }
 
-// before orders declarations by function name and place in it: positions
-// of different files depend on the order the files were parsed in.
+// before orders declarations by function name and place in it, then by file:
+// methods of two types may share both.
 func (d declaredName) before(other declaredName) bool {
 	if d.fn.Name.Name != other.fn.Name.Name {
 		return d.fn.Name.Name < other.fn.Name.Name
 	}
-	return d.lit.Pos()-d.fn.Pos() < other.lit.Pos()-other.fn.Pos()
+	if at, otherAt := d.lit.Pos()-d.fn.Pos(), other.lit.Pos()-other.fn.Pos(); at != otherAt {
+		return at < otherAt
+	}
+	return core.ComparePositions(d.fset, d.lit.Pos(), other.lit.Pos()) < 0
 }
 
 // collect adds the declarations and the reads of one body.
@@ -542,7 +546,7 @@ func (pf *packageForms) collect(decl patternkit.TypedFuncDecl) {
 				}
 				if lit, ok := kv.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 					if name, ok := helpers.StringLiteral(lit); ok && name != "" {
-						pf.declared[name] = append(pf.declared[name], declaredName{lit: lit, fn: decl.Decl})
+						pf.declared[name] = append(pf.declared[name], declaredName{lit: lit, fn: decl.Decl, fset: decl.FileSet})
 					}
 				}
 			}

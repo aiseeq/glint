@@ -655,3 +655,30 @@ func Sorted(by map[string]finding) []finding {
 }
 `))
 }
+
+// A variable of the package outlives the loop wherever it is declared: files
+// are parsed at once, so its position may lie on either side of the loop.
+func TestMapIterationOrderReportsPackageVariableDeclaredBelow(t *testing.T) {
+	violations := analyzeMapOrder(t, `package order
+
+func Sum(parts map[string]float64) float64 {
+	for _, v := range parts {
+		total += v
+	}
+	return total
+}
+
+func Local(parts map[string]float64) {
+	for _, v := range parts {
+		doubled := v
+		doubled += v
+		_ = doubled
+	}
+}
+
+var total float64
+`)
+
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "total")
+}

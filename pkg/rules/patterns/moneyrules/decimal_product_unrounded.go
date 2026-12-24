@@ -7,6 +7,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -95,7 +96,7 @@ func unroundedProducts(info *types.Info, fnBody *ast.BlockStmt, loop ast.Node, b
 			return true
 		}
 		acc := info.ObjectOf(ident)
-		if acc == nil || acc.Pos() >= loop.Pos() || !isShopspringDecimalType(acc.Type()) {
+		if !helpers.DeclaredOutside(acc, loop) || !isShopspringDecimalType(acc.Type()) {
 			return true
 		}
 		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)

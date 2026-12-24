@@ -86,3 +86,25 @@ func query(db *sql.DB, rows *sql.Rows, raws []string` + tt.params + `) {
 		})
 	}
 }
+
+// A variable of the package outlives the loop wherever it is declared: files
+// are parsed at once, so its position may lie on either side of the loop.
+func TestSQLInjectionPackageVariableInDeferredQuery(t *testing.T) {
+	code := `package main
+
+import "database/sql"
+
+func query(db *sql.DB, raws []string) {
+	for _, raw := range raws {
+		value = raw
+		if value != "name" {
+			continue
+		}
+		go func() { db.Query("SELECT " + value) }()
+	}
+}
+
+var value string
+`
+	assert.Len(t, analyzeSQLInjection(t, code), 1)
+}
