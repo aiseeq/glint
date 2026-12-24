@@ -157,12 +157,17 @@ func resolveGitPath(base, path string) string {
 // temporaryPath reports a path no project lives at: under the temporary
 // directories or the user's cache, where probes and benchmarks keep whole
 // clones. A worktree there still counts for the main checkout it belongs to.
+// Without a home there is no cache to look in.
 func temporaryPath(path string) (bool, error) {
+	bases := []string{os.TempDir(), "/var/tmp"}
 	cache, err := os.UserCacheDir()
-	if err != nil {
+	switch {
+	case err == nil:
+		bases = append(bases, cache)
+	case os.Getenv("HOME") != "" || os.Getenv("XDG_CACHE_HOME") != "":
 		return false, fmt.Errorf("tell a project from a temporary clone: %w", err)
 	}
-	for _, base := range []string{os.TempDir(), "/var/tmp", cache} {
+	for _, base := range bases {
 		base, err := filepath.Abs(base)
 		if err != nil {
 			return false, fmt.Errorf("resolve temporary directory: %w", err)

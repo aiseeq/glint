@@ -255,6 +255,21 @@ func TestPermanentRootClassification(t *testing.T) {
 	}
 }
 
+// Without a home there is no cache for a clone to lie in, and a repository
+// stays a project.
+func TestProjectWithoutHome(t *testing.T) {
+	root := permanentTestRoot(t)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	if project, err := permanentProject(root); err != nil || project == "" {
+		t.Fatalf("a repository should be a project: %q, error %v", project, err)
+	}
+	t.Setenv("XDG_CACHE_HOME", "relative")
+	if _, err := permanentProject(root); err == nil {
+		t.Fatal("a cache directory that is no absolute path should be an error")
+	}
+}
+
 func permanentTestRoot(t *testing.T) string {
 	t.Helper()
 	// The checkout itself may lie under TMPDIR (a merge gate's copy) or in the
