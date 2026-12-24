@@ -669,6 +669,59 @@ if
 `)
 }
 
+// A trap that removes the directory only after status zero keeps the log of
+// a failed run; one that asks anything else does not.
+func TestShellTrapKeepsFailedRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, trap string
+		keeps      bool
+	}{
+		{"if with a branch for the failure", `'if [[ $? == 0 ]]; then rm -rf "$work"; else echo "logs: $work" >&2; fi'`, true},
+		{"saved status and ||", `'rc=$?; [[ $rc -ne 0 ]] || rm -rf "$work"'`, true},
+		{"test command", `'[ "$?" -eq 0 ] && rm -rf "$work"'`, true},
+		{"double quotes with escapes", `"[ \$? = 0 ] && rm -rf \"\$work\""`, true},
+		{"arithmetic", `'code=$?; (( code )) || rm -rf "$work"'`, true},
+		{"arithmetic comparison", `'(( $? == 0 )) && rm -rf "$work"'`, true},
+		{"negated test", `'! [[ $? -gt 0 ]] && rm -rf "$work"'`, true},
+		{"one more condition", `'[[ $? == 0 && -z $KEEP ]] && rm -rf "$work"'`, true},
+		{"case", `'case $? in 0) rm -rf "$work" ;; *) echo "$work" ;; esac'`, true},
+		{"exit before the removal", `'rc=$?; if [ $rc -ne 0 ]; then echo "$work"; exit $rc; fi; rm -rf "$work"'`, true},
+		{"no condition", `'rm -rf "$work"'`, false},
+		{"another condition", `'if [[ -z $KEEP ]]; then rm -rf "$work"; fi'`, false},
+		{"either condition", `'[[ $? == 0 || -z $KEEP ]] && rm -rf "$work"'`, false},
+		{"removal after a failure", `'[[ $? != 0 ]] && rm -rf "$work"'`, false},
+		{"status of another command", `'stop_engine; [[ $? == 0 ]] && rm -rf "$work"'`, false},
+		{"status of the message", `'echo done; if [[ $? == 0 ]]; then rm -rf "$work"; fi'`, false},
+		{"both branches", `'if [[ $? == 0 ]]; then rm -rf "$work"; else rm -rf "$work"; fi'`, false},
+		{"case without the status zero", `'case $? in 1) rm -rf "$work" ;; esac'`, false},
+		{"overwritten status", `'rc=$?; rc=0; [[ $rc == 0 ]] && rm -rf "$work"'`, false},
+		{"variable of the script", `'[[ $status == 0 ]] && rm -rf "$work"'`, false},
+		{"arithmetic assignment", `'rc=$?; ((rc=0)) || :; [ "$rc" -eq 0 ] && rm -rf "$work"'`, false},
+		{"let", `'rc=$?; let rc=0; [ "$rc" -eq 0 ] && rm -rf "$work"'`, false},
+		{"removal inside a test", `'[[ $(rm -rf "$work"; echo ok) == ok ]]'`, false},
+		{"removal inside a case word", `'case $(rm -rf "$work"; echo ok) in ok) : ;; esac'`, false},
+		{"removal inside a redirection", `'cat <<< "$(rm -rf "$work")"'`, false},
+		{"local outside a function", `'if local rc=$?; then :; else rm -rf "$work"; fi'`, false},
+		{"zeros that are not the string 0", `'rc=00; [ "$rc" = 0 ] || rm -rf "$work"'`, false},
+		{"test without its bracket", `'if [; then :; fi; rm -rf "$work"'`, false},
+		{"status when the trap is set", `"[ $? = 0 ] && rm -rf $work"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := " # want"
+			if tc.keeps {
+				want = ""
+			}
+			shellWanted(t, "shell-trap-removes-results", "run.sh", `#!/usr/bin/env bash
+set -euo pipefail
+work=$(mktemp -d)
+trap `+tc.trap+` EXIT`+want+`
+engine run > "$work/log" 2>&1
+cp "$work/log" "$logs/run.log"
+`)
+		})
+	}
+}
+
 // Repro from a real project: the work directory was removed by trap on exit,
 // and a failed run exited before the step that copied its log out - the log
 // of the failure was lost.
@@ -714,6 +767,24 @@ trap 'rm -rf "$tmp_dir"' EXIT # want
 cp "$tmp_dir/in.txt" "$tmp_dir/copy.txt"
 build "$tmp_dir"
 cp "$tmp_dir/out.txt" "$dest/out.txt"
+`)
+	// A variable set to a path in the directory is a destination inside it;
+	// one set elsewhere too is not.
+	shellWanted(t, "shell-trap-removes-results", "inside_variable.sh", `#!/usr/bin/env bash
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export DATA="$tmp/data"
+mkdir -p "$DATA"
+cp "$tmp/ref" "$DATA/ref.bin"
+`)
+	shellWanted(t, "shell-trap-removes-results", "outside_variable.sh", `#!/usr/bin/env bash
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT # want
+DATA="$tmp/data"
+[[ -z $OUT ]] || DATA=$OUT
+cp "$tmp/ref" "$DATA/ref.bin"
 `)
 	// A quoted path with blanks is one argument, and a ; inside quotes ends
 	// no command.

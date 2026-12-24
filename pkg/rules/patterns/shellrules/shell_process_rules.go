@@ -775,18 +775,50 @@ func removingTraps(src *patternkit.ShellSource) []removingTrap {
 	var out []removingTrap
 	for i, l := range src.Lines {
 		m := trapRemove.FindStringSubmatch(l.Text)
-		if m == nil || shellCopyCommandRe.MatchString(m[2]) {
+		if m == nil {
 			continue
 		}
-		dir := removedDir.FindStringSubmatch(m[2])
-		if dir == nil {
+		// The pattern ends the action at a quote before a blank, as in
+		// [ "$rc" = 0 ]; the parser reads it whole.
+		action, read := trapAction(l.Text)
+		if !read {
+			action = m[2]
+		}
+		if shellCopyCommandRe.MatchString(action) {
+			continue
+		}
+		dir := removedDir.FindStringSubmatch(action)
+		if dir == nil || (read && keepsFailedRun(action, dir[1])) {
 			continue
 		}
 		out = append(out, removingTrap{i, dir[1],
 			regexp.MustCompile(`^"?\$\{?` + dir[1] + `\}?/`),
-			regexp.MustCompile(`^"?\$\{?` + dir[1] + `\}?(?:/|"|$)`)})
+			regexp.MustCompile(`^"?\$\{?(?:` + strings.Join(append(variablesInside(src, dir[1]), dir[1]), "|") + `)\}?(?:/|"|$)`)})
 	}
 	return out
+}
+
+var pathAssignment = regexp.MustCompile(`(?:^|[\s;(])([A-Za-z_][A-Za-z0-9_]*)=(\S*)`)
+
+// variablesInside names the variables that hold a path in the directory and
+// nothing else: data="$dir/data".
+func variablesInside(src *patternkit.ShellSource, dir string) []string {
+	inside := regexp.MustCompile(`^"?\$(?:` + dir + `|\{` + dir + `\})"?/`)
+	holds := make(map[string]bool)
+	for _, l := range src.Lines {
+		for _, m := range pathAssignment.FindAllStringSubmatch(l.Text, -1) {
+			before, seen := holds[m[1]]
+			holds[m[1]] = (before || !seen) && inside.MatchString(m[2])
+		}
+	}
+	var names []string
+	for name, only := range holds {
+		if only {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // lineCopy is a cp or mv of a line: its sources and its destination.
