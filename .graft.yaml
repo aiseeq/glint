@@ -39,6 +39,12 @@ checks:
 gate:
   - task: smoke
 
+# Each worktree has its own commit lock: a merge holds the shared one for all
+# its checks, and commits of other worktrees waited for it, up to two hours.
+# Merges, releases and commits of the main worktree still take turns.
+lock:
+  scope: worktree
+
 # golangci-lint (errcheck and the rest) guards main, not every commit of a
 # branch: after a change it takes 33-57 s (graft stats median 33 s; one
 # package or pkg/core, measured 14.11), on top of a gate median of 1m52s.
