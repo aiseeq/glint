@@ -5,6 +5,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // jsonAPIHelper makes its package a JSON API: responses are encoded as JSON
@@ -231,14 +232,19 @@ func Reset(w nethttp.ResponseWriter, r *nethttp.Request) {
 		},
 	}
 
+	sources := map[string]map[string]string{}
+	for _, tt := range tests {
+		files := map[string]string{tt.path: tt.code}
+		if tt.withJSON {
+			files["api/json.go"] = jsonAPIHelper
+		}
+		sources[tt.name] = files
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, rule, nil, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{tt.path: tt.code}
-			if tt.withJSON {
-				files["api/json.go"] = jsonAPIHelper
-			}
-			violations := rulestest.RunRuleOnFiles(t, rule, files)
-			assert.Len(t, violations, tt.expectedCount, "Code: %s", tt.code)
+			assert.Len(t, found[tt.name], tt.expectedCount, "Code: %s", tt.code)
 		})
 	}
 }

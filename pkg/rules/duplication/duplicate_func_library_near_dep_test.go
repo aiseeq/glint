@@ -115,7 +115,7 @@ func Reverse(xs []int) int {
 // an element of a slice is not the function's own. A swap through a
 // temporary is one only when it puts the temporary back.
 func TestDuplicateFuncOfLibraryNearCopyDependencies(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryDependentSource, map[string]nearCase{
 		"name read before the pair is replaced": {`package app
 
 import (
@@ -358,17 +358,7 @@ func payprovReverse(vals []int) int {
 	return c
 }
 `, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryDependentSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The TypeScript library counts trimmed texts, joins parts, splits them into

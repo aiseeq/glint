@@ -18,7 +18,7 @@ import (
 func TestTscStaleJSXRuntimeAppears(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
+		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"lib":["es2022"],"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
 		"src/main.tsx":                    "export const element = <div />\n",
 		"node_modules/react/package.json": `{"name":"react","version":"1.0.0"}`,
 	})
@@ -39,7 +39,7 @@ func TestTscStaleJSXRuntimeAppears(t *testing.T) {
 func TestTscNoCacheIgnoresBuildInfo(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root, _, _ := countedTscProject(t, map[string]string{
-		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
+		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"lib":["es2022"],"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
 		"src/main.tsx":                    "export const element = <div />\n",
 		"node_modules/react/package.json": `{"name":"react","version":"1.0.0"}`,
 	})
@@ -127,7 +127,7 @@ func TestTscJSXRuntimeResolutionChanges(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := map[string]string{"tsconfig.json": `{"compilerOptions":{"strict":true,"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`, "src/main.tsx": "export const element = <div />\n", "node_modules/react/package.json": tc.metadata}
+			files := map[string]string{"tsconfig.json": `{"compilerOptions":{"strict":true,"lib":["es2022"],"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`, "src/main.tsx": "export const element = <div />\n", "node_modules/react/package.json": tc.metadata}
 			if tc.runtime {
 				files["node_modules/react/jsx-runtime.d.ts"] = runtime
 			}
@@ -143,7 +143,7 @@ func TestTscJSXRuntimeResolutionChanges(t *testing.T) {
 func TestTscUnresolvedReferenceInvalidatesOldFingerprint(t *testing.T) {
 	t.Parallel()
 	root, local, _ := countedTscProject(t, map[string]string{
-		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
+		"tsconfig.json":                   `{"compilerOptions":{"strict":true,"lib":["es2022"],"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
 		"src/main.tsx":                    "export const element = 1\n",
 		"node_modules/react/package.json": `{"name":"react"}`,
 	})

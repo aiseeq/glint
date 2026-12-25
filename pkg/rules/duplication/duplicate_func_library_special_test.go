@@ -1,6 +1,7 @@
 package duplication
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -233,9 +234,30 @@ func specialMessages(t *testing.T, body string) []string {
 	return out
 }
 
+// specialCases is specialMessages for the bodies of many cases, each a
+// package of one project, by case.
+func specialCases(t *testing.T, bodies map[string]string) map[string][]string {
+	t.Helper()
+	sources := map[string]string{}
+	for name, body := range bodies {
+		sources[name] = specialPreamble + body
+	}
+	messages := map[string][]string{}
+	for name, violations := range nearLibraryCases(t, librarySpecialSource, sources) {
+		for _, v := range violations {
+			messages[name] = append(messages[name], v.Message)
+		}
+	}
+	return messages
+}
+
 func requireSpecialCall(t *testing.T, name, call, body string) {
 	t.Helper()
-	messages := specialMessages(t, body)
+	requireSpecialMessage(t, name, call, specialMessages(t, body))
+}
+
+func requireSpecialMessage(t *testing.T, name, call string, messages []string) {
+	t.Helper()
 	require.Len(t, messages, 1)
 	assert.Contains(t, messages[0], "Function "+name+" ")
 	assert.Contains(t, messages[0], call)
@@ -244,7 +266,7 @@ func requireSpecialCall(t *testing.T, name, call, body string) {
 // A copy of a library function with a parameter replaced by one value, in
 // the forms seen in the consumers.
 func TestDuplicateFuncOfLibrarySpecialCase(t *testing.T) {
-	for _, tt := range []struct{ title, name, call, body string }{
+	cases := []struct{ title, name, call, body string }{
 		{"constant and the rune count of the standard library", "payprovClip", "lib.CutRunes(text, payprovTextLimit)", `
 func payprovClip(text string) string {
 	if utf8.RuneCountInString(text) <= payprovTextLimit {
@@ -395,16 +417,29 @@ func payprovTail(raw string) string {
 	}
 	return "#" + value[4:] + strings.ToUpper(value) + "/" + strings.ToLower("TAIL") + "/" + strings.ToLower("END")
 }`},
-	} {
-		t.Run(tt.title, func(t *testing.T) { requireSpecialCall(t, tt.name, tt.call, tt.body) })
+	}
+	bodies := map[string]string{}
+	for _, tt := range cases {
+		bodies[tt.title] = tt.body
+	}
+	require.Len(t, bodies, len(cases), "every case has a title of its own")
+	messages := specialCases(t, bodies)
+	for _, tt := range cases {
+		t.Run(tt.title, func(t *testing.T) { requireSpecialMessage(t, tt.name, tt.call, messages[tt.title]) })
 	}
 }
 
 // Functions that look like a special case of a library function and are not
 // one: no call of the library function does what they do.
 func TestDuplicateFuncOfLibrarySpecialCaseNeighbours(t *testing.T) {
-	for title, body := range specialNeighbours {
-		t.Run(title, func(t *testing.T) { assert.Empty(t, specialMessages(t, body)) })
+	// A copy the rule names stands among the neighbours: the project is read.
+	const copied = "a copy"
+	bodies := maps.Clone(specialNeighbours)
+	bodies[copied] = payprovValuesBody + "func use(raw string) int { return len(payprovValues(raw)) }"
+	messages := specialCases(t, bodies)
+	requireSpecialMessage(t, "payprovValues", `lib.SplitClean(raw, ",")`, messages[copied])
+	for title := range specialNeighbours {
+		t.Run(title, func(t *testing.T) { assert.Empty(t, messages[title]) })
 	}
 }
 
@@ -791,8 +826,13 @@ func TestDuplicateFuncOfLibrarySpecialCaseNilSlice(t *testing.T) {
 		"assigned again":  "func use(raw string) int {\n\tvar list []string\n\tlist = payprovValues(raw)\n\treturn len(list)\n}",
 		"local passed on": "func show(list []string) bool { return list == nil }\n\nfunc use(raw string) bool {\n\tlist := payprovValues(raw)\n\treturn show(list)\n}",
 	}
+	bodies := map[string]string{}
 	for title, use := range seen {
-		t.Run(title, func(t *testing.T) { assert.Empty(t, specialMessages(t, payprovValuesBody+use)) })
+		bodies[title] = payprovValuesBody + use
+	}
+	messages := specialCases(t, bodies)
+	for title := range seen {
+		t.Run(title, func(t *testing.T) { assert.Empty(t, messages[title]) })
 	}
 	t.Run("exported copy", func(t *testing.T) {
 		assert.Empty(t, specialMessages(t, strings.Replace(payprovValuesBody, "payprovValues", "PayprovValues", 1)))

@@ -44,7 +44,7 @@ func TestTscStatCacheMissingModuleAppears(t *testing.T) {
 		{
 			name: "path alias",
 			config: `{
-  "compilerOptions": {"strict": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "paths": {"@gen/*": ["./gen/*"]}},
+  "compilerOptions": {"strict": true, "lib": ["es2022"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "paths": {"@gen/*": ["./gen/*"]}},
   "include": ["src"],
 }
 `,

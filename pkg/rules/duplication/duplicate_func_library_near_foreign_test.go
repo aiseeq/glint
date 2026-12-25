@@ -80,7 +80,7 @@ func Span(b Box, k int) int {
 // statement apart from it. A copy over values of its own, its locals and
 // the fields of a parameter it holds by value, may still move statements.
 func TestDuplicateFuncOfLibraryNearCopyOverForeignMemory(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryForeignSource, map[string]nearCase{
 		"total grown": {`package app
 
 import "example.com/owner/lib"
@@ -187,17 +187,7 @@ func payprovSpan(bx lib.Box, d int) int {
 	return v + lo
 }
 `, "Function payprovSpan is a near copy (100% alike) of function Span"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryForeignSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The TypeScript library reads two getters, grows a shared state and a

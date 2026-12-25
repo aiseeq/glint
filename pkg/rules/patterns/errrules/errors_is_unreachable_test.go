@@ -435,7 +435,7 @@ func (brokenFeed) Error() string { return "broken" }
 var _ = []any{context.Cause, io.ReadAll, http.ListenAndServe, os.Remove, filepath.WalkDir}
 
 `
-	for name, test := range map[string]struct {
+	tests := map[string]struct {
 		signature, assign string
 		dead              bool
 	}{
@@ -455,11 +455,15 @@ var _ = []any{context.Cause, io.ReadAll, http.ListenAndServe, os.Remove, filepat
 		"call without a callback":      {"addr string", "err := http.ListenAndServe(addr, nil)", true},
 		"context is no way to a cause": {"ctx context.Context", "_, err := http.NewRequestWithContext(ctx, http.MethodGet, \"/\", nil)", true},
 		"unwrapped error of a library": {"path string", "err := errors.Unwrap(os.Remove(path))", true},
-	} {
+	}
+	sources := map[string]map[string]string{}
+	for name, test := range tests {
+		sources[name] = map[string]string{"jobs/jobs.go": head + "func Check(" + test.signature + ") bool {\n\t" + test.assign + "\n\treturn errors.Is(err, ErrStalled)\n}\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			code := head + "func Check(" + test.signature + ") bool {\n\t" + test.assign + "\n\treturn errors.Is(err, ErrStalled)\n}\n"
-			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{"jobs/jobs.go": code}))
-			require.NoError(t, err)
+			violations := found[name]
 			if test.dead {
 				assert.Len(t, violations, 1)
 			} else {

@@ -84,7 +84,7 @@ func FirstAbove(xs []int, min int) int {
 // swaps through a temporary, names a variable twice and keeps its returns;
 // a function that differs there is another function.
 func TestDuplicateFuncOfLibraryNearCopyLeftovers(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryLeftoverSource, map[string]nearCase{
 		"trim moved after the count": {`package app
 
 import "strings"
@@ -296,17 +296,7 @@ func payprovFirst(vals []int, floor int) int {
 	return -1
 }
 `, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryLeftoverSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The TypeScript library counts words, pads a text, finds the least value

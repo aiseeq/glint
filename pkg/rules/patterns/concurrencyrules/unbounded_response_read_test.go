@@ -584,9 +584,15 @@ func fetch() {
 		},
 	}
 
+	sources := map[string]map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = map[string]string{tt.path: tt.code}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, rule, nil, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, rule, map[string]string{tt.path: tt.code})
+			violations := found[tt.name]
 			require.Len(t, violations, tt.wantCount)
 			if tt.wantCount == 0 {
 				return

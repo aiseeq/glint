@@ -99,7 +99,7 @@ case "$*" in
     %q "$@"
     status=$?
     if [ ! -e %q ]; then
-      printf '%%s\n' '{"compilerOptions":{"strict":true,"noEmit":true,"noUnusedLocals":true},"include":["src"]}' > %q
+      printf '%%s\n' '{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true,"noUnusedLocals":true},"include":["src"]}' > %q
       touch %q
     fi
     exit "$status"
@@ -409,7 +409,7 @@ func TestTscDirectoryEntriesDetectRenameWithRestoredStat(t *testing.T) {
 func TestTscStatCacheNestedNodeModulesWorkspaceSymlinkRetargeted(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"tsconfig.json":       `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}`,
+		"tsconfig.json":       `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"]}`,
 		"src/m0/main.ts":      "import { v } from '@demo/ui'; export const value: number = v\n",
 		"pkgs/a/package.json": `{"name":"@demo/ui","types":"index.d.ts"}`,
 		"pkgs/a/index.d.ts":   "export declare const v: number\n",
@@ -433,7 +433,7 @@ func TestTscStatCacheNestedNodeModulesWorkspaceSymlinkRetargeted(t *testing.T) {
 func TestTscStatCacheTracksNestedModulesInExcludedImportedDirectory(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"tsconfig.json":       `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"],"exclude":["src/legacy"]}`,
+		"tsconfig.json":       `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"],"exclude":["src/legacy"]}`,
 		"src/main.ts":         "import { v } from './legacy/x'; export const value: number = v\n",
 		"src/legacy/x.ts":     "export { v } from '@demo/ui'\n",
 		"pkgs/a/package.json": `{"name":"@demo/ui","types":"index.d.ts"}`,
@@ -458,7 +458,7 @@ func TestTscStatCacheTracksNestedModulesInExcludedImportedDirectory(t *testing.T
 func TestTscStatCacheTracksNestedModulesBesideOutsideRootFile(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"app/tsconfig.json":   `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}`,
+		"app/tsconfig.json":   `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"]}`,
 		"app/src/main.ts":     "import { v } from '../../shared/x'; export const value: number = v\n",
 		"shared/x.ts":         "export { v } from '@demo/ui'\n",
 		"pkgs/a/package.json": `{"name":"@demo/ui","types":"index.d.ts"}`,
@@ -483,7 +483,7 @@ func TestTscStatCacheTracksNestedModulesBesideOutsideRootFile(t *testing.T) {
 func TestTscStatCacheTracksSymlinkedNestedNodeModules(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"tsconfig.json":       `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}`,
+		"tsconfig.json":       `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"]}`,
 		"src/m0/main.ts":      "import { v } from '@demo/ui'; export const value: number = v\n",
 		"pkgs/a/package.json": `{"name":"@demo/ui","types":"index.d.ts"}`,
 		"pkgs/a/index.d.ts":   "export declare const v: number\n",
@@ -508,7 +508,7 @@ func TestTscStatCacheTracksSymlinkedNestedNodeModules(t *testing.T) {
 func TestTscStatCacheScopeDirectorySymlinkRetargeted(t *testing.T) {
 	t.Parallel()
 	root, local, log := countedTscProject(t, map[string]string{
-		"tsconfig.json":       `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}`,
+		"tsconfig.json":       `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"]}`,
 		"src/main.ts":         "import { v } from '@demo/ui'; export const value: number = v\n",
 		"pkgs/a/package.json": `{"name":"@demo/ui","types":"index.d.ts"}`,
 		"pkgs/a/index.d.ts":   "export declare const v: number\n",
@@ -613,7 +613,7 @@ func TestTscStatCacheAddedFile(t *testing.T) {
 func TestTscStatCacheTsconfigChange(t *testing.T) {
 	t.Parallel()
 	root, _, log := countedTscProject(t, map[string]string{
-		"base.json":     `{"compilerOptions":{"strict":true,"noEmit":true},"include":["src"]}`,
+		"base.json":     `{"compilerOptions":{"strict":true,"lib":["es2022"],"noEmit":true},"include":["src"]}`,
 		"tsconfig.json": `{"extends":"./base.json"}`,
 		"src/main.ts":   "export const n: number = 1\n",
 	})
@@ -829,7 +829,7 @@ func TestTscIncrementalFollowsImportedJs(t *testing.T) {
 	tsc := globalTsc7(t)
 	root := tscProject(t, tsc, map[string]string{
 		"tsconfig.json": `{
-  "compilerOptions": {"strict": true, "allowJs": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true},
+  "compilerOptions": {"strict": true, "lib": ["es2022"], "allowJs": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true},
   "include": ["src"],
 }
 `,
@@ -901,9 +901,13 @@ func TestTscIncrementalWorktreesApart(t *testing.T) {
 	assert.Len(t, buildInfos, 3, "each tree and each tsconfig must have a buildinfo of its own")
 }
 
+// strictTSConfig names its lib: without one tsc loads the DOM declarations
+// too and checks them on every run, which takes eight times as long as the
+// rest of the run. The tests of the tsconfigs the rule judges (without
+// strict, not built by tsc 7) and of standalone files keep the default lib.
 const strictTSConfig = `{
   // the project's settings
-  "compilerOptions": {"strict": true, "module": "esnext", "moduleResolution": "bundler", "noEmit": true},
+  "compilerOptions": {"strict": true, "lib": ["es2022"], "module": "esnext", "moduleResolution": "bundler", "noEmit": true},
   "include": ["src"],
 }
 `

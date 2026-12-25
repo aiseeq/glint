@@ -85,9 +85,9 @@ func TestDeferArgNamedResult(t *testing.T) {
 		{name: "a goto back to the label of an inner loop, then the outer loop goes on", body: `func run(xs []int, k int) (err error) { for range xs { err = do(); again: for ; k == 0; k++ { defer finish(err); k = 1; goto again } }; return }`, want: true},
 		{name: "a goto forward after the defer in a loop leaves it", body: `func run(xs []int) (err error) { for range xs { err = do(); defer finish(err); goto out }; out: return }`},
 	}
+	sources := map[string]map[string]string{}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			source := `package p
+		sources[tc.name] = map[string]string{"run.go": `package p
 
 import (
 	"errors"
@@ -107,10 +107,15 @@ func record(int)                     {}
 func keep(func())                    {}
 func do() error                      { return nil }
 
-` + tc.body + "\n\nfunc setErr(*error) {}\n"
-			violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": source})
+` + tc.body + "\n\nfunc setErr(*error) {}\n"}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, NewDeferArgNamedResultRule(), nil, sources)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := found[tc.name]
 			if tc.want {
-				require.Len(t, violations, 1, tc.name+"\n"+source)
+				require.Len(t, violations, 1, tc.name+"\n"+sources[tc.name]["run.go"])
 				require.Equal(t, "defer-arg-named-result", violations[0].Rule)
 				require.Equal(t, 21, violations[0].Line, tc.name)
 				return
@@ -137,25 +142,18 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 		b.WriteString("\tdefer finish(err)\n\tif c == 0 {\n\t\tc++\n\t\tgoto L1\n\t}\n\treturn\n}\n")
 		return b.String()
 	}
-	violations := rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(deferLoopMaxWalks)})
-	require.Len(t, violations, 1)
-	for _, k := range []int{deferLoopMaxWalks + 1, 3000} {
-		require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": chain(k)}), k)
-	}
 	var loop strings.Builder
 	loop.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nfunc run() (err error) {\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\t\tdefer finish(err)\n\t\tgoto L1\n\tL12:\n\t\tcontinue\n")
 	for i := 11; i > 0; i-- {
 		fmt.Fprintf(&loop, "\tL%d:\n\t\tgoto L%d\n", i, i+1)
 	}
 	loop.WriteString("\t}\n\treturn\n}\n")
-	require.Len(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": loop.String()}), 1)
 	var cased strings.Builder
 	cased.WriteString("package p\n\nfunc finish(error) {}\nfunc do() error  { return nil }\n\nvar d int\n\nfunc run() (err error) {\n\tc := 0\n\tfor i := 0; i < 2; i++ {\n\t\terr = do()\n\tM:\n\t\tc++\n\tL:\n\t\tswitch c {\n\t\tcase 1:\n\t\t\tdefer finish(err)\n\t\t\tc = 2\n\t\t\tif d == 0 {\n\t\t\t\tgoto L\n\t\t\t}\n\t\t\treturn\n\t\tcase 2:\n\t\t\tgoto M\n\t\tdefault:\n\t\t\tif d < 0 {\n\t\t\t\tgoto X\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t}\n\treturn\nC9:\n\treturn\n")
 	for i := 8; i > 0; i-- {
 		fmt.Fprintf(&cased, "C%d:\n\tgoto C%d\n", i, i+1)
 	}
 	cased.WriteString("X:\n\tgoto C1\n}\n")
-	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": cased.String()}))
 	// past the bound a chain after the defer passes a label that only a
 	// goto forward before the defer reaches: its goto back is not marked
 	var forward strings.Builder
@@ -164,5 +162,18 @@ func TestDeferArgNamedResultGotoChain(t *testing.T) {
 		fmt.Fprintf(&forward, "C%d:\n\tgoto C%d\n", i, i+1)
 	}
 	forward.WriteString("S:\n\tdefer finish(err)\n\tgoto C1\nF:\n\tgoto B\n}\n")
-	require.Empty(t, rulestest.RunRuleOnFiles(t, NewDeferArgNamedResultRule(), map[string]string{"run.go": forward.String()}))
+	found := rulestest.RunRuleOnCases(t, NewDeferArgNamedResultRule(), nil, map[string]map[string]string{
+		"chain within the bound": {"run.go": chain(deferLoopMaxWalks)},
+		"chain past the bound":   {"run.go": chain(deferLoopMaxWalks + 1)},
+		"long chain":             {"run.go": chain(3000)},
+		"chain in a loop":        {"run.go": loop.String()},
+		"chain before a case":    {"run.go": cased.String()},
+		"goto forward":           {"run.go": forward.String()},
+	})
+	require.Len(t, found["chain within the bound"], 1)
+	require.Empty(t, found["chain past the bound"])
+	require.Empty(t, found["long chain"])
+	require.Len(t, found["chain in a loop"], 1)
+	require.Empty(t, found["chain before a case"])
+	require.Empty(t, found["goto forward"])
 }

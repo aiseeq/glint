@@ -328,7 +328,7 @@ func Tally(xs []int, bonus, floor, cap int) int {
 // pointer and for nothing else; a copy with independent statements
 // swapped, also past a loop that a continue leaves, is still a copy.
 func TestDuplicateFuncOfLibraryNearCopyOrderResidue(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryOrderSource, map[string]nearCase{
 		"raised before it is scaled": {`package app
 
 func payprovScale(ws []int, f, cap int) int {
@@ -852,17 +852,7 @@ func payprovReset(p Pair, k, lo, hi int) int {
 	return p.N*2 + p.M + k
 }
 `, "Function payprovReset duplicates function Reset"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryOrderSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The TypeScript library wraps words, scales and raises weights, sums and
@@ -1528,7 +1518,7 @@ func BumpNamed(a, b *Box, top int) int {
 // *b where the library function names a.N old aligns with it only by
 // making b stand for old.
 func TestDuplicateFuncOfLibraryNearCopyFieldRoots(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryRootsSource, map[string]nearCase{
 		"value replaced where the library names a field": {`package app
 
 type Box struct{ N int }
@@ -1562,15 +1552,5 @@ func payprovBump(p, q *Box, limit int) int {
 	return r + q.N
 }
 `, "Function payprovBump duplicates function BumpNamed"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryRootsSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }

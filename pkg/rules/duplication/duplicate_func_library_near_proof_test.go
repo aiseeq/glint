@@ -231,7 +231,7 @@ func Label(p Person, tag string) string {
 // commutes operands without calls or reads a value through a second name
 // with no call between is still a copy.
 func TestDuplicateFuncOfLibraryNearCopyWithoutProof(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryProofSource, map[string]nearCase{
 		"name relabeled": {`package app
 
 import "example.com/owner/lib"
@@ -512,17 +512,7 @@ func payprovBlend(l, h, s int) int {
 	return v
 }
 `, "Function payprovBlend is a near copy (100% alike) of function Blend"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryProofSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The TypeScript library merges a configuration, tallies through a closure,

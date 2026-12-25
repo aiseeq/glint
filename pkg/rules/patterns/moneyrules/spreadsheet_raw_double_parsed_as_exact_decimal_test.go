@@ -215,7 +215,14 @@ func spreadsheetFindings(t *testing.T, files map[string]string) []string {
 
 func spreadsheetProject(t *testing.T, files map[string]string) *core.GoProjectContext {
 	t.Helper()
-	all := map[string]string{
+	all := spreadsheetModule()
+	maps.Copy(all, files)
+	return rulestest.Project(t, all)
+}
+
+// spreadsheetModule is a module with stubs of the libraries of the rule.
+func spreadsheetModule() map[string]string {
+	return map[string]string{
 		"go.mod": "module example.com/rulestest\n\ngo 1.24\n\n" +
 			"require (\n github.com/shopspring/decimal v0.0.0\n github.com/xuri/excelize/v2 v2.0.0\n)\n\n" +
 			"replace github.com/shopspring/decimal => ./third_party/decimal\n" +
@@ -237,8 +244,6 @@ func OpenFile(string, ...Options) (*File, error) { return nil, nil }
 `,
 		"third_party/decimal/decimal.go": patterntest.DecimalStub,
 	}
-	maps.Copy(all, files)
-	return rulestest.Project(t, all)
 }
 
 func TestSpreadsheetRawDoubleParsedAsExactDecimalAcceptsPackageNormalizer(t *testing.T) {
@@ -558,7 +563,7 @@ func trimDoubleNoise(value decimal.Decimal) decimal.Decimal {
 }
 
 func TestSpreadsheetRawDoubleSignificantExactFormsNormalize(t *testing.T) {
-	for name, body := range map[string]string{
+	bodies := map[string]string{
 		"real form through variables": `digits := x.NumDigits()
 	places := 15 - (int(x.Exponent()) + digits)
 	return x.Round(int32(places))`,
@@ -579,14 +584,18 @@ func TestSpreadsheetRawDoubleSignificantExactFormsNormalize(t *testing.T) {
 	d := c
 	places := 15 - (int(x.Exponent()) + d)
 	return x.Round(int32(places))`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			decls := ""
-			if name == "named constant" {
-				decls = "const significantDigits = 15\n"
-			}
-			assert.Empty(t, spreadsheetSignificantRoundFindings(t, decls, body))
-		})
+	}
+	sources := map[string]map[string]string{}
+	for name, body := range bodies {
+		decls := ""
+		if name == "named constant" {
+			decls = "const significantDigits = 15\n"
+		}
+		sources[name] = map[string]string{"sheet/read.go": spreadsheetRoundSource(decls, body)}
+	}
+	found := spreadsheetSignificantRoundCases(t, sources)
+	for name := range bodies {
+		t.Run(name, func(t *testing.T) { assert.Empty(t, found[name]) })
 	}
 }
 
@@ -627,13 +636,19 @@ func TestSpreadsheetRawDoubleSignificantNearMatchesStillFind(t *testing.T) {
 	return scale.Round(int32(15 - (int(x.Exponent()) + x.NumDigits())))`},
 		{name: "precision four suppresses no package findings", decls: "const significantDigits = 4\n", body: `return x.Round(int32(significantDigits - (int(x.Exponent()) + x.NumDigits())))`},
 	}
+	sources := map[string]map[string]string{}
+	for _, test := range tests {
+		sources[test.name] = map[string]string{"sheet/read.go": spreadsheetRoundSource(test.decls, test.body)}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := spreadsheetSignificantRoundCases(t, sources)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			want := "sheet/read.go:8"
 			if test.name == "precision four suppresses no package findings" {
 				want = "sheet/read.go:9"
 			}
-			assert.Equal(t, []string{want}, spreadsheetSignificantRoundFindings(t, test.decls, test.body))
+			assert.Equal(t, []string{want}, patterntest.FoundLines(found[test.name]))
 		})
 	}
 }
@@ -641,7 +656,22 @@ func TestSpreadsheetRawDoubleSignificantNearMatchesStillFind(t *testing.T) {
 func spreadsheetSignificantRoundFindings(t *testing.T, declarations, roundBody string) []string {
 	t.Helper()
 	return spreadsheetFindings(t, map[string]string{
-		"sheet/read.go": `package sheet
+		"sheet/read.go":                  spreadsheetRoundSource(declarations, roundBody),
+		"third_party/decimal/decimal.go": spreadsheetDecimalStub(),
+	})
+}
+
+// spreadsheetSignificantRoundCases is spreadsheetSignificantRoundFindings for
+// the sources of many cases at once.
+func spreadsheetSignificantRoundCases(t *testing.T, sources map[string]map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	module := spreadsheetModule()
+	module["third_party/decimal/decimal.go"] = spreadsheetDecimalStub()
+	return rulestest.RunRuleOnCases(t, NewSpreadsheetRawDoubleParsedAsExactDecimalRule(), module, sources)
+}
+
+func spreadsheetRoundSource(declarations, roundBody string) string {
+	return `package sheet
 import (
 	"github.com/shopspring/decimal"
 	"github.com/xuri/excelize/v2"
@@ -655,9 +685,7 @@ func read(rows *excelize.Rows) {
 func roundAmount(x decimal.Decimal) decimal.Decimal {
 	` + roundBody + `
 }
-`,
-		"third_party/decimal/decimal.go": spreadsheetDecimalStub(),
-	})
+`
 }
 
 func TestSpreadsheetRawDoubleSignificantIncrementedPlacesStillFind(t *testing.T) {

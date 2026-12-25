@@ -58,7 +58,7 @@ func TestTscJSONEditReusesBuildInfo(t *testing.T) {
 	t.Parallel()
 	wrapper, log := buildInfoCountingTsc(t, globalTsc7(t))
 	root := tscProject(t, wrapper, map[string]string{
-		"tsconfig.json":   `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"noEmit":true},"include":["src"]}`,
+		"tsconfig.json":   `{"compilerOptions":{"strict":true,"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"noEmit":true},"include":["src"]}`,
 		"src/main.ts":     "import config from './config.json'; export const n: number = config.value\n",
 		"src/config.json": `{"value":1}`,
 	})
@@ -542,14 +542,14 @@ func TestTscConfigResolutionChangesMatchFull(t *testing.T) {
 	}{
 		{
 			name:   "types",
-			before: `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true,"types":[]},"include":["src"]}`,
-			after:  `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true,"types":["probe"]},"include":["src"]}`,
+			before: `{"compilerOptions":{"strict":true,"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","noEmit":true,"types":[]},"include":["src"]}`,
+			after:  `{"compilerOptions":{"strict":true,"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","noEmit":true,"types":["probe"]},"include":["src"]}`,
 			files:  map[string]string{"node_modules/@types/probe/package.json": `{"name":"@types/probe","types":"index.d.ts"}`, "node_modules/@types/probe/index.d.ts": "declare const probeGlobal: number;\n"},
 		},
 		{
 			name:   "include",
-			before: `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
-			after:  `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src","types"]}`,
+			before: `{"compilerOptions":{"strict":true,"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src"]}`,
+			after:  `{"compilerOptions":{"strict":true,"lib":["es2022"],"module":"esnext","moduleResolution":"bundler","noEmit":true},"include":["src","types"]}`,
 			files:  map[string]string{"types/globals.d.ts": "declare const probeGlobal: number;\n"},
 		},
 	} {

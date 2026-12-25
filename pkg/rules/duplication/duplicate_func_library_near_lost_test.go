@@ -306,7 +306,7 @@ func Classes(xs []int, lim int) (int, int) {
 // reads what it adds to or reads the value in its condition. A break in a
 // switch leaves the switch alone.
 func TestDuplicateFuncOfLibraryNearCopyLostCopies(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryLostSource, map[string]nearCase{
 		"field named before the other pointer sets another field": {`package app
 
 type Box struct{ N, M int }
@@ -685,17 +685,7 @@ func payprovClasses(vals []int, most int) (int, int) {
 	return x, y
 }
 `, "Function payprovClasses is a near copy (100% alike) of function Classes"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryLostSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // An assignment updates an integer when it reads it only to add to it, or

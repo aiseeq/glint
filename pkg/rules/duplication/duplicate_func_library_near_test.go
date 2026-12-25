@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -185,6 +186,61 @@ func nearLibraryFilesFindings(t *testing.T, libFiles map[string]string, source s
 	violations, err := newInProcessLibraryRule().AnalyzeGoProject(ctx)
 	require.NoError(t, err)
 	return violations
+}
+
+// nearLibraryCases runs the rule over the source of every case, each a
+// package of one project that depends on the library, and returns the
+// findings by case. One load of the project serves all the cases; the rule
+// looks at each package apart.
+func nearLibraryCases(t *testing.T, libSource string, sources map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := t.TempDir()
+	writeLibraryTestModule(t, filepath.Join(root, "library"), "example.com/owner/lib", map[string]string{"lib.go": libSource})
+	consumer := filepath.Join(root, "consumer")
+	files := map[string]string{"go.mod": "module example.com/owner/app\n\ngo 1.24\n\nrequire example.com/owner/lib v1.0.0\nreplace example.com/owner/lib => ../library\n"}
+	names := slices.Sorted(maps.Keys(sources))
+	for i, name := range names {
+		files[fmt.Sprintf("case%03d/amount.go", i)] = sources[name]
+	}
+	require.NoError(t, os.MkdirAll(consumer, 0o755))
+	contexts := rulestest.ModuleIn(t, consumer, files)
+	ctx, err := core.LoadGoProject(consumer, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
+	require.NoError(t, err)
+	violations, err := newInProcessLibraryRule().AnalyzeGoProject(ctx)
+	require.NoError(t, err)
+	found := map[string][]*core.Violation{}
+	for _, v := range violations {
+		var i int
+		_, err := fmt.Sscanf(filepath.ToSlash(v.File), "case%d/amount.go", &i)
+		require.NoError(t, err, "a finding outside the cases: %s", v.File)
+		found[names[i]] = append(found[names[i]], v)
+	}
+	return found
+}
+
+// nearCase is a project function beside a library: subject is what the one
+// finding about it says; empty when there is none.
+type nearCase struct{ source, subject string }
+
+func checkNearCases(t *testing.T, libSource string, cases map[string]nearCase) {
+	t.Helper()
+	sources := map[string]string{}
+	for name, tc := range cases {
+		sources[name] = tc.source
+	}
+	found := nearLibraryCases(t, libSource, sources)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			violations := found[name]
+			if tc.subject == "" {
+				assert.Empty(t, violations)
+				return
+			}
+			require.Len(t, violations, 1)
+			assert.Contains(t, violations[0].Message, tc.subject)
+		})
+	}
 }
 
 // A copy that runs the same replacements and checks in another order is no
@@ -964,7 +1020,7 @@ func tidyReference(raw string) string {
 // below the range becomes its upper bound, a check reads another variable, the
 // bounds of a slice are swapped.
 func TestDuplicateFuncOfLibraryNearCopyLocalsInOtherRoles(t *testing.T) {
-	for name, source := range map[string]string{
+	sources := map[string]string{
 		"bounds swapped in the assignments": `package app
 
 func payprovBound(values []int, lo, hi int) []int {
@@ -1012,10 +1068,10 @@ func payprovPage(rows []string, start, end int) []string {
 	return rows[end:start]
 }
 `,
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, nearLibraryFindings(t, libraryLimitSource, source))
-		})
+	}
+	found := nearLibraryCases(t, libraryLimitSource, sources)
+	for name := range sources {
+		t.Run(name, func(t *testing.T) { assert.Empty(t, found[name]) })
 	}
 }
 
@@ -1501,7 +1557,7 @@ func BoundAll(values []int, low, high int) []int {
 // the place of a literal, a statement moved from one branch to the other are
 // other functions; a copy that moves an independent check is a copy.
 func TestDuplicateFuncOfLibraryNearCopyStatementsThatDoNotPair(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryGradeSource, map[string]nearCase{
 		"independent check moved": {`package app
 
 import "strings"
@@ -1616,17 +1672,7 @@ func payprovCounts(a, b map[string]int) []string {
 	return added
 }
 `, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryGradeSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // The library limits values to a span held in fields, sums values up to the
@@ -1698,7 +1744,7 @@ func Offsets(xs []int, base, step int) []int {
 // of another, a jump dropped and the bounds checked in the other order make
 // another function; a copy that renames the span is a copy.
 func TestDuplicateFuncOfLibraryNearCopyFieldsOperatorsAndJumps(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, librarySpanSource, map[string]nearCase{
 		"renamed": {`package app
 
 import "example.com/owner/lib"
@@ -1855,17 +1901,7 @@ func payprovOffsets(xs []int, base, step int) []int {
 	return append(out, total)
 }
 `, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, librarySpanSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // Above the bound of its table sameRest compares nothing and so takes the

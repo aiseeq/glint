@@ -313,10 +313,15 @@ func example() {
 		},
 	}
 
+	sources := map[string]map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = map[string]string{"service.go": tt.code}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, rule, nil, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, rule, map[string]string{"service.go": tt.code})
-
+			violations := found[tt.name]
 			if tt.expectMatch {
 				require.NotEmpty(t, violations, "Expected violation for: %s", tt.name)
 				assert.Equal(t, "http_body_leak", violations[0].Context["pattern"])

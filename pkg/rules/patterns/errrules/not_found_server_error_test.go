@@ -7,6 +7,7 @@ import (
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const notFoundStoreSource = `package store
@@ -651,10 +652,10 @@ func TestNotFoundAnsweredAsServerErrorGuardedReturnAfterMutation(t *testing.T) {
 			wantUnreachable: true,
 		},
 	}
+	sources := map[string]map[string]string{}
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			files := map[string]string{
-				"store/store.go": `package store
+		files := map[string]string{
+			"store/store.go": `package store
 import ("context"; "errors")
 var ErrRecordNotFound = errors.New("record not found")
 type Store struct{}
@@ -662,7 +663,7 @@ func (*Store) Report(context.Context, string) (string, error) { return "", ErrRe
 func (*Store) Other(context.Context, string) error { return ErrRecordNotFound }
 func (*Store) Fill(p *error) { *p = ErrRecordNotFound }
 `,
-				"service/service.go": `package service
+			"service/service.go": `package service
 import (
 	"context"
 	"errors"
@@ -678,7 +679,7 @@ func (s *Service) Submit(ctx context.Context, id string) (string, error) {
 BODY
 }
 `,
-				"api/api.go": `package api
+			"api/api.go": `package api
 import (
 	"errors"
 	"net/http"
@@ -705,12 +706,17 @@ func (h *Handler) check(w http.ResponseWriter, req *http.Request) {
 	}
 }
 `,
-			}
-			files["service/service.go"] = strings.Replace(files["service/service.go"], "BODY", test.body, 1)
-			notFound := rulestest.ProjectRulePlaces(t, NewNotFoundAnsweredAsServerErrorRule(), files)
-			unreachable := rulestest.ProjectRulePlaces(t, NewErrorsIsTargetUnreachableRule(), files)
-			assert.Equal(t, test.wantNotFound, len(notFound) > 0, "not-found rule")
-			assert.Equal(t, test.wantUnreachable, len(unreachable) > 0, "unreachable rule")
+		}
+		files["service/service.go"] = strings.Replace(files["service/service.go"], "BODY", test.body, 1)
+		sources[test.name] = files
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	notFound := rulestest.RunRuleOnCases(t, NewNotFoundAnsweredAsServerErrorRule(), nil, sources)
+	unreachable := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.wantNotFound, len(notFound[test.name]) > 0, "not-found rule")
+			assert.Equal(t, test.wantUnreachable, len(unreachable[test.name]) > 0, "unreachable rule")
 		})
 	}
 }

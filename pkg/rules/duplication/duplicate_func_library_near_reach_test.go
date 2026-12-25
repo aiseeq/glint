@@ -343,7 +343,7 @@ func TallyTwice(xs []int, k int) int {
 // of a field that reads another field of that field, which the comparison
 // sees as one value.
 func TestDuplicateFuncOfLibraryNearCopyReach(t *testing.T) {
-	for name, tc := range map[string]struct{ source, subject string }{
+	checkNearCases(t, libraryReachSource, map[string]nearCase{
 		"copy of a name read after the other pointer sets the field": {`package app
 
 type Box struct{ N, M int }
@@ -716,17 +716,7 @@ func payprovTally(vals []int, step int) int {
 	return s.N
 }
 `, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := nearLibraryFindings(t, libraryReachSource, tc.source)
-			if tc.subject == "" {
-				assert.Empty(t, violations)
-				return
-			}
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Message, tc.subject)
-		})
-	}
+	})
 }
 
 // Under a deferred function that may recover — a literal that calls

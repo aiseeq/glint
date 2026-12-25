@@ -2,15 +2,18 @@ package duplication
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1530,13 +1533,129 @@ func duplicateLibraryTestProject(t *testing.T, dep, project, source string, libF
 // newInProcessLibraryRule is the rule with the packages of a library listed
 // in process, as the project of a test is (rulestest.ListPackages): a
 // library a test writes is a plain module, which go list would only list
-// slower.
+// slower. The cases of a test check their projects against one library: a
+// library of the same files is listed once, and every next rule reads the
+// entry in the form the rule keeps in its cache.
 func newInProcessLibraryRule() *DuplicateFuncOfLibraryRule {
 	rule := NewDuplicateFuncOfLibraryRule()
 	rule.loadLibraryKeys = func(dir string) (libraryCacheEntry, error) {
-		return listFunctionKeys(rulestest.ListPackages, dir, false)
+		key, plain, err := plainLibraryKey(dir)
+		if err != nil {
+			return libraryCacheEntry{}, err
+		}
+		if plain {
+			if data, listed := listedLibraries.Load(key); listed {
+				var entry libraryCacheEntry
+				err := json.Unmarshal(data.([]byte), &entry)
+				return entry, err
+			}
+		}
+		entry, err := listFunctionKeys(rulestest.ListPackages, dir, false)
+		if err != nil || !plain {
+			return entry, err
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			return libraryCacheEntry{}, err
+		}
+		listedLibraries.Store(key, data)
+		return entry, nil
 	}
 	return rule
+}
+
+// listedLibraries holds the encoded libraryCacheEntry of each library the
+// tests of this process listed, by plainLibraryKey.
+var listedLibraries sync.Map
+
+// plainLibraryKey is the key of the files of a library: the names and the
+// contents. plain is false for a library whose listing depends on more than
+// its files: a go.mod with requirements or replacements, a go.work of the
+// environment, in the library or above it.
+func plainLibraryKey(dir string) (key string, plain bool, err error) {
+	if gowork := os.Getenv("GOWORK"); gowork != "" && gowork != "off" {
+		return "", false, nil
+	}
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		if _, err := os.Stat(filepath.Join(parent, "go.work")); err == nil {
+			return "", false, nil
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
+	parts := [][]byte{[]byte(os.Getenv("GOFLAGS"))}
+	plain = true
+	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			plain = false
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "go.mod" && (bytes.Contains(data, []byte("require")) || bytes.Contains(data, []byte("replace"))) {
+			plain = false
+		}
+		parts = append(parts, []byte(rel), data)
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return toolcache.Key(parts...), plain, nil
+}
+
+// A library is listed once for the same files alone: one of other files gets
+// a listing of its own, and one that depends on more than its files is listed
+// every time.
+func TestListedLibrariesAreToldApart(t *testing.T) {
+	const body = "package lib\n\nfunc Sum(xs []int) int {\n\ttotal := 0\n\tfor _, x := range xs {\n\t\ttotal += x\n\t}\n\treturn total\n}\n"
+	library := func(name string, files map[string]string) string {
+		dir := filepath.Join(t.TempDir(), name)
+		writeLibraryTestModule(t, dir, "example.com/owner/lib", files)
+		return dir
+	}
+	first := library("first", map[string]string{"lib.go": body})
+	same := library("same", map[string]string{"lib.go": body})
+	grown := strings.Replace(body, "total += x", "total -= x", 1)
+	others := map[string]string{
+		"another body": library("body", map[string]string{"lib.go": grown}),
+		"another file": library("file", map[string]string{"sum.go": body}),
+		"a file more":  library("more", map[string]string{"lib.go": body, "sub/sub.go": "package sub\n"}),
+	}
+	key := func(dir string) string {
+		key, plain, err := plainLibraryKey(dir)
+		require.NoError(t, err)
+		require.True(t, plain, dir)
+		return key
+	}
+	list := newInProcessLibraryRule().loadLibraryKeys
+	want, err := list(first)
+	require.NoError(t, err)
+	got, err := list(same)
+	require.NoError(t, err)
+	assert.Equal(t, key(first), key(same))
+	assert.Equal(t, want, got)
+	for name, dir := range others {
+		assert.NotEqual(t, key(first), key(dir), name)
+	}
+	got, err = list(others["another body"])
+	require.NoError(t, err)
+	assert.NotEqual(t, want, got)
+
+	require.NoError(t, os.WriteFile(filepath.Join(same, "go.mod"), []byte("module example.com/owner/lib\n\ngo 1.24\n\nrequire example.com/owner/dep v1.0.0\n"), 0o600))
+	_, plain, err := plainLibraryKey(same)
+	require.NoError(t, err)
+	assert.False(t, plain, "a library with requirements")
 }
 
 func writeLibraryTestModule(t *testing.T, dir, modulePath string, files map[string]string) {

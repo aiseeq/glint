@@ -120,8 +120,10 @@ func TestAdvisoryRules(t *testing.T) {
 
 // Crossing a size threshold must not raise the severity of a marker or
 // exception, even when the suppressed finding comes from the result cache.
+// One project crosses the threshold of every rule at once: each rule has a
+// file and a marker or an exception of its own, so one run judges them all.
 func TestAdvisorySuppressions(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		rule, category, file string
 		below                int
 		source               func(int) string
@@ -145,51 +147,71 @@ func TestAdvisorySuppressions(t *testing.T) {
 		{"shell-script-size", "architecture", "large.sh", 20480, func(n int) string {
 			return "#!/bin/sh\n#" + strings.Repeat("a", n-12) + "\n"
 		}},
-	} {
-		t.Run(tc.rule, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("GLINT_CACHE_DIR", t.TempDir())
-			writeModuleFile(t, root, "go.mod", "module example.com/sample\n\ngo 1.24\n")
-			writeModuleFile(t, root, "main.go", "package main\n\nfunc main() { println(1) }\n")
-			if tc.rule == "shell-script-size" {
-				gitTrack(t, root, "main.go")
-			}
-			config := "settings:\n  fail_on: medium\n"
-			oversight := core.SuppressionReasonRule
-			if tc.category != "" {
-				config += fmt.Sprintf("categories:\n  %s:\n    rules:\n      %s:\n        exceptions:\n          - files: \"**\"\n            reason: legacy code\n", tc.category, tc.rule)
-				oversight = broadExclusionRule
-			}
-			writeModuleFile(t, root, ".glint.yaml", config)
-			for _, n := range []int{tc.below, tc.below + 1} {
-				writeModuleFile(t, root, tc.file, tc.source(n))
-				check := func(severity string, flags ...string) output.JSONReport {
-					t.Helper()
-					args := append([]string{".", "-s", severity, "-o", "json"}, flags...)
-					data := advisoryCheck(t, root, 0, args...)
-					var report output.JSONReport
-					require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
-					t.Logf("%s %d -s %s %v: total=%d bySeverity=%v byRule=%v", tc.rule, n, severity, flags, report.Summary.Total, report.BySeverity, report.ByRule)
-					for _, v := range report.Advisories {
-						assert.NotEqual(t, tc.rule, v.Rule)
-					}
-					return report
-				}
-				flags := []string{"--no-cache"}
-				if tc.rule != "instruction-size" {
-					flags = append(flags, "-r", tc.rule+","+oversight)
-				}
-				assert.Empty(t, check("medium", flags...).Advisories)
+	}
+	t.Setenv("GLINT_CACHE_DIR", t.TempDir())
+	project := func(git bool) string {
+		root := t.TempDir()
+		writeModuleFile(t, root, "go.mod", "module example.com/sample\n\ngo 1.24\n")
+		writeModuleFile(t, root, "main.go", "package main\n\nfunc main() { println(1) }\n")
+		if git {
+			gitTrack(t, root, "main.go")
+		}
+		return root
+	}
+	check := func(t *testing.T, root, severity string, flags ...string) output.JSONReport {
+		t.Helper()
+		data := advisoryCheck(t, root, 0, append([]string{".", "-s", severity, "-o", "json"}, flags...)...)
+		var report output.JSONReport
+		require.NoError(t, json.NewDecoder(strings.NewReader(data)).Decode(&report))
+		assert.Zero(t, report.Summary.Total)
+		return report
+	}
 
-				withStale := tc.rule + "," + oversight + ",stale-suppression,dead-config-exception"
-				low := check("low", "-r", withStale)
-				assert.Zero(t, low.Summary.Total)
-				if assert.Len(t, low.Advisories, 1) {
-					assert.Equal(t, oversight, low.Advisories[0].Rule)
-					assert.Equal(t, "low", strings.ToLower(low.Advisories[0].Severity))
-				}
-				assert.Empty(t, check("medium", "-r", withStale).Advisories)
+	all, documented := project(true), project(false)
+	exception := func(rule string) string {
+		return "      " + rule + ":\n        exceptions:\n          - files: \"**\"\n            reason: legacy code\n"
+	}
+	config := "settings:\n  fail_on: medium\ncategories:\n"
+	writeModuleFile(t, documented, ".glint.yaml", config+"  documentation:\n    rules:\n"+exception("instruction-size"))
+	names := []string{core.SuppressionReasonRule, broadExclusionRule}
+	category := ""
+	owner := map[string]string{} // the place of a marker or an exception, by the rule it silences
+	for _, tc := range cases {
+		names = append(names, tc.rule)
+		if tc.category == "" {
+			owner[core.SuppressionReasonRule+" main.go:3"] = tc.rule
+			continue
+		}
+		if tc.category != category {
+			category = tc.category
+			config += "  " + category + ":\n    rules:\n"
+		}
+		owner[fmt.Sprintf("%s .glint.yaml:%d", broadExclusionRule, strings.Count(config, "\n")+3)] = tc.rule
+		config += exception(tc.rule)
+	}
+	writeModuleFile(t, all, ".glint.yaml", config)
+	sized := strings.Join(names, ",")
+	withStale := sized + ",stale-suppression,dead-config-exception"
+
+	for over, side := range []string{"below the threshold", "over the threshold"} {
+		t.Run(side, func(t *testing.T) {
+			for _, tc := range cases {
+				writeModuleFile(t, all, tc.file, tc.source(tc.below+over))
 			}
+			assert.Empty(t, check(t, all, "medium", "--no-cache", "-r", sized).Advisories)
+			silenced := map[string]string{}
+			for _, v := range check(t, all, "low", "-r", withStale).Advisories {
+				place := fmt.Sprintf("%s %s:%d", v.Rule, v.File, v.Line)
+				silenced[place] = owner[place]
+				assert.Equal(t, "low", strings.ToLower(v.Severity), "%s of %s", place, owner[place])
+			}
+			assert.Equal(t, owner, silenced)
+			assert.Empty(t, check(t, all, "medium", "-r", withStale).Advisories)
+
+			// Every rule on, as a plain check runs: an instruction file is
+			// the one that no other rule reports on at this severity.
+			writeModuleFile(t, documented, "CLAUDE.md", cases[0].source(cases[0].below+over))
+			assert.Empty(t, check(t, documented, "medium", "--no-cache").Advisories)
 		})
 	}
 }

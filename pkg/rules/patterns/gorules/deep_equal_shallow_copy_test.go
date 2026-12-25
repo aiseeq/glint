@@ -76,9 +76,9 @@ func TestDeepEqualShallowCopyRepros(t *testing.T) {
 		{name: "closure", body: `func f(s *state) func() bool { before := *s; s.marks["x"] = true; return func() bool { return reflect.DeepEqual(before, *s) } }`, want: true},
 		{name: "deferred closure", body: `func f(s *state) { before := *s; s.marks["x"] = true; defer func() { _ = reflect.DeepEqual(before, *s) }() }`, want: true},
 	}
+	sources := map[string]map[string]string{}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			source := `package sample
+		sources[tc.name] = map[string]string{"state.go": `package sample
 import ("log"; "maps"; "reflect"; "time")
 type state struct { marks map[string]bool }
 var _ = log.Print
@@ -116,10 +116,15 @@ func writeMap(m map[string]bool) { m["x"] = true }
 func writeStruct(s state) { s.marks["x"] = true }
 func mutateIndex(i *int) { *i++ }
 func cloneMarks(m map[string]bool) map[string]bool { return maps.Clone(m) }
-` + tc.body + "\n"
-			violations := rulestest.RunRuleOnFiles(t, NewDeepEqualShallowCopyRule(), map[string]string{"state.go": source})
+` + tc.body + "\n"}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, NewDeepEqualShallowCopyRule(), nil, sources)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := found[tc.name]
 			if tc.want {
-				require.Len(t, violations, 1, tc.name+"\n"+source)
+				require.Len(t, violations, 1, tc.name+"\n"+sources[tc.name]["state.go"])
 				require.Equal(t, "deep-equal-shallow-copy", violations[0].Rule)
 			} else {
 				require.Empty(t, violations, tc.name)

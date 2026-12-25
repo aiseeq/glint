@@ -439,16 +439,15 @@ func count(words []string) int {
 		},
 	}
 
+	sources := map[string]map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = map[string]string{"app/app.go": tt.source}
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := rulestest.RunRuleOnCases(t, NewUnboundedMapRule(), map[string]string{"cmd/server/main.go": unboundedMapServer}, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod":             "module example.com/rulestest\n\ngo 1.24\n",
-				"app/app.go":         tt.source,
-				"cmd/server/main.go": unboundedMapServer,
-			}
-			violations, err := NewUnboundedMapRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			assert.Equal(t, tt.expects, patterntest.FoundLines(violations))
+			assert.Equal(t, tt.expects, patterntest.FoundLines(found[tt.name]))
 		})
 	}
 }

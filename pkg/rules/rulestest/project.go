@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,6 +216,44 @@ func RunRuleOnProject(t *testing.T, rule rules.Rule, project *core.GoProjectCont
 func RunRuleOnFiles(t *testing.T, rule rules.Rule, files map[string]string) []*core.Violation {
 	t.Helper()
 	return RunRuleOnProject(t, rule, Project(t, files))
+}
+
+// RunRuleOnCases runs the rule over the files of many cases at once, as
+// RunRuleOnFiles does over the files of one, and returns the findings by case
+// with the file named as the case names it. One load of the module serves all
+// the cases: starting the go command takes most of the time of a small load.
+// Every case is a directory of the module, and an import of a package of
+// example.com/rulestest in it is one of the case. Files of shared are of the
+// module itself: its go.mod, a stub of a library.
+//
+// It fits cases that differ in their source alone. A test of what the rule
+// makes of the whole module, of its root or of a path from it loads the files
+// apart.
+func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cases map[string]map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	const module = `"example.com/rulestest/`
+	files := maps.Clone(shared)
+	if files == nil {
+		files = map[string]string{}
+	}
+	names := slices.Sorted(maps.Keys(cases))
+	dirs := map[string]string{}
+	for i, name := range names {
+		dir := fmt.Sprintf("case%03d", i)
+		dirs[dir] = name
+		for path, source := range cases[name] {
+			files[dir+"/"+path] = strings.ReplaceAll(source, module, module+dir+"/")
+		}
+	}
+	found := map[string][]*core.Violation{}
+	for _, v := range RunRuleOnFiles(t, rule, files) {
+		dir, path, _ := strings.Cut(filepath.ToSlash(v.File), "/")
+		name, ok := dirs[dir]
+		require.True(t, ok, "a finding outside the cases: %s:%d %s", v.File, v.Line, v.Message)
+		v.File = path
+		found[name] = append(found[name], v)
+	}
+	return found
 }
 
 // ProjectFilesRulePlaces runs a project-files rule on all files in a throwaway
