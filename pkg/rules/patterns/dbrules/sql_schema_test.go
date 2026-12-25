@@ -78,6 +78,8 @@ func TestSQLUnknownColumnSentence(t *testing.T) {
 		"Select an account from your accounts":                      0,
 		"Select a size from list":                                   0,
 		"Delete from the list":                                      0,
+		"Select another size from my list":                          0,
+		"Select files from each folder":                             0,
 		"SELECT size FROM the_missing_table":                        1,
 		"SELECT size FROM the_missing_table t":                      1,
 		"SELECT a, b FROM missing":                                  1,

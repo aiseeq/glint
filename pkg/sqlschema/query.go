@@ -83,10 +83,10 @@ func parse(sql string) (*pgquery.ParseResult, bool) {
 }
 
 // determinerNoun is an English article or possessive before another word.
-var determinerNoun = regexp.MustCompile(`(?i)^(?:an?|the|this|these|those|your|our|their|its)\s+([a-z]+)`)
+var determinerNoun = regexp.MustCompile(`(?i)^(?:an?|the|this|these|those|my|your|our|their|its|each|every|another)\s+([a-z]+)`)
 
 // sentenceStart finds the text worth a look at its tree.
-var sentenceStart = regexp.MustCompile(`(?i)\b(?:select|from)\s+(?:an?|the|this|these|those|your|our|their|its)\s`)
+var sentenceStart = regexp.MustCompile(`(?i)\b(?:select|from)\s+(?:an?|the|this|these|those|my|your|our|their|its|each|every|another)\s`)
 
 // isSentence reports English that parses as a statement, "Select a size from
 // the list": the grammar takes the article for a column or a table and the
