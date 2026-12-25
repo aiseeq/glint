@@ -173,9 +173,9 @@ func (a *selfExecAnalysis) paramConstant(b *selfExecBody, key any) (string, bool
 }
 
 // callSitesOf returns the calls of a function, and finds once the
-// functions used other than by a call: a name of a function that appears
-// anywhere but as the callee of a call - even one that names something
-// else - counts.
+// functions used other than by a call. Types tell which function a name of
+// package code is; a name in a test file, even one that names something
+// else, counts for the package of the test and for those it imports.
 func (a *selfExecAnalysis) callSitesOf(b *selfExecBody) []selfExecCallSite {
 	if a.callSites != nil {
 		return a.callSites[b]
@@ -190,6 +190,13 @@ func (a *selfExecAnalysis) callSitesOf(b *selfExecBody) []selfExecCallSite {
 		for _, assign := range a.facts(body).assigns {
 			for _, rhs := range assign.rhs {
 				roots = append(roots, rhs)
+			}
+		}
+		var scopes []string
+		if body.tests != nil {
+			scopes = append(scopes, body.tests.dir, a.index.pkgOfDir[body.tests.dir])
+			for _, imp := range patternkit.FileImports(body.file) {
+				scopes = append(scopes, imp.Path)
 			}
 		}
 		for _, root := range roots {
@@ -207,8 +214,16 @@ func (a *selfExecAnalysis) callSitesOf(b *selfExecBody) []selfExecCallSite {
 						a.callSites[callee] = append(a.callSites[callee], selfExecCallSite{body: body, call: node})
 					}
 				case *ast.Ident:
-					if !callees[node] {
-						used[node.Name] = true
+					if callees[node] {
+						break
+					}
+					if body.info != nil {
+						if fn, ok := body.info.Uses[node].(*types.Func); ok {
+							used[fn.Origin().FullName()] = true
+						}
+					}
+					for _, scope := range scopes {
+						used[scope+"."+node.Name] = true
 					}
 				}
 				return true
@@ -216,7 +231,13 @@ func (a *selfExecAnalysis) callSitesOf(b *selfExecBody) []selfExecCallSite {
 		}
 	}
 	for _, body := range a.bodies {
-		if body.decl != nil && used[body.decl.Name.Name] {
+		scope := body.pkg
+		if body.tests != nil {
+			scope = body.tests.dir
+		}
+		// By name and not by object: every module of a repository is loaded
+		// with objects of its own.
+		if used[scope+"."+body.decl.Name.Name] {
 			a.escaped[body] = true
 		}
 	}

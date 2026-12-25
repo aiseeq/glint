@@ -642,11 +642,15 @@ func TestNothing(t *testing.T) {}
 			suggestion: "Answer the child before the launch: move the branch that answers it above the start, or start the child from a test",
 		},
 	}
+	sources := map[string]map[string]string{}
+	for name, c := range cases {
+		sources[name] = map[string]string{"relay/relay.go": "package relay\n"}
+		maps.Copy(sources[name], c.files)
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, sources)
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{"relay/relay.go": "package relay\n"}
-			maps.Copy(files, c.files)
-			violations := rulestest.RunRuleOnFiles(t, NewSelfExecInTestRule(), files)
+			violations := found[name]
 			require.Len(t, violations, 1)
 			_, reason, _ := strings.Cut(violations[0].Message, " — ")
 			assert.Equal(t, c.reason, reason)
@@ -740,11 +744,15 @@ func TestSelfExecInTestRule_MessageNamesTheOneReadThatCannotEnd(t *testing.T) {
 			"relay/relay_test.go": selfExecRelayChild("\t\tprintln(\"child\")", "\nfunc home() string { return os.Getenv(\"RELAY_HOME\") }\n"),
 		}, reason: named},
 	}
+	sources := map[string]map[string]string{}
+	for name, c := range cases {
+		sources[name] = map[string]string{"relay/relay.go": "package relay\n"}
+		maps.Copy(sources[name], c.files)
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, sources)
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{"relay/relay.go": "package relay\n"}
-			maps.Copy(files, c.files)
-			violations := rulestest.RunRuleOnFiles(t, NewSelfExecInTestRule(), files)
+			violations := found[name]
 			require.Len(t, violations, 1)
 			_, reason, _ := strings.Cut(violations[0].Message, " — ")
 			assert.Equal(t, c.reason, reason)
@@ -917,11 +925,15 @@ func Launch() {
 		"package code: a builtin":                                        {files: inPackage("", "_ = len(os.Args)"), named: true},
 		"package code: the standard library, builtins and conversions":   {files: inPackage("", "fmt.Println(len(os.Args), []byte(\"x\"), string(rune(65)))"), named: true},
 	}
+	sources := map[string]map[string]string{}
+	for name, c := range cases {
+		sources[name] = map[string]string{"mode/mode.go": "package mode\n\nfunc Serve() {}\n\ntype M struct{}\n\nfunc (M) Run() {}\n"}
+		maps.Copy(sources[name], c.files)
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), map[string]string{"go.mod": goMod}, sources)
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{"go.mod": goMod, "mode/mode.go": "package mode\n\nfunc Serve() {}\n\ntype M struct{}\n\nfunc (M) Run() {}\n"}
-			maps.Copy(files, c.files)
-			violations := rulestest.RunRuleOnFiles(t, NewSelfExecInTestRule(), files)
+			violations := found[name]
 			require.Len(t, violations, 1)
 			_, reason, _ := strings.Cut(violations[0].Message, " — ")
 			if c.named {

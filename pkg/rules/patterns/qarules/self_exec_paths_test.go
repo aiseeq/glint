@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -23,24 +24,29 @@ func selfExecBooms(files map[string]string) []string {
 	return places
 }
 
-// selfExecExpect runs the rule on the files and expects a finding on every
-// line marked "// boom" and nowhere else.
+// selfExecCases runs each case as a subtest of a package app: app/app.go
+// and app/app_test.go, and more files where a case names them. It expects a
+// finding on every line marked "// boom" and nowhere else.
+func selfExecCases(t *testing.T, cases map[string]map[string]string) {
+	t.Helper()
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, cases)
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) { selfExecAtBooms(t, files, rulestest.ViolationPlaces(found[name])) })
+	}
+}
+
+// selfExecExpect does so for one set of files.
 func selfExecExpect(t *testing.T, files map[string]string) {
 	t.Helper()
-	places := selfExecPlaces(t, files)
+	selfExecAtBooms(t, files, selfExecPlaces(t, files))
+}
+
+func selfExecAtBooms(t *testing.T, files map[string]string, places []string) {
+	t.Helper()
 	if places == nil {
 		places = []string{}
 	}
 	assert.Equal(t, selfExecBooms(files), places)
-}
-
-// selfExecCases runs each case as a subtest of a package app: app/app.go
-// and app/app_test.go, and more files where a case names them.
-func selfExecCases(t *testing.T, cases map[string]map[string]string) {
-	t.Helper()
-	for name, files := range cases {
-		t.Run(name, func(t *testing.T) { selfExecExpect(t, files) })
-	}
 }
 
 const selfExecDaemonPkg = `package daemon
