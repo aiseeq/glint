@@ -455,8 +455,24 @@ func mainSubprocess(t *testing.T, args []string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(executable, "-test.run=^TestMainE2EHelper$")
-	cmd.Env = append(os.Environ(), "GLINT_MAIN_E2E=1", "GLINT_MAIN_ARGS="+string(encoded))
+	cmd.Env = append(os.Environ(), "GLINT_MAIN_E2E=1", "GLINT_MAIN_ARGS="+string(encoded), "TMPDIR="+t.TempDir())
 	return cmd
+}
+
+// main leaves through os.Exit, past the cleanup of TestMain.
+func TestMainSubprocessLeavesNoTemporaryFiles(t *testing.T) {
+	shared := t.TempDir()
+	t.Setenv("TMPDIR", shared)
+	if out, err := mainSubprocess(t, []string{"check", "--no-such-flag"}).CombinedOutput(); err == nil {
+		t.Fatalf("an unknown flag passed: %s", out)
+	}
+	left, err := os.ReadDir(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("the child left %v", left)
+	}
 }
 
 func TestMainChangesDirectoryBeforeLoadingConfigAndPaths(t *testing.T) {
