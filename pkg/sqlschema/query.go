@@ -82,7 +82,7 @@ func parse(sql string) (*pgquery.ParseResult, bool) {
 	return nil, false
 }
 
-// determinerNoun is an English article or possessive before another word.
+// determinerNoun is an English determiner before another word.
 var determinerNoun = regexp.MustCompile(`(?i)^(?:an?|the|this|these|those|my|your|our|their|its|each|every|another)\s+([a-z]+)`)
 
 // sentenceStart finds the text worth a look at its tree.
