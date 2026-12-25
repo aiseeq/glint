@@ -455,6 +455,20 @@ func (s *writeSummary) record(write writeCall) {
 	s.writes = append(s.writes, write)
 }
 
+// withoutEscaped returns the summary less the writes of the closures: the function
+// they belong to is returned and stored, not run.
+func (s *writeSummary) withoutEscaped() *writeSummary {
+	own := *s
+	own.writes = slices.DeleteFunc(slices.Clone(s.writes), func(w writeCall) bool { return w.escaped })
+	own.exits = slices.Clone(s.exits)
+	for i, exit := range own.exits {
+		if exit.write != nil && exit.write.escaped {
+			own.exits[i].write = nil
+		}
+	}
+	return &own
+}
+
 func (s *writeSummary) offend(first, second writeCall) {
 	if s.offends {
 		return
@@ -472,11 +486,10 @@ type callGraph struct {
 	funcs     map[string]*funcNode
 	summaries map[string]*writeSummary
 	visiting  map[string]bool
-	// deferred — параметры-функции, которые хелпер только сохраняет или запускает в
-	// своей горутине: переданное в них замыкание в проходе вызывающего не выполняется.
-	deferred map[types.Object]bool
-	project  *core.GoProjectContext
-	decls    map[*types.Func]patternkit.TypedFuncDecl
+	// params — что хелпер делает со своими параметрами-функциями.
+	params  map[types.Object]paramUse
+	project *core.GoProjectContext
+	decls   map[*types.Func]patternkit.TypedFuncDecl
 	// readers — разобранные методы хранилищ: true, если тело только читает.
 	readers map[*types.Func]bool
 	proof   *patternkit.ReadProof
@@ -594,7 +607,7 @@ func (g *callGraph) summary(name string) *writeSummary {
 	}
 	g.visiting[name] = true
 	summary := &writeSummary{contextParamIndex: -1}
-	analyzer := &writeFlowAnalyzer{graph: g, info: node.info, summary: summary, aborting: loopAbortingCalls(node.decl.Body),
+	analyzer := &writeFlowAnalyzer{graph: g, info: node.info, decl: node.decl, summary: summary, aborting: loopAbortingCalls(node.decl.Body),
 		rebound: reboundVariables(node.decl.Body, node.info)}
 	var signature *types.Signature
 	if fn, ok := node.info.Defs[node.decl.Name].(*types.Func); ok {
@@ -623,7 +636,7 @@ func (r *MultiWriteNoTransactionRule) buildGraph(ctx *core.GoProjectContext) *ca
 		funcs:     make(map[string]*funcNode),
 		summaries: make(map[string]*writeSummary),
 		visiting:  make(map[string]bool),
-		deferred:  make(map[types.Object]bool),
+		params:    make(map[types.Object]paramUse),
 		project:   ctx,
 		readers:   make(map[*types.Func]bool),
 	}
@@ -700,6 +713,10 @@ type writeFlowAnalyzer struct {
 	rebound map[types.Object]bool
 	// escaped is set while walking a closure that is not called in place.
 	escaped bool
+	// decl is the function being summarised. serving is set while walking a closure
+	// that is handed a response writer.
+	decl    *ast.FuncDecl
+	serving bool
 	// aborting are the calls made once per item of a loop that returns at
 	// the first one failing.
 	aborting map[*ast.CallExpr]bool
@@ -930,11 +947,15 @@ func (a *writeFlowAnalyzer) scan(node ast.Node, paths []writePath) []writePath {
 	}
 	switch current := node.(type) {
 	case *ast.FuncLit:
+		if a.servedLater(current) {
+			a.separate(current)
+			return paths
+		}
 		// Замыкание как значение — в переменной, аргументе, поле, канале — выполнится
 		// позже или в другом месте: страж места, где оно написано, его не охраняет.
 		return a.closure(current, paths, false)
 	case *ast.CallExpr:
-		return a.call(current, paths)
+		return a.call(current, paths, false)
 	case *ast.CompositeLit:
 		// Замыкание, положенное в поле или элемент, здесь не выполняется: его
 		// вызовет тот, кто получит значение, — планировщик, роутер, очередь.
@@ -944,9 +965,7 @@ func (a *writeFlowAnalyzer) scan(node ast.Node, paths []writePath) []writePath {
 				paths = a.scan(kv.Key, paths)
 				value = kv.Value
 			}
-			if _, ok := ast.Unparen(value).(*ast.FuncLit); !ok {
-				paths = a.scan(value, paths)
-			}
+			paths = a.scanKept(value, paths)
 		}
 		return paths
 	}
@@ -957,8 +976,9 @@ func (a *writeFlowAnalyzer) scan(node ast.Node, paths []writePath) []writePath {
 }
 
 // call applies one call to the paths: a store mutation adds its write, a call
-// of a project function splices in that function's summary.
-func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writePath {
+// of a project function splices in that function's summary. kept: the result of
+// the call is only stored.
+func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath, kept bool) []writePath {
 	rule := a.graph.rule
 	if rule.isTransactionRunner(call, a.info, a.graph.runners) {
 		// Записи внутри колбэка транзакции уже защищены — вглубь не идём.
@@ -974,7 +994,9 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writeP
 		paths = a.scan(call.Fun, paths)
 	}
 	for i, arg := range call.Args {
-		if _, ok := ast.Unparen(arg).(*ast.FuncLit); ok && a.graph.closureDeferred(call, i, a.info) {
+		use := a.graph.paramUse(call, i, a.info)
+		if use == paramKept || kept && (use == paramWrapped || a.info.Types[call.Fun].IsType()) {
+			paths = a.scanKept(arg, paths)
 			continue
 		}
 		paths = a.scan(arg, paths)
@@ -996,21 +1018,94 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath) []writeP
 	if callee == nil {
 		return withResult(paths, call, outcomeUnknown)
 	}
+	if kept && returnsFunction(call, a.info) {
+		callee = callee.withoutEscaped()
+	}
 	return a.through(paths, callee, a.graph.funcs[name].display, call)
 }
 
-// closureDeferred reports whether the project function called here only stores the
-// closure passed as argument i, or runs it in a goroutine of its own: then the
-// closure's writes are not part of the caller's pass.
-func (g *callGraph) closureDeferred(call *ast.CallExpr, i int, info *types.Info) bool {
+// scanKept evaluates a value that is only kept here, for someone else to run: a
+// closure in it, also one handed to a wrapper, is a unit of work of its own.
+func (a *writeFlowAnalyzer) scanKept(value ast.Expr, paths []writePath) []writePath {
+	switch current := ast.Unparen(value).(type) {
+	case *ast.FuncLit:
+		a.separate(current)
+		return paths
+	case *ast.CallExpr:
+		return a.call(current, paths, true)
+	}
+	return a.scan(value, paths)
+}
+
+// separate walks a closure that runs apart from the function it is written in: its
+// writes are not the function's, a pair inside it is still found.
+func (a *writeFlowAnalyzer) separate(literal *ast.FuncLit) {
+	outer, serving := a.summary, a.serving
+	a.summary = &writeSummary{contextParamIndex: -1}
+	a.serving = serving || takesResponseWriter(literal, a.info)
+	a.closure(literal, []writePath{{}}, false)
+	inner := a.summary
+	a.summary, a.serving = outer, serving
+	if inner.offends && !inner.calleeOffends {
+		outer.offend(inner.pair[0], inner.pair[1])
+	}
+}
+
+// servedLater reports a request handler written where there is no response to write
+// to: it is being registered, and runs once per request.
+func (a *writeFlowAnalyzer) servedLater(literal *ast.FuncLit) bool {
+	return takesResponseWriter(literal, a.info) && !a.serving && !holdsResponseWriter(a.decl, a.info)
+}
+
+func takesResponseWriter(literal *ast.FuncLit, info *types.Info) bool {
+	return slices.ContainsFunc(literal.Type.Params.List, func(field *ast.Field) bool {
+		return isResponseWriter(info.TypeOf(field.Type))
+	})
+}
+
+// holdsResponseWriter reports a function with a response writer at hand, in a
+// parameter or any other value, outside the handlers written in it.
+func holdsResponseWriter(decl *ast.FuncDecl, info *types.Info) bool {
+	found := false
+	ast.Inspect(decl, func(n ast.Node) bool {
+		if literal, ok := n.(*ast.FuncLit); ok && takesResponseWriter(literal, info) {
+			return false
+		}
+		if ident, ok := n.(*ast.Ident); ok {
+			obj, isVar := info.ObjectOf(ident).(*types.Var)
+			found = found || isVar && isResponseWriter(obj.Type())
+		}
+		return !found
+	})
+	return found
+}
+
+func isResponseWriter(t types.Type) bool {
+	return patternkit.IsNamedType(t, "net/http", "ResponseWriter")
+}
+
+// paramUse is what a project function does with a function passed to it.
+type paramUse int
+
+const (
+	// paramRun: may call it before returning.
+	paramRun paramUse = iota
+	// paramKept: only stores it or runs it in a goroutine of its own.
+	paramKept
+	// paramWrapped: calls it only from a function it returns.
+	paramWrapped
+)
+
+// paramUse tells what the project function called here does with argument i.
+func (g *callGraph) paramUse(call *ast.CallExpr, i int, info *types.Info) paramUse {
 	node := g.funcs[resolvedCalleeName(call, info)]
 	if node == nil || call.Ellipsis.IsValid() {
-		return false
+		return paramRun
 	}
 	var params []*ast.Ident
 	for _, field := range node.decl.Type.Params.List {
 		if _, variadic := field.Type.(*ast.Ellipsis); variadic {
-			return false
+			return paramRun
 		}
 		if len(field.Names) == 0 {
 			params = append(params, nil)
@@ -1018,87 +1113,130 @@ func (g *callGraph) closureDeferred(call *ast.CallExpr, i int, info *types.Info)
 		params = append(params, field.Names...)
 	}
 	if i >= len(params) {
-		return false
+		return paramRun
 	}
 	if params[i] == nil {
 		// Безымянный параметр не вызвать.
-		return true
+		return paramKept
 	}
 	obj := node.info.Defs[params[i]]
 	if obj == nil {
-		return true
+		return paramKept
 	}
-	deferred, ok := g.deferred[obj]
+	use, ok := g.params[obj]
 	if !ok {
-		deferred = paramDeferred(node.decl.Body, obj, node.info)
-		g.deferred[obj] = deferred
+		// Пока параметр разбирается, передача ему по кругу ничего не доказывает.
+		g.params[obj] = paramRun
+		use = g.usesOfParam(node, obj)
+		g.params[obj] = use
 	}
-	return deferred
+	return use
 }
 
-// paramDeferred reports whether every use of the function parameter stores it — as a
-// field or element of a composite literal, into a field or element, as a result — or
-// hands it to a goroutine: started by `go`, passed to the started function, or called
-// inside its body.
-func paramDeferred(body *ast.BlockStmt, param types.Object, info *types.Info) bool {
-	deferred := true
+// usesOfParam sums up every use of a function parameter: one that may run it
+// decides, then one inside a returned function.
+func (g *callGraph) usesOfParam(node *funcNode, param types.Object) paramUse {
+	sum := paramKept
 	var stack []ast.Node
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(node.decl.Body, func(n ast.Node) bool {
 		if n == nil {
 			stack = stack[:len(stack)-1]
 			return true
 		}
-		if ident, ok := n.(*ast.Ident); ok && info.Uses[ident] == param && !useDeferred(ident, stack) {
-			deferred = false
+		if ident, ok := n.(*ast.Ident); ok && node.info.Uses[ident] == param && sum != paramRun {
+			switch g.useOf(ident, stack, node.info) {
+			case paramRun:
+				sum = paramRun
+			case paramWrapped:
+				sum = paramWrapped
+			}
 		}
 		stack = append(stack, n)
-		return deferred
+		return true
 	})
-	return deferred
+	return sum
 }
 
-// useDeferred classifies one use of a function parameter; stack holds its ancestors,
+// useOf classifies one use of a function parameter; stack holds its ancestors,
 // innermost last.
-func useDeferred(ident *ast.Ident, stack []ast.Node) bool {
+func (g *callGraph) useOf(ident *ast.Ident, stack []ast.Node, info *types.Info) paramUse {
 	for k, ancestor := range stack {
-		g, ok := ancestor.(*ast.GoStmt)
-		if !ok {
-			continue
-		}
-		// Под `go` вызов функции (и тело замыкания) выполняется в новой горутине, а
-		// аргументы вычисляются сейчас: отложено то, что в них передано значением.
-		var inner ast.Node = ident
-		if k+2 < len(stack) {
-			inner = stack[k+2]
-		}
-		if inner == g.Call.Fun {
-			return true
-		}
-		switch inner.(type) {
-		case *ast.Ident, *ast.FuncLit:
-			return true
+		switch current := ancestor.(type) {
+		case *ast.GoStmt:
+			// Под `go` вызов функции (и тело замыкания) выполняется в новой горутине, а
+			// аргументы вычисляются сейчас: отложено то, что в них передано значением.
+			var inner ast.Node = ident
+			if k+2 < len(stack) {
+				inner = stack[k+2]
+			}
+			if inner == current.Call.Fun {
+				return paramKept
+			}
+			switch inner.(type) {
+			case *ast.Ident, *ast.FuncLit:
+				return paramKept
+			}
+		case *ast.FuncLit:
+			kept, returned := g.valueKept(current, stack[:k], info)
+			if kept {
+				return paramKept
+			}
+			if returned {
+				return paramWrapped
+			}
 		}
 	}
-	if len(stack) == 0 {
-		return false
+	if kept, returned := g.valueKept(ident, stack, info); kept || returned {
+		return paramKept
 	}
-	switch parent := stack[len(stack)-1].(type) {
-	case *ast.KeyValueExpr:
-		return parent.Value == ident && len(stack) > 1 && isCompositeLit(stack[len(stack)-2])
-	case *ast.CompositeLit, *ast.ReturnStmt:
-		return true
-	case *ast.AssignStmt:
-		for j, rhs := range parent.Rhs {
-			if rhs != ident || j >= len(parent.Lhs) {
-				continue
+	return paramRun
+}
+
+// valueKept reports whether the value is only stored — as a field or element of a
+// composite literal, into a field or element, by the function it is passed to — or
+// is a result of the enclosing function; stack holds its ancestors, innermost last.
+func (g *callGraph) valueKept(value ast.Expr, stack []ast.Node, info *types.Info) (kept, returned bool) {
+	for k := len(stack) - 1; k >= 0; k-- {
+		switch parent := stack[k].(type) {
+		case *ast.CallExpr:
+			i := slices.Index(parent.Args, value)
+			if i < 0 {
+				return false, false
+			}
+			if !info.Types[parent.Fun].IsType() && !patternkit.IsAppendCall(parent, info) {
+				return g.paramUse(parent, i, info) == paramKept, false
+			}
+			value = parent
+		case *ast.KeyValueExpr:
+			return parent.Value == value && k > 0 && isCompositeLit(stack[k-1]), false
+		case *ast.CompositeLit:
+			return true, false
+		case *ast.ReturnStmt:
+			return false, true
+		case *ast.AssignStmt:
+			j := slices.Index(parent.Rhs, value)
+			if j < 0 || j >= len(parent.Lhs) {
+				return false, false
 			}
 			switch parent.Lhs[j].(type) {
 			case *ast.SelectorExpr, *ast.IndexExpr:
-				return true
+				return true, false
 			}
+			return false, false
+		default:
+			return false, false
 		}
 	}
-	return false
+	return false, false
+}
+
+func returnsFunction(call *ast.CallExpr, info *types.Info) bool {
+	result := info.TypeOf(call)
+	if result == nil {
+		return false
+	}
+	_, ok := result.Underlying().(*types.Signature)
+	return ok
 }
 
 func isCompositeLit(n ast.Node) bool {
