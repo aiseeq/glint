@@ -64,7 +64,8 @@ func init() {
 //     transaction. The same holds for a closure stored for later — put into a composite
 //     literal, or passed to a project function that only stores it (a field, a result) or
 //     runs it under its own `go` — a scheduled job is wired at startup and runs hours
-//     later. Spawners whose goroutine the rule cannot see (a pool, another module), and
+//     later — also when a wrapper stands between, and for a request handler written where
+//     there is no request. A pair inside such a closure is reported. Spawners whose goroutine the rule cannot see (a pool, another module), and
 //     telemetry that must survive precisely when the business operation fails, are listed
 //     in independent_calls.
 //   - Writes already inside a transaction runner's callback, and functions that are only
@@ -236,10 +237,11 @@ func (r *MultiWriteNoTransactionRule) AnalyzeGoProject(ctx *core.GoProjectContex
 		summary := graph.summary(name)
 		// Сообщаем о самом внутреннем нарушителе: если записи разъезжаются уже
 		// в вызываемой функции, чинить надо её, а не каждого её вызывающего.
-		if !summary.offends || summary.calleeOffends {
-			continue
+		if summary.offends && !summary.calleeOffends {
+			violations = append(violations, r.violation(ctx, graph.funcs[name], summary.pair))
+		} else if summary.apart != nil {
+			violations = append(violations, r.violation(ctx, graph.funcs[name], *summary.apart))
 		}
-		violations = append(violations, r.violation(ctx, graph.funcs[name], summary.pair))
 	}
 
 	sort.Slice(violations, func(i, j int) bool {
@@ -292,6 +294,8 @@ type writeCall struct {
 	// escaped: the write is made in a closure that runs later or elsewhere,
 	// not called where it is written; a guard of a caller does not reach it.
 	escaped bool
+	// returned: that closure is a result of the function; not known to its callers.
+	returned bool
 	// via — цепочка хелперов от разбираемой функции до самой записи. Без неё находку
 	// через два уровня вызовов невозможно проверить: в теле функции записи не видно.
 	via []string
@@ -384,7 +388,7 @@ func writePathKey(path writePath) string {
 		if path.write.failing {
 			method += "!"
 		}
-		method += ":" + strconv.FormatBool(path.write.guarded) + ":" + strconv.FormatBool(path.write.escaped) + ":" + objectPosKey(path.write.ctx)
+		method += ":" + strconv.FormatBool(path.write.guarded) + ":" + strconv.FormatBool(path.write.escaped) + ":" + strconv.FormatBool(path.write.returned) + ":" + objectPosKey(path.write.ctx)
 	}
 	errVar, resultCall := "", ""
 	if path.errVar != nil {
@@ -439,11 +443,14 @@ type writeSummary struct {
 	pair    [2]writeCall
 	// calleeOffends is set when a called function already offends on its own.
 	calleeOffends bool
+	// apart is a pair inside a closure that runs apart from the function: reported
+	// where it is written, no business of the callers.
+	apart *[2]writeCall
 }
 
 func (s *writeSummary) record(write writeCall) {
 	for i, known := range s.writes {
-		if known.method == write.method && known.guarded == write.guarded && known.ctx == write.ctx && known.escaped == write.escaped {
+		if known.method == write.method && known.guarded == write.guarded && known.ctx == write.ctx && known.escaped == write.escaped && known.returned == write.returned {
 			// A write made on the main path pairs in the callers; the same
 			// method met only while handling a failure does not.
 			if known.failing && !write.failing {
@@ -455,14 +462,14 @@ func (s *writeSummary) record(write writeCall) {
 	s.writes = append(s.writes, write)
 }
 
-// withoutEscaped returns the summary less the writes of the closures: the function
-// they belong to is returned and stored, not run.
-func (s *writeSummary) withoutEscaped() *writeSummary {
+// withoutReturned returns the summary less the writes of the closures the function
+// returns: here they are stored, not run.
+func (s *writeSummary) withoutReturned() *writeSummary {
 	own := *s
-	own.writes = slices.DeleteFunc(slices.Clone(s.writes), func(w writeCall) bool { return w.escaped })
+	own.writes = slices.DeleteFunc(slices.Clone(s.writes), func(w writeCall) bool { return w.returned })
 	own.exits = slices.Clone(s.exits)
 	for i, exit := range own.exits {
-		if exit.write != nil && exit.write.escaped {
+		if exit.write != nil && exit.write.returned {
 			own.exits[i].write = nil
 		}
 	}
@@ -713,10 +720,12 @@ type writeFlowAnalyzer struct {
 	rebound map[types.Object]bool
 	// escaped is set while walking a closure that is not called in place.
 	escaped bool
-	// decl is the function being summarised. serving is set while walking a closure
-	// that is handed a response writer.
+	// returning is set while walking a closure the function returns.
+	returning bool
+	// serving: there is a request to answer, in the function being summarised or in
+	// the handler being walked; nil until asked for.
+	serving *bool
 	decl    *ast.FuncDecl
-	serving bool
 	// aborting are the calls made once per item of a loop that returns at
 	// the first one failing.
 	aborting map[*ast.CallExpr]bool
@@ -774,7 +783,10 @@ func (a *writeFlowAnalyzer) SimpleStmt(stmt ast.Stmt, paths []writePath, _ struc
 	switch node := stmt.(type) {
 	case *ast.ReturnStmt:
 		for _, result := range node.Results {
+			outer := a.returning
+			a.returning = outer || isClosure(result, a.info)
 			paths = a.scan(result, paths)
+			a.returning = outer
 		}
 		exits := make([]writePath, 0, len(paths))
 		for _, path := range paths {
@@ -965,7 +977,9 @@ func (a *writeFlowAnalyzer) scan(node ast.Node, paths []writePath) []writePath {
 				paths = a.scan(kv.Key, paths)
 				value = kv.Value
 			}
-			paths = a.scanKept(value, paths)
+			if _, ok := ast.Unparen(value).(*ast.FuncLit); !ok {
+				paths = a.scan(value, paths)
+			}
 		}
 		return paths
 	}
@@ -1018,8 +1032,8 @@ func (a *writeFlowAnalyzer) call(call *ast.CallExpr, paths []writePath, kept boo
 	if callee == nil {
 		return withResult(paths, call, outcomeUnknown)
 	}
-	if kept && returnsFunction(call, a.info) {
-		callee = callee.withoutEscaped()
+	if kept {
+		callee = callee.withoutReturned()
 	}
 	return a.through(paths, callee, a.graph.funcs[name].display, call)
 }
@@ -1033,6 +1047,17 @@ func (a *writeFlowAnalyzer) scanKept(value ast.Expr, paths []writePath) []writeP
 		return paths
 	case *ast.CallExpr:
 		return a.call(current, paths, true)
+	case *ast.UnaryExpr:
+		return a.scanKept(current.X, paths)
+	case *ast.CompositeLit:
+		for _, elt := range current.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				paths = a.scan(kv.Key, paths)
+				elt = kv.Value
+			}
+			paths = a.scanKept(elt, paths)
+		}
+		return paths
 	}
 	return a.scan(value, paths)
 }
@@ -1042,46 +1067,60 @@ func (a *writeFlowAnalyzer) scanKept(value ast.Expr, paths []writePath) []writeP
 func (a *writeFlowAnalyzer) separate(literal *ast.FuncLit) {
 	outer, serving := a.summary, a.serving
 	a.summary = &writeSummary{contextParamIndex: -1}
-	a.serving = serving || takesResponseWriter(literal, a.info)
+	if patternkit.TakesResponseWriter(a.info, literal.Type) {
+		a.serving = new(true)
+	}
 	a.closure(literal, []writePath{{}}, false)
 	inner := a.summary
 	a.summary, a.serving = outer, serving
-	if inner.offends && !inner.calleeOffends {
-		outer.offend(inner.pair[0], inner.pair[1])
+	switch {
+	case outer.apart != nil:
+	case inner.offends && !inner.calleeOffends:
+		outer.apart = &inner.pair
+	default:
+		outer.apart = inner.apart
 	}
 }
 
-// servedLater reports a request handler written where there is no response to write
-// to: it is being registered, and runs once per request.
+// servedLater reports a request handler written where there is no request to answer:
+// it is being registered, and runs once per request.
 func (a *writeFlowAnalyzer) servedLater(literal *ast.FuncLit) bool {
-	return takesResponseWriter(literal, a.info) && !a.serving && !holdsResponseWriter(a.decl, a.info)
+	if !patternkit.TakesResponseWriter(a.info, literal.Type) {
+		return false
+	}
+	if a.serving == nil {
+		a.serving = new(holdsRequest(a.decl, a.info))
+	}
+	return !*a.serving
 }
 
-func takesResponseWriter(literal *ast.FuncLit, info *types.Info) bool {
-	return slices.ContainsFunc(literal.Type.Params.List, func(field *ast.Field) bool {
-		return isResponseWriter(info.TypeOf(field.Type))
-	})
-}
-
-// holdsResponseWriter reports a function with a response writer at hand, in a
-// parameter or any other value, outside the handlers written in it.
-func holdsResponseWriter(decl *ast.FuncDecl, info *types.Info) bool {
+// holdsRequest reports a function with a request or a response writer at hand,
+// outside the handlers written in it.
+func holdsRequest(decl *ast.FuncDecl, info *types.Info) bool {
 	found := false
 	ast.Inspect(decl, func(n ast.Node) bool {
-		if literal, ok := n.(*ast.FuncLit); ok && takesResponseWriter(literal, info) {
-			return false
-		}
-		if ident, ok := n.(*ast.Ident); ok {
-			obj, isVar := info.ObjectOf(ident).(*types.Var)
-			found = found || isVar && isResponseWriter(obj.Type())
+		switch current := n.(type) {
+		case *ast.FuncLit:
+			if patternkit.TakesResponseWriter(info, current.Type) {
+				return false
+			}
+		case *ast.FuncType:
+			// Имена параметров в записи типа — не значения.
+			return current == decl.Type
+		case *ast.Ident:
+			obj, ok := info.ObjectOf(current).(*types.Var)
+			found = found || ok && servesRequest(obj.Type())
+		case ast.Expr:
+			tv := info.Types[current]
+			found = found || tv.IsValue() && servesRequest(tv.Type)
 		}
 		return !found
 	})
 	return found
 }
 
-func isResponseWriter(t types.Type) bool {
-	return patternkit.IsNamedType(t, "net/http", "ResponseWriter")
+func servesRequest(t types.Type) bool {
+	return patternkit.IsNamedType(t, "net/http", "ResponseWriter") || patternkit.IsPointerToNamedType(t, "net/http", "Request")
 }
 
 // paramUse is what a project function does with a function passed to it.
@@ -1177,65 +1216,76 @@ func (g *callGraph) useOf(ident *ast.Ident, stack []ast.Node, info *types.Info) 
 				return paramKept
 			}
 		case *ast.FuncLit:
-			kept, returned := g.valueKept(current, stack[:k], info)
-			if kept {
-				return paramKept
-			}
-			if returned {
-				return paramWrapped
+			if use := g.valueUse(current, stack[:k], info); use != paramRun {
+				return use
 			}
 		}
 	}
-	if kept, returned := g.valueKept(ident, stack, info); kept || returned {
-		return paramKept
+	if len(stack) > 0 {
+		// Сам параметр, положенный в литерал или возвращённый как есть, здесь не вызван.
+		switch parent := stack[len(stack)-1].(type) {
+		case *ast.CompositeLit, *ast.ReturnStmt:
+			return paramKept
+		case *ast.KeyValueExpr:
+			if parent.Value == ident && len(stack) > 1 && isCompositeLit(stack[len(stack)-2]) {
+				return paramKept
+			}
+		}
+	}
+	return g.valueUse(ident, stack, info)
+}
+
+// valueUse classifies a function by where its value goes, alone or as a part of a
+// composite literal: into a field or element or to a function that only stores it, or
+// out as a result; stack holds its ancestors, innermost last.
+func (g *callGraph) valueUse(value ast.Expr, stack []ast.Node, info *types.Info) paramUse {
+	for _, ancestor := range slices.Backward(stack) {
+		switch parent := ancestor.(type) {
+		case *ast.CallExpr:
+			i := slices.Index(parent.Args, value)
+			if i < 0 {
+				return paramRun
+			}
+			if !info.Types[parent.Fun].IsType() && !patternkit.IsAppendCall(parent, info) {
+				if g.paramUse(parent, i, info) == paramKept {
+					return paramKept
+				}
+				return paramRun
+			}
+			value = parent
+		case *ast.KeyValueExpr:
+			if parent.Value != value {
+				return paramRun
+			}
+			value = parent
+		case *ast.CompositeLit:
+			value = parent
+		case *ast.UnaryExpr:
+			value = parent
+		case *ast.ReturnStmt:
+			return paramWrapped
+		case *ast.AssignStmt:
+			if j := slices.Index(parent.Rhs, value); j >= 0 && j < len(parent.Lhs) {
+				switch parent.Lhs[j].(type) {
+				case *ast.SelectorExpr, *ast.IndexExpr:
+					return paramKept
+				}
+			}
+			return paramRun
+		default:
+			return paramRun
+		}
 	}
 	return paramRun
 }
 
-// valueKept reports whether the value is only stored — as a field or element of a
-// composite literal, into a field or element, by the function it is passed to — or
-// is a result of the enclosing function; stack holds its ancestors, innermost last.
-func (g *callGraph) valueKept(value ast.Expr, stack []ast.Node, info *types.Info) (kept, returned bool) {
-	for k := len(stack) - 1; k >= 0; k-- {
-		switch parent := stack[k].(type) {
-		case *ast.CallExpr:
-			i := slices.Index(parent.Args, value)
-			if i < 0 {
-				return false, false
-			}
-			if !info.Types[parent.Fun].IsType() && !patternkit.IsAppendCall(parent, info) {
-				return g.paramUse(parent, i, info) == paramKept, false
-			}
-			value = parent
-		case *ast.KeyValueExpr:
-			return parent.Value == value && k > 0 && isCompositeLit(stack[k-1]), false
-		case *ast.CompositeLit:
-			return true, false
-		case *ast.ReturnStmt:
-			return false, true
-		case *ast.AssignStmt:
-			j := slices.Index(parent.Rhs, value)
-			if j < 0 || j >= len(parent.Lhs) {
-				return false, false
-			}
-			switch parent.Lhs[j].(type) {
-			case *ast.SelectorExpr, *ast.IndexExpr:
-				return true, false
-			}
-			return false, false
-		default:
-			return false, false
-		}
+// isClosure reports a function literal, converted to a named type or not.
+func isClosure(expr ast.Expr, info *types.Info) bool {
+	expr = ast.Unparen(expr)
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType() {
+		return isClosure(call.Args[0], info)
 	}
-	return false, false
-}
-
-func returnsFunction(call *ast.CallExpr, info *types.Info) bool {
-	result := info.TypeOf(call)
-	if result == nil {
-		return false
-	}
-	_, ok := result.Underlying().(*types.Signature)
+	_, ok := expr.(*ast.FuncLit)
 	return ok
 }
 
@@ -1258,7 +1308,7 @@ func withResult(paths []writePath, call *ast.CallExpr, outcome errOutcome) []wri
 // returned an error.
 func (a *writeFlowAnalyzer) write(paths []writePath, write writeCall, call *ast.CallExpr) []writePath {
 	write.failing = allFailing(paths)
-	write.escaped = a.escaped
+	write.escaped, write.returned = a.escaped, a.returning
 	if a.isContextParam(call.Args[0]) {
 		write.ctx = a.contextParam
 	}
@@ -1367,7 +1417,7 @@ func (a *writeFlowAnalyzer) callArg(call *ast.CallExpr, index int) (ast.Expr, bo
 // a context foreign to this function and guards nothing.
 func (a *writeFlowAnalyzer) callerWrite(write writeCall, callee *writeSummary, sameContext bool, guard types.Object) writeCall {
 	escaped := write.escaped
-	write.escaped = escaped || a.escaped
+	write.escaped, write.returned = escaped || a.escaped, a.returning
 	if !sameContext || write.ctx != callee.contextParam {
 		write.ctx, write.guarded = nil, false
 		return write
