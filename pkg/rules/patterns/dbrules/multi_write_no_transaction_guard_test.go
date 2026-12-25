@@ -64,15 +64,17 @@ type guardProbe struct {
 // those of another probe would answer for it.
 func runGuardProbes(t *testing.T, probes []guardProbe) {
 	t.Helper()
+	names := map[string]bool{}
 	shared, apart := map[string]map[string]string{}, map[string]map[string]string{}
 	for _, p := range probes {
 		sources := shared
-		if strings.Contains(p.body, " interface ") {
+		if strings.Contains(p.body, "interface") {
 			sources = apart
 		}
+		names[p.name] = true
 		sources[p.name] = map[string]string{"db/db.go": guardProbeDB, "sample.go": guardProbeHeader + storeDefinition + p.body}
 	}
-	require.Len(t, probes, len(shared)+len(apart), "every probe has a name of its own")
+	require.Len(t, names, len(probes), "every probe has a name of its own")
 	found := map[string][]*core.Violation{}
 	if len(shared) > 0 {
 		found = rulestest.RunRuleOnCases(t, NewMultiWriteNoTransactionRule(), nil, shared)

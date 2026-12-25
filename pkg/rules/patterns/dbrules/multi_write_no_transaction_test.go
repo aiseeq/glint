@@ -60,6 +60,14 @@ func (s *Service) Backfill(ctx context.Context) error {
 	require.NoError(t, err)
 	assert.True(t, rule.projectHasWriteCandidates(project))
 
+	// The cases of the other tests share a module, where a neighbour's write
+	// answers for the one the precheck missed.
+	root, contexts = writeStoreModule(t, map[string]string{"sample.go": "package sample\nimport \"context\"\n" + storeDefinition + `
+func (s *Service) Touch(ctx context.Context) { for range 2 { s.repo.UpdateThing(ctx) } }`})
+	project, err = core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
+	require.NoError(t, err)
+	assert.True(t, rule.projectHasWriteCandidates(project))
+
 	root, contexts = writeStoreModule(t, map[string]string{
 		"sample.go":      "package sample\ntype Repo struct{}\n",
 		"sample_test.go": "package sample\nimport \"context\"\nfunc (r *Repo) UpdateThing(context.Context) {}\nfunc testWrite(ctx context.Context) { (&Repo{}).UpdateThing(ctx) }\n",
