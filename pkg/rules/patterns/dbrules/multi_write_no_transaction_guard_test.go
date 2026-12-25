@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,7 +73,10 @@ func runGuardProbes(t *testing.T, probes []guardProbe) {
 		sources[p.name] = map[string]string{"db/db.go": guardProbeDB, "sample.go": guardProbeHeader + storeDefinition + p.body}
 	}
 	require.Len(t, probes, len(shared)+len(apart), "every probe has a name of its own")
-	found := rulestest.RunRuleOnCases(t, NewMultiWriteNoTransactionRule(), nil, shared)
+	found := map[string][]*core.Violation{}
+	if len(shared) > 0 {
+		found = rulestest.RunRuleOnCases(t, NewMultiWriteNoTransactionRule(), nil, shared)
+	}
 	for name, files := range apart {
 		found[name] = rulestest.RunRuleOnFiles(t, NewMultiWriteNoTransactionRule(), files)
 	}
