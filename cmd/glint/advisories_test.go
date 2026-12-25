@@ -199,8 +199,10 @@ func TestAdvisorySuppressions(t *testing.T) {
 				writeModuleFile(t, all, tc.file, tc.source(tc.below+over))
 			}
 			assert.Empty(t, check(t, all, "medium", "--no-cache", "-r", sized).Advisories)
+			low := check(t, all, "low", "-r", withStale).Advisories
+			assert.Len(t, low, len(owner), "one advisory for each marker and exception")
 			silenced := map[string]string{}
-			for _, v := range check(t, all, "low", "-r", withStale).Advisories {
+			for _, v := range low {
 				place := fmt.Sprintf("%s %s:%d", v.Rule, v.File, v.Line)
 				silenced[place] = owner[place]
 				assert.Equal(t, "low", strings.ToLower(v.Severity), "%s of %s", place, owner[place])

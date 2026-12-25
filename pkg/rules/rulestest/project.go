@@ -242,6 +242,7 @@ func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cas
 		dir := fmt.Sprintf("case%03d", i)
 		dirs[dir] = name
 		for path, source := range cases[name] {
+			require.NotEqual(t, "go.mod", filepath.Base(path), "case %q is a module of its own, which the load would leave out", name)
 			files[dir+"/"+path] = strings.ReplaceAll(source, module, module+dir+"/")
 		}
 	}
