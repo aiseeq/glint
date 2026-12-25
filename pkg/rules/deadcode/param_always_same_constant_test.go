@@ -213,6 +213,29 @@ func analyzeParamAlwaysSameConstant(t *testing.T, files map[string]string) []*co
 	return violations
 }
 
+// A parameter of type any takes constants of different kinds: they differ.
+func TestParamAlwaysSameConstantRuleKindsDiffer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		source string
+		want   int
+	}{
+		"text and boolean, no branch": {`func put(k string, m map[string]any, v any) { m[k] = v }
+func run(m map[string]any) { put("status", m, "active"); put("deleted", m, false) }`, 0},
+		"text and number": {`func put(k string, v any) { if v == "a" { println(k) } }
+func run() { put("x", "a"); put("y", 1) }`, 0},
+		"boolean compared with a text": {`func put(k string, v any) { if v == "a" { println(k) } }
+func run() { put("x", true); put("y", true) }`, 1},
+		"boolean against a text case": {`func put(k string, v any) { switch v { case "a": println(k) } }
+func run() { put("x", true); put("y", true) }`, 1},
+		"type parameter": {`func put[T comparable](k string, v T) { var a any = v; if a == nil { println(k) } }
+func run() { put("x", true); put("y", "a") }`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Len(t, analyzeParamAlwaysSameConstant(t, map[string]string{"main.go": "package main\n" + tt.source}), tt.want)
+		})
+	}
+}
+
 func TestParamAlwaysSameConstantRuleUsesConstantValue(t *testing.T) {
 	violations := analyzeParamAlwaysSameConstant(t, map[string]string{"main.go": `package main
 const first = 1

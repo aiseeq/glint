@@ -246,11 +246,22 @@ func sameConstantAt(calls [][]constant.Value, param int) (constant.Value, bool) 
 			first = args[param]
 			continue
 		}
-		if !constant.Compare(first, token.EQL, args[param]) {
+		if !sameConstant(first, args[param]) {
 			return nil, false
 		}
 	}
 	return first, first != nil
+}
+
+// sameConstant reports equal constants. A text, a boolean and a number, which
+// a parameter of type any takes side by side, are never equal.
+func sameConstant(a, b constant.Value) bool {
+	oneKind := a.Kind() == b.Kind() || isNumber(a) && isNumber(b)
+	return oneKind && constant.Compare(a, token.EQL, b)
+}
+
+func isNumber(value constant.Value) bool {
+	return value.Kind() == constant.Int || value.Kind() == constant.Float || value.Kind() == constant.Complex
 }
 
 func isMethodExpression(fun ast.Expr, info *types.Info) bool {
@@ -371,7 +382,7 @@ func evalParamComparison(expr *ast.BinaryExpr, param types.Object, value constan
 	if !ok || tv.Value == nil {
 		return false, false
 	}
-	equal := constant.Compare(value, token.EQL, tv.Value)
+	equal := sameConstant(value, tv.Value)
 	if expr.Op == token.NEQ {
 		equal = !equal
 	}
@@ -400,7 +411,7 @@ func switchHasDeadArm(stmt *ast.SwitchStmt, param types.Object, value constant.V
 			if !ok || tv.Value == nil {
 				return false
 			}
-			if constant.Compare(value, token.EQL, tv.Value) {
+			if sameConstant(value, tv.Value) {
 				matches = true
 			}
 		}
