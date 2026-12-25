@@ -1114,7 +1114,7 @@ func movedRules(oldNames, oldFullOnly, newNames, newFullOnly map[string]bool) mo
 // in the full check alone, whether or not the old build has them too. A project
 // that turned such a rule on has them in its own check.
 func printFullOnly(stdout io.Writer, project string, issues []output.JSONIssue, fullOnly map[string]bool) error {
-	unseen := slices.DeleteFunc(slices.Clone(issues), func(issue output.JSONIssue) bool { return !fullOnly[issue.Rule] })
+	unseen := issuesWhere(issues, func(issue *output.JSONIssue) bool { return fullOnly[issue.Rule] })
 	if len(unseen) == 0 {
 		return nil
 	}
@@ -1127,7 +1127,7 @@ func printFullOnly(stdout io.Writer, project string, issues []output.JSONIssue, 
 	if err != nil {
 		return fmt.Errorf("findings of the full check alone: %w", err)
 	}
-	unseen = slices.DeleteFunc(unseen, func(issue output.JSONIssue) bool { return cfg.IsRuleExplicit(issue.Category, issue.Rule) })
+	unseen = issuesWhere(unseen, func(issue *output.JSONIssue) bool { return !cfg.IsRuleExplicit(issue.Category, issue.Rule) })
 	if len(unseen) == 0 {
 		return nil
 	}
@@ -1139,7 +1139,17 @@ func printFullOnly(stdout io.Writer, project string, issues []output.JSONIssue, 
 }
 
 func withoutRules(issues []output.JSONIssue, rules map[string]bool) []output.JSONIssue {
-	return slices.DeleteFunc(slices.Clone(issues), func(issue output.JSONIssue) bool { return rules[issue.Rule] })
+	return issuesWhere(issues, func(issue *output.JSONIssue) bool { return !rules[issue.Rule] })
+}
+
+func issuesWhere(issues []output.JSONIssue, keep func(*output.JSONIssue) bool) []output.JSONIssue {
+	var kept []output.JSONIssue
+	for i := range issues {
+		if keep(&issues[i]) {
+			kept = append(kept, issues[i])
+		}
+	}
+	return kept
 }
 
 func compareRuleTimings(old map[string]time.Duration, oldRuleNames map[string]bool, current map[string]time.Duration) ([]slowRule, slowRule) {

@@ -152,22 +152,26 @@ func openRootCache(root string, scopes []string, cfg *core.Config, goTreesFromLo
 // otherWorktreeKeys returns the cache keys of the root and scopes in the other
 // worktrees of the repository.
 func otherWorktreeKeys(root string, scopes []string) ([]string, error) {
-	var keys []string
+	// paths holds, for each other worktree, the path of the root and scopes there.
+	var paths [][]string
 	for i, path := range append([]string{root}, scopes...) {
 		others, err := core.OtherWorktreePaths(path)
 		if err != nil {
 			return nil, err
 		}
 		if i == 0 {
-			keys = others
-			continue
+			paths = make([][]string, len(others))
 		}
-		if len(others) != len(keys) { // a scope outside the repository of the root
+		if len(others) != len(paths) { // a scope outside the repository of the root
 			return nil, nil
 		}
 		for j, other := range others {
-			keys[j] += "\n" + other
+			paths[j] = append(paths[j], other)
 		}
+	}
+	keys := make([]string, len(paths))
+	for i, parts := range paths {
+		keys[i] = strings.Join(parts, "\n")
 	}
 	return keys, nil
 }
