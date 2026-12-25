@@ -221,10 +221,15 @@ func (s *Service) Save(ctx context.Context) error {
 }`, 1},
 		{"no guard", `func (s *Service) Save(ctx context.Context) error { _ = s.repo.UpdateThing(ctx); return s.repo.CreateThing(ctx) }`, 1},
 	}
+	sources := map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = storeSource(tt.body)
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := storeCases(t, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeStoreModule(t, tt.body)
-			assert.Len(t, violations, tt.want)
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }
@@ -603,6 +608,26 @@ func (s *Service) Complete(ctx context.Context) error {
 	assert.Empty(t, violations)
 }
 
+func storeSource(body string) string {
+	return "package sample\n\nimport (\"context\"; \"fmt\")\nvar _ = fmt.Sprintf\n" + storeDefinition + body
+}
+
+func storeSourceImports(imports, body string) string {
+	return "package sample\n\nimport (\n\t\"context\"\n\t" + imports + "\n)\n" + storeDefinition + body
+}
+
+// storeCases runs the rule over the sources of many cases in one load. A
+// test of what the implementations of an interface do loads its cases apart:
+// the rule looks for them in the whole module.
+func storeCases(t *testing.T, sources map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	cases := map[string]map[string]string{}
+	for name, source := range sources {
+		cases[name] = map[string]string{"sample.go": source}
+	}
+	return rulestest.RunRuleOnCases(t, NewMultiWriteNoTransactionRule(), nil, cases)
+}
+
 func analyzeStoreModule(t *testing.T, body string) []*core.Violation {
 	t.Helper()
 	return analyzeStoreModuleWithRule(t, NewMultiWriteNoTransactionRule(), body)
@@ -610,8 +635,7 @@ func analyzeStoreModule(t *testing.T, body string) []*core.Violation {
 
 func analyzeStoreModuleWithRule(t *testing.T, rule *MultiWriteNoTransactionRule, body string) []*core.Violation {
 	t.Helper()
-	source := "package sample\n\nimport (\"context\"; \"fmt\")\nvar _ = fmt.Sprintf\n" + storeDefinition + body
-	root, contexts := writeStoreModule(t, map[string]string{"sample.go": source})
+	root, contexts := writeStoreModule(t, map[string]string{"sample.go": storeSource(body)})
 
 	project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
 	require.NoError(t, err)
@@ -796,13 +820,19 @@ func (s *Service) Stop(ctx context.Context, x bool) error {
 			want: 0,
 		},
 	}
+	sources := map[string]string{}
+	for _, tt := range tests {
+		imports := ""
+		if strings.Contains(tt.source, "log.") {
+			imports = `"log"`
+		}
+		sources[tt.name] = storeSourceImports(imports, tt.source)
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := storeCases(t, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			imports := ""
-			if strings.Contains(tt.source, "log.") {
-				imports = `"log"`
-			}
-			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), imports, tt.source), tt.want)
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }
@@ -841,8 +871,7 @@ func chainArg(i, depth int) string {
 
 func analyzeStoreModuleImports(t *testing.T, rule *MultiWriteNoTransactionRule, imports, body string) []*core.Violation {
 	t.Helper()
-	source := "package sample\n\nimport (\n\t\"context\"\n\t" + imports + "\n)\n" + storeDefinition + body
-	root, contexts := writeStoreModule(t, map[string]string{"sample.go": source})
+	root, contexts := writeStoreModule(t, map[string]string{"sample.go": storeSourceImports(imports, body)})
 	project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
 	require.NoError(t, err)
 	violations, err := rule.AnalyzeGoProject(project)
@@ -1045,10 +1074,15 @@ func (s *Service) Sync(ctx context.Context) error {
 			want: 1,
 		},
 	}
+	sources := map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = storeSourceImports("\"errors\"\n\t\"fmt\"", recorder+tt.source)
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := storeCases(t, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), "\"errors\"\n\t\"fmt\"", recorder+tt.source)
-			assert.Len(t, violations, tt.want)
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }
@@ -1418,10 +1452,15 @@ var _ = slog.InfoContext
 		{"error of the read", `if n < 0 { return fmt.Errorf("items: %%d %%s", n, ctx.Err().Error()) }; return nil`, 0},
 		{"read in a transaction", `tx, err := r.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback(); return tx.QueryRowContext(ctx, "SELECT 1").Scan(&n)`, 0},
 	}
+	sources := map[string]string{}
+	for _, tt := range tests {
+		sources[tt.name] = storeSourceImports(imports, fmt.Sprintf(store, tt.rest))
+	}
+	require.Len(t, sources, len(tests), "every case has a name of its own")
+	found := storeCases(t, sources)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body := fmt.Sprintf(store, tt.rest)
-			assert.Len(t, analyzeStoreModuleImports(t, NewMultiWriteNoTransactionRule(), imports, body), tt.want)
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }

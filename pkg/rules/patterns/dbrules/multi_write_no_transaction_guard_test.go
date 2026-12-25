@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +24,7 @@ import (
 	"fmt"
 	"time"
 
-	"example.com/store/db"
+	"example.com/rulestest/db"
 )
 
 var _ = fmt.Sprintf
@@ -59,11 +58,27 @@ type guardProbe struct {
 	body string
 }
 
+// The probes share a load of the module, but for those that declare an
+// interface: the rule looks for its implementations in the whole module, and
+// those of another probe would answer for it.
 func runGuardProbes(t *testing.T, probes []guardProbe) {
 	t.Helper()
+	shared, apart := map[string]map[string]string{}, map[string]map[string]string{}
+	for _, p := range probes {
+		sources := shared
+		if strings.Contains(p.body, " interface ") {
+			sources = apart
+		}
+		sources[p.name] = map[string]string{"db/db.go": guardProbeDB, "sample.go": guardProbeHeader + storeDefinition + p.body}
+	}
+	require.Len(t, probes, len(shared)+len(apart), "every probe has a name of its own")
+	found := rulestest.RunRuleOnCases(t, NewMultiWriteNoTransactionRule(), nil, shared)
+	for name, files := range apart {
+		found[name] = rulestest.RunRuleOnFiles(t, NewMultiWriteNoTransactionRule(), files)
+	}
 	for _, p := range probes {
 		t.Run(p.name, func(t *testing.T) {
-			got := analyzeGuardProbe(t, p.body)
+			got := found[p.name]
 			var msg strings.Builder
 			for _, v := range got {
 				fmt.Fprintf(&msg, " [%d %s]", v.Line, v.Message)
@@ -71,19 +86,6 @@ func runGuardProbes(t *testing.T, probes []guardProbe) {
 			assert.Len(t, got, p.want, msg.String())
 		})
 	}
-}
-
-func analyzeGuardProbe(t *testing.T, body string) []*core.Violation {
-	t.Helper()
-	root, contexts := writeStoreModule(t, map[string]string{
-		"db/db.go":  guardProbeDB,
-		"sample.go": guardProbeHeader + storeDefinition + body,
-	})
-	project, err := core.LoadGoProject(root, contexts, core.GoProjectOptions{ListPackages: rulestest.ListPackages})
-	require.NoError(t, err)
-	violations, err := NewMultiWriteNoTransactionRule().AnalyzeGoProject(project)
-	require.NoError(t, err)
-	return violations
 }
 
 // Страж, который не охраняет продолжение: условие шире стража, выхода нет, выход не из
