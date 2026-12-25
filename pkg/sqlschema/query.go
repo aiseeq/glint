@@ -1,6 +1,8 @@
 package sqlschema
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -74,10 +76,53 @@ func (s *Schema) CheckQuery(sql string) ([]Problem, bool) {
 // statement — a message, a fragment of one — which is the answer, not a
 // failure: the parser's error says only where the grammar stopped.
 func parse(sql string) (*pgquery.ParseResult, bool) {
-	if result, err := parser.Parse(sql); err == nil {
+	if result, err := parser.Parse(sql); err == nil && !isSentence(sql, result) {
 		return result, true
 	}
 	return nil, false
+}
+
+// determinerNoun is an English article or possessive before another word.
+var determinerNoun = regexp.MustCompile(`(?i)^(?:an?|the|this|these|those|your|our|their|its)\s+([a-z]+)`)
+
+// sentenceStart finds the text worth a look at its tree.
+var sentenceStart = regexp.MustCompile(`(?i)\b(?:select|from)\s+(?:an?|the|this|these|those|your|our|their|its)\s`)
+
+// isSentence reports English that parses as a statement, "Select a size from
+// the list": the grammar takes the article for a column or a table and the
+// noun after it for its alias.
+func isSentence(sql string, result *pgquery.ParseResult) bool {
+	if !sentenceStart.MatchString(sql) {
+		return false
+	}
+	determinerAt := func(location int32) bool {
+		if location < 0 {
+			return false // the parser made the node up
+		}
+		noun := determinerNoun.FindStringSubmatch(sql[location:])
+		return noun != nil && !strings.EqualFold(noun[1], "as")
+	}
+	ctes := make(map[string]bool)
+	found := false
+	var tables []string
+	walk(result.ProtoReflect(), func(m proto.Message) {
+		switch node := m.(type) {
+		case *pgquery.CommonTableExpr:
+			ctes[node.GetCtename()] = true
+		case *pgquery.RangeVar:
+			if node.GetAlias() != nil && determinerAt(node.GetLocation()) {
+				tables = append(tables, node.GetRelname())
+			}
+		case *pgquery.SelectStmt:
+			for _, target := range node.GetTargetList() {
+				column := target.GetResTarget()
+				if column.GetName() != "" && column.GetVal().GetColumnRef() != nil && determinerAt(column.GetLocation()) {
+					found = true
+				}
+			}
+		}
+	})
+	return found || slices.ContainsFunc(tables, func(table string) bool { return !ctes[table] })
 }
 
 // isQuery reports a statement that reads or writes rows; DDL written in the

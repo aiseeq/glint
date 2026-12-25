@@ -70,6 +70,29 @@ func TestSQLUnknownColumn(t *testing.T) {
 	assert.Equal(t, []int{5, 11, 14, 15, 16}, sqlRuleLines(t, NewSQLUnknownColumnRule(), ctx))
 }
 
+// A sentence of the interface that parses is not a query: an article reads as
+// a column or a table, and the noun after it as its alias.
+func TestSQLUnknownColumnSentence(t *testing.T) {
+	for text, want := range map[string]int{
+		"Select a size from the list":                               0,
+		"Select an account from your accounts":                      0,
+		"Select a size from list":                                   0,
+		"Delete from the list":                                      0,
+		"SELECT size FROM the_missing_table":                        1,
+		"SELECT size FROM the_missing_table t":                      1,
+		"SELECT a, b FROM missing":                                  1,
+		"SELECT a FROM missing":                                     1,
+		"SELECT a AS size FROM missing":                             1,
+		"SELECT note, 'pick from the list' FROM missing":            1,
+		"UPDATE missing SET note = a WHERE id = $1":                 1,
+		"WITH a AS (SELECT 1 AS n) SELECT x.n FROM a x, missing":    1,
+		"SELECT m.id FROM missing m WHERE m.note = 'from the list'": 1,
+	} {
+		ctx := sqlSchemaProject(t, sqlSchemaMigration, "package storage\n\nvar messages = map[string]string{\n\t\"hint\": \""+text+"\",\n}\n")
+		assert.Len(t, sqlRuleLines(t, NewSQLUnknownColumnRule(), ctx), want, text)
+	}
+}
+
 // A sequence is a relation a query reads its state from: last_value,
 // is_called and log_cnt are its columns, anything else is not.
 func TestSQLUnknownColumnSequence(t *testing.T) {
