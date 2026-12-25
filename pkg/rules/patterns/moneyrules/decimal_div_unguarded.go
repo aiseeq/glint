@@ -199,7 +199,7 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 		if !ok {
 			return false
 		}
-		if patternkit.IsPackageLevelVar(v) {
+		if helpers.IsPackageLevel(v) {
 			return true
 		}
 		if v.IsField() {
@@ -227,7 +227,7 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 			return false
 		}
 		if !v.IsField() {
-			return patternkit.IsPackageLevelVar(v) && (v.Pkg().Path() != patternkit.ShopspringDecimalPath || v.Name() != "Zero")
+			return helpers.IsPackageLevel(v) && (v.Pkg().Path() != patternkit.ShopspringDecimalPath || v.Name() != "Zero")
 		}
 		values := s.index.fields[v]
 		for _, value := range values {
@@ -559,7 +559,7 @@ func divisorSources(fn *ast.FuncDecl, info *types.Info, divisor ast.Expr) diviso
 				return false
 			case *ast.Ident:
 				v, ok := info.Uses[x].(*types.Var)
-				if !ok || patternkit.IsPackageLevelVar(v) || origins.vars[v] {
+				if !ok || helpers.IsPackageLevel(v) || origins.vars[v] {
 					return true
 				}
 				origins.vars[v] = true

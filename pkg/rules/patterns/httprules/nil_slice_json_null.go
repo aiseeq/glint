@@ -1008,5 +1008,5 @@ func constructsError(expr ast.Expr, info *types.Info) bool {
 		return false
 	}
 	v, ok := info.Uses[id].(*types.Var)
-	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+	return ok && helpers.IsPackageLevel(v)
 }

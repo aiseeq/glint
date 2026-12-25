@@ -24,12 +24,6 @@ func LastResultIsError(signature *types.Signature) bool {
 	return IsErrorType(signature.Results().At(signature.Results().Len() - 1).Type())
 }
 
-// IsPackageLevelVar reports whether the variable is declared at package level:
-// a sentinel error such as ErrNotFound.
-func IsPackageLevelVar(obj types.Object) bool {
-	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
-}
-
 // IsContextArg reports whether the argument is a context.Context.
 func IsContextArg(t types.Type) bool {
 	if t == nil {

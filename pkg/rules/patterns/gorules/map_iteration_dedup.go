@@ -812,7 +812,7 @@ func (c *dedupCallee) targetLeaves(fn *ast.FuncDecl, target ast.Expr, info *type
 	case *types.PkgName:
 		return true
 	case *types.Var:
-		if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+		if helpers.IsPackageLevel(v) {
 			return true
 		}
 		if v.Pos() >= fn.Pos() && v.Pos() < fn.Body.Lbrace {

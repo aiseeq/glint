@@ -160,7 +160,7 @@ func sentinelVar(info *types.Info, expr ast.Expr) *types.Var {
 		return nil
 	}
 	v, ok := info.Uses[ident].(*types.Var)
-	if !ok || v.IsField() || !patternkit.IsPackageLevelVar(v) || !patternkit.ImplementsError(v.Type()) ||
+	if !ok || v.IsField() || !helpers.IsPackageLevel(v) || !patternkit.ImplementsError(v.Type()) ||
 		!patternkit.SentinelName(v.Name()) {
 		return nil
 	}
@@ -557,7 +557,7 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 // the library's.
 func (f *errorFlow) libraryValue(fn patternkit.TypedFunc, expr ast.Expr) bool {
 	v, ok := patternkit.VariableOf(fn.Info, ast.Unparen(expr)).(*types.Var)
-	if !ok || patternkit.IsPackageLevelVar(v) {
+	if !ok || helpers.IsPackageLevel(v) {
 		return false
 	}
 	if _, isParam := patternkit.ParamIndex(fn, v); isParam {
@@ -908,7 +908,7 @@ func (f *errorFlow) identErrors(fn patternkit.TypedFunc, ident *ast.Ident, at as
 // varErrors is identErrors for a variable.
 func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node, depth int) *errorSet {
 	set := newErrorSet()
-	if patternkit.IsPackageLevelVar(v) {
+	if helpers.IsPackageLevel(v) {
 		// A package error variable not named as a sentinel holds state: its
 		// value is whatever was last stored.
 		if !patternkit.ImplementsError(v.Type()) || !patternkit.SentinelName(v.Name()) {

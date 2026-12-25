@@ -789,7 +789,7 @@ func writerLeavesWithin(fn *ast.FuncDecl, writer ast.Expr, info *types.Info, dep
 	case *types.PkgName:
 		return true
 	case *types.Var:
-		if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+		if helpers.IsPackageLevel(obj) {
 			return true
 		}
 		if obj.Pos() >= fn.Pos() && obj.Pos() < fn.Body.Lbrace {

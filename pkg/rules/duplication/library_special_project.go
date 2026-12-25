@@ -87,7 +87,7 @@ func (p *specProject) written() (map[string]bool, error) {
 				})
 			}
 			for obj := range scan.written {
-				if v, ok := obj.(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+				if v, ok := obj.(*types.Var); ok && helpers.IsPackageLevel(v) {
 					out[packageVarKey(v)] = true
 				}
 			}

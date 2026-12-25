@@ -1458,12 +1458,12 @@ func (a *writeFlowAnalyzer) errorExprOutcome(expr ast.Expr, path writePath) errO
 			if path.errVar != nil && types.Object(obj) == path.errVar {
 				return path.errState
 			}
-			if patternkit.IsPackageLevelVar(obj) {
+			if helpers.IsPackageLevel(obj) {
 				return outcomeNonNil
 			}
 		}
 	case *ast.SelectorExpr:
-		if obj, ok := a.info.Uses[node.Sel].(*types.Var); ok && patternkit.IsPackageLevelVar(obj) {
+		if obj, ok := a.info.Uses[node.Sel].(*types.Var); ok && helpers.IsPackageLevel(obj) {
 			return outcomeNonNil
 		}
 	case *ast.CallExpr:

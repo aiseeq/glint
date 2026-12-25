@@ -175,7 +175,7 @@ func constantDecimal(info *types.Info, defs map[types.Object]ast.Expr, expr ast.
 // packageLevelVar reports a variable declared at the top level of a package.
 func packageLevelVar(obj types.Object) bool {
 	v, ok := obj.(*types.Var)
-	return ok && !v.IsField() && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+	return ok && !v.IsField() && helpers.IsPackageLevel(v)
 }
 
 // NewDecimalParseBoundedByTrimmedDigitsRule creates

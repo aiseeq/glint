@@ -632,13 +632,13 @@ func sharedValue(expr ast.Expr, body *ast.BlockStmt, info *types.Info) bool {
 		if !ok {
 			return false
 		}
-		return patternkit.IsPackageLevelVar(variable) || storedOutside(body, info, variable)
+		return helpers.IsPackageLevel(variable) || storedOutside(body, info, variable)
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[e]; ok {
 			return selection.Kind() == types.FieldVal
 		}
 		variable, ok := info.Uses[e.Sel].(*types.Var)
-		return ok && patternkit.IsPackageLevelVar(variable)
+		return ok && helpers.IsPackageLevel(variable)
 	}
 	return false
 }
@@ -660,7 +660,7 @@ func storedOutside(body *ast.BlockStmt, info *types.Info, variable *types.Var) b
 			case *ast.SelectorExpr, *ast.IndexExpr:
 				stored = true
 			case *ast.Ident:
-				if v, ok := info.Uses[target].(*types.Var); ok && patternkit.IsPackageLevelVar(v) {
+				if v, ok := info.Uses[target].(*types.Var); ok && helpers.IsPackageLevel(v) {
 					stored = true
 				}
 			}

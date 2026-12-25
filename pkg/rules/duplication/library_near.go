@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // nearCopyThreshold is the similarity from which a function is a copy of a
@@ -505,12 +507,7 @@ func goReaches(info *types.Info, node ast.Node) bool {
 // goPackageVar reports whether id names a variable of a package.
 func goPackageVar(info *types.Info, id *ast.Ident) bool {
 	v, ok := info.Uses[id].(*types.Var)
-	return ok && goOfPackage(v)
-}
-
-// goOfPackage reports an object declared at the level of a package.
-func goOfPackage(obj types.Object) bool {
-	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+	return ok && helpers.IsPackageLevel(v)
 }
 
 // goReference reports whether a value of type t reaches what another value
@@ -1565,7 +1562,7 @@ func (w *goNearWalker) declaredBefore(a, b ast.Expr) bool {
 		if l == nil || r == nil {
 			return false
 		}
-		if ofPackage, other := goOfPackage(l), goOfPackage(r); ofPackage || other {
+		if ofPackage, other := helpers.IsPackageLevel(l), helpers.IsPackageLevel(r); ofPackage || other {
 			return ofPackage && (!other || l.Name() < r.Name())
 		}
 		return l.Pos() < r.Pos()
@@ -1729,7 +1726,7 @@ func (w *goNearWalker) packageValue(id *ast.Ident) {
 	default:
 		return
 	}
-	if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+	if helpers.IsPackageLevel(obj) {
 		w.b.lits["v:"+obj.Pkg().Path()+"."+obj.Name()] = true
 	}
 }

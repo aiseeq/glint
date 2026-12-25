@@ -512,7 +512,7 @@ func groupsLeave(groups ast.Expr, info *types.Info) bool {
 		return true
 	}
 	obj := info.ObjectOf(ident)
-	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+	return obj != nil && helpers.IsPackageLevel(obj)
 }
 
 // tielessSort returns the sort that puts the collected slice in order, when

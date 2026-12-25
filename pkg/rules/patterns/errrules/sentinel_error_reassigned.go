@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -103,7 +104,7 @@ func (r *SentinelErrorReassignedRule) RequiresSSA() bool { return false }
 // replaces, if it is one.
 func reassignedSentinel(file *ast.File, info *types.Info, assign *ast.AssignStmt, i int, declared map[*types.Var]bool) *types.Var {
 	v, ok := patternkit.VariableOf(info, ast.Unparen(assign.Lhs[i])).(*types.Var)
-	if !ok || !patternkit.IsPackageLevelVar(v) || !patternkit.SentinelName(v.Name()) || !patternkit.ImplementsError(v.Type()) {
+	if !ok || !helpers.IsPackageLevel(v) || !patternkit.SentinelName(v.Name()) || !patternkit.ImplementsError(v.Type()) {
 		return nil
 	}
 	if declared[v] {

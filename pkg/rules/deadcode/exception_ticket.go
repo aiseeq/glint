@@ -126,10 +126,7 @@ func (d ticketStatusData) read(dir, folder string) error {
 		if err != nil {
 			return fmt.Errorf("read ticket %q: %w", filepath.Join(dir, name), err)
 		}
-		status, err := taskstate.Status(string(content))
-		if err != nil {
-			status = "" // a status this version does not know closes nothing
-		}
+		_, status, _ := taskstate.StatusLine(string(content)) // a ticket without a status is open
 		d.files[name] = status
 		if previous, ok := d.statuses[slug]; !ok || ticketStatusRank(status) > ticketStatusRank(previous) {
 			d.statuses[slug] = status

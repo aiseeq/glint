@@ -209,7 +209,7 @@ func (c *counterRaceCheck) sharedCounter(target ast.Expr) (string, bool) {
 		return text, true
 	}
 	variable, ok := obj.(*types.Var)
-	return text, ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+	return text, ok && helpers.IsPackageLevel(variable)
 }
 
 // receiverObject returns the named receiver of a method, nil otherwise.

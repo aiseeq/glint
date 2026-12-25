@@ -481,7 +481,7 @@ func (n *blockNormalizer) packageMember(sel *ast.SelectorExpr) (string, bool) {
 // freeName is the placeholder of a value from outside the statement, or the
 // package path and name of a package-level one when packageNames is set.
 func (n *blockNormalizer) freeName(obj types.Object) string {
-	if n.packageNames && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+	if n.packageNames && helpers.IsPackageLevel(obj) {
 		return obj.Pkg().Path() + "." + obj.Name()
 	}
 	return freeValue

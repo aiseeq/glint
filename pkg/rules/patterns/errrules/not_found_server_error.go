@@ -275,7 +275,7 @@ func strictNotFoundReturn(flow *errorFlow, fn patternkit.TypedFunc, result ast.E
 		case *ast.SelectorExpr:
 			obj = fn.Info.Uses[expr.Sel]
 		}
-		if v, ok := obj.(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+		if v, ok := obj.(*types.Var); ok && helpers.IsPackageLevel(v) {
 			return notFoundSentinel(set), false
 		}
 		return nil, false
@@ -329,7 +329,7 @@ func trustedSentinelExpr(fn patternkit.TypedFunc, expr ast.Expr) bool {
 		return false
 	}
 	v, ok := obj.(*types.Var)
-	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() && strings.Contains(strings.ToLower(v.Name()), "notfound")
+	return ok && helpers.IsPackageLevel(v) && strings.Contains(strings.ToLower(v.Name()), "notfound")
 }
 
 func containsWrapVerb(call *ast.CallExpr) bool {

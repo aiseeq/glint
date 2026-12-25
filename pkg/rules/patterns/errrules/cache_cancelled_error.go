@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -93,7 +94,7 @@ func (r *CacheStoresCancelledErrorRule) checkFunction(ctx *core.FileContext, inf
 				continue
 			}
 			if ident, ok := lhs.(*ast.Ident); ok {
-				if obj := info.ObjectOf(ident); obj != nil && !patternkit.IsPackageLevelVar(obj) {
+				if obj := info.ObjectOf(ident); obj != nil && !helpers.IsPackageLevel(obj) {
 					fromContext[obj] = true
 					continue
 				}
@@ -155,7 +156,7 @@ func storedObject(info *types.Info, expr ast.Expr) types.Object {
 			return v
 		}
 	case *ast.Ident:
-		if obj := info.ObjectOf(e); obj != nil && patternkit.IsPackageLevelVar(obj) {
+		if obj := info.ObjectOf(e); obj != nil && helpers.IsPackageLevel(obj) {
 			return obj
 		}
 	}

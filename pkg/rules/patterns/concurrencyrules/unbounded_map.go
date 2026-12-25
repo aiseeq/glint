@@ -515,7 +515,7 @@ func longLivedMap(variable *types.Var) bool {
 	if variable.IsField() {
 		return true
 	}
-	return variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+	return helpers.IsPackageLevel(variable)
 }
 
 // callsBuiltin reports a call of the named builtin function.

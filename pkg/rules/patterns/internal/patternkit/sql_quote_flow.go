@@ -357,7 +357,7 @@ func (f *escapedSQLFlow) objectReaches(fn TypedFuncDecl, obj types.Object, hops 
 	}
 	f.seen[key] = true
 	scopes := []TypedFuncDecl{fn}
-	if obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+	if helpers.IsPackageLevel(obj) {
 		scopes = scopes[:0]
 		for _, decl := range f.decls {
 			scopes = append(scopes, decl)

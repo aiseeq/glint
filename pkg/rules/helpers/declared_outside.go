@@ -12,3 +12,9 @@ import (
 func DeclaredOutside(obj types.Object, node ast.Node) bool {
 	return obj != nil && (obj.Pos() < node.Pos() || obj.Pos() >= node.End())
 }
+
+// IsPackageLevel reports whether the object is declared at package level: a
+// sentinel error such as ErrNotFound.
+func IsPackageLevel(obj types.Object) bool {
+	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+}
