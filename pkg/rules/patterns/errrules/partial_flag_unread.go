@@ -357,7 +357,7 @@ func isZeroBudgetConstant(info *types.Info, expr ast.Expr) bool {
 		return false
 	}
 	value := info.Types[expr].Value
-	return value != nil && constant.Sign(value) == 0
+	return value != nil && (value.Kind() == constant.Int || value.Kind() == constant.Float) && constant.Sign(value) == 0
 }
 
 func isTrueBoolean(info *types.Info, expr ast.Expr) bool {

@@ -1,10 +1,12 @@
 package moneyrules
 
 import (
+	"cmp"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"strconv"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -191,7 +193,7 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 	}
 	expr = ast.Unparen(expr)
 	if tv, ok := s.info.Types[expr]; ok && tv.Value != nil {
-		return constant.Sign(tv.Value) != 0
+		return constantSign(tv.Value) != 0
 	}
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -245,6 +247,20 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 	return false
 }
 
+// constantSign is the sign of a constant a decimal is built from: a number, or
+// a text that holds one, RequireFromString("100").
+func constantSign(value constant.Value) int {
+	switch value.Kind() {
+	case constant.Int, constant.Float:
+		return constant.Sign(value)
+	case constant.String:
+		if number, err := strconv.ParseFloat(constant.StringVal(value), 64); err == nil {
+			return cmp.Compare(number, 0)
+		}
+	}
+	return 0 // no number: such a divisor stays reported
+}
+
 // nonZeroResult judges result index of a call: a conversion, max with a
 // positive constant, decimal's constructors and arithmetic, a project
 // function whose every successful return is non-zero there.
@@ -260,7 +276,7 @@ func (s divisorSite) nonZeroResult(call *ast.CallExpr, index, depth int) bool {
 	if ident, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 		if builtin, ok := s.info.Uses[ident].(*types.Builtin); ok && builtin.Name() == "max" {
 			for _, arg := range call.Args {
-				if tv, ok := s.info.Types[arg]; ok && tv.Value != nil && constant.Sign(tv.Value) > 0 {
+				if tv, ok := s.info.Types[arg]; ok && tv.Value != nil && constantSign(tv.Value) > 0 {
 					return true
 				}
 			}

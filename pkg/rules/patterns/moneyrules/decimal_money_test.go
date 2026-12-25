@@ -321,6 +321,36 @@ func even(parts []string) map[string]decimal.Decimal {
 	assert.Equal(t, []int{16, 39, 42}, rulestest.ViolationLines(violations))
 }
 
+// A divisor written as text is judged by the number in it.
+func TestDecimalDivUnguardedTextDivisors(t *testing.T) {
+	project := patterntest.DecimalProject(t, map[string]string{
+		"rates/rates.go": `package rates
+
+import "github.com/shopspring/decimal"
+
+const percent = "100"
+
+func text(v decimal.Decimal) []decimal.Decimal {
+	return []decimal.Decimal{
+		v.Div(decimal.RequireFromString("100")),
+		v.Div(decimal.RequireFromString(percent)),
+		v.Div(decimal.RequireFromString("-0.5")),
+		v.Div(decimal.RequireFromString("1e18")),
+		v.Div(decimal.RequireFromString("0")),
+		v.Div(decimal.RequireFromString("0.00")),
+	}
+}
+
+func longest(v decimal.Decimal, s string) decimal.Decimal {
+	return v.Div(decimal.RequireFromString(max("1", s)))
+}
+`,
+	})
+	violations, err := NewDecimalDivUnguardedRule().AnalyzeGoProject(project)
+	require.NoError(t, err)
+	assert.Equal(t, []int{13, 14}, rulestest.ViolationLines(violations))
+}
+
 // A divisor returned by a parser that rejects zero is not zero: the function
 // returns the value only after checking it, every other return carries an
 // error, and a wrapper hands its result on. The divisor of a parser without

@@ -144,6 +144,39 @@ func Recent(s *history.Service, ctx context.Context, since time.Time) ([]history
 	}))
 }
 
+// A filter by text is no budget: the flag set under it is read as any other,
+// and the budget next to it is still recognized.
+func TestPartialFlagUnreadGuardedByText(t *testing.T) {
+	assert.Equal(t, []string{"history/region.go:3"}, rulestest.ProjectRulePlaces(t, NewPartialFlagUnreadRule(), map[string]string{
+		"go.mod": "module example.com/textflag\n\ngo 1.24\n",
+		"history/types.go": `package history
+
+type Options struct { Region string; Strict bool; Pages int }
+type Message struct{}
+type Chunk struct { Messages []Message; Partial bool }
+
+func fetchRegion(options Options) (Chunk, error) {
+	var c Chunk
+	if options.Region != "" { c.Partial = true }
+	return c, nil
+}
+func fetchPages(options Options) (Chunk, error) {
+	var c Chunk
+	if options.Region != "" && options.Strict != false && options.Pages > 0 { c.Partial = true }
+	return c, nil
+}
+`,
+		"history/region.go": `package history
+
+func region(name string) ([]Message, error) { c, err := fetchRegion(Options{Region: name}); if err != nil { return nil, err }; return c.Messages, err }
+`,
+		"history/pages.go": `package history
+
+func pages(name string) ([]Message, error) { c, err := fetchPages(Options{Region: name}); if err != nil { return nil, err }; return c.Messages, err }
+`,
+	}))
+}
+
 func TestPartialFlagUnreadSeveralResults(t *testing.T) {
 	assert.Equal(t, []string{"result/use.go:5", "result/use.go:6"}, rulestest.ProjectRulePlaces(t, NewPartialFlagUnreadRule(), map[string]string{
 		"result/types.go": `package result
