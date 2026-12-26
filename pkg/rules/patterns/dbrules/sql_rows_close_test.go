@@ -302,11 +302,16 @@ func example(db *sql.DB) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		files := map[string]string{"service.go": tt.code}
+		maps.Copy(files, tt.extra)
+		cases[tt.name] = files
+	}
+	found := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{"service.go": tt.code}
-			maps.Copy(files, tt.extra)
-			violations := rulestest.RunRuleOnFiles(t, rule, files)
+			violations := found[tt.name]
 
 			if tt.expectMatch {
 				require.NotEmpty(t, violations, "Expected violation for: %s", tt.name)

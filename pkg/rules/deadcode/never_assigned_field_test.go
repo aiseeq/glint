@@ -2,6 +2,7 @@ package deadcode
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -794,9 +795,21 @@ func fixture() { Default.F = func() {}; Equal() }
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		files := projectAWithTest(tt.test, tt.extra)
+		delete(files, "go.mod")
+		for path, source := range files {
+			files[path] = strings.ReplaceAll(source, "payprov/", "example.com/rulestest/")
+		}
+		cases[tt.name] = files
+	}
+	found := rulestest.RunRuleOnCases(t, NewNeverAssignedFieldRule(), map[string]string{
+		"go.mod": "module example.com/rulestest\n\ngo 1.26.0\n",
+	}, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeNeverAssigned(t, projectAWithTest(tt.test, tt.extra))
+			violations := found[tt.name]
 			if tt.written {
 				assert.Empty(t, violations)
 				return

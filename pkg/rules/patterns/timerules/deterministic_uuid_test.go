@@ -1,7 +1,6 @@
 package timerules
 
 import (
-	"maps"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -214,18 +213,16 @@ func refundKey(txHash string) string {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"ids/ids.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, rule, uuidModuleFiles, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{"ids/ids.go": tt.code}
-			maps.Copy(files, uuidModuleFiles)
-			violations := rulestest.RunRuleOnFiles(t, rule, files)
 			var own int
-			for _, v := range violations {
-				if v.File == "ids/ids.go" {
-					own++
-				}
-			}
-			assert.Equal(t, tt.expectedCount, own, "Test: %s\nCode: %s", tt.name, tt.code)
+			own = len(found[tt.name])
+			assert.Equal(t, tt.expectedCount, own, "Test: %s\nCode: %s", tt.name, cases[tt.name]["ids/ids.go"])
 		})
 	}
 }

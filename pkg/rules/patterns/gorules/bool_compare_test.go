@@ -152,13 +152,15 @@ func example() {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"svc/service.go": tt.code}
+	}
+	typed := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := createBoolCompareContext(t, "service.go", tt.code)
-			untyped := rule.AnalyzeFile(ctx)
-			typed := rulestest.RunRuleOnFiles(t, rule, map[string]string{"svc/service.go": tt.code})
-
-			for mode, violations := range map[string][]*core.Violation{"untyped": untyped, "typed": typed} {
+			untyped := rule.AnalyzeFile(createBoolCompareContext(t, "service.go", tt.code))
+			for mode, violations := range map[string][]*core.Violation{"untyped": untyped, "typed": typed[tt.name]} {
 				if tt.expectMatch {
 					require.NotEmpty(t, violations, "%s: expected violation for: %s", mode, tt.name)
 					assert.Equal(t, "bool_compare", violations[0].Context["pattern"])

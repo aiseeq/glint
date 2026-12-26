@@ -34,6 +34,15 @@ func analyzeMapOrder(t *testing.T, source string) []*core.Violation {
 	return violations
 }
 
+func analyzeMapOrderCases(t *testing.T, sources map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	cases := make(map[string]map[string]string, len(sources))
+	for name, source := range sources {
+		cases[name] = map[string]string{"order.go": source}
+	}
+	return rulestest.RunRuleOnCases(t, NewMapIterationOrderRule(), nil, cases)
+}
+
 // Repro from glint itself: the responsibility areas of a struct were collected
 // by ranging over a map and then printed in the finding's message, so the same
 // code produced different text on every run.
@@ -489,13 +498,13 @@ func Keys(m map[` + keyType + `]int) []` + keyType + ` {
 `
 	}
 
-	assert.Equal(t, []any{true}, sortableKeys(t, orderGoMod, collect("string", "")))
-	assert.Equal(t, []any{true}, sortableKeys(t, orderGoMod, collect("accountID", "")))
-	assert.Equal(t, []any{nil}, sortableKeys(t, orderGoMod, collect("point", "")), "a struct key is not cmp.Ordered")
-	assert.Equal(t, []any{nil}, sortableKeys(t, orderGoMod, collect("string", "\t\tdelete(m, k)\n")), "a loop that edits the map sees the edits")
-	assert.Equal(t, []any{nil}, sortableKeys(t, orderGoMod, collect("string", "\t\tv := 1\n\t\t_ = v\n")), "the value lookup would clash with the body's own v")
-	assert.Equal(t, []any{nil}, sortableKeys(t, "module example.com/order\n\ngo 1.22\n", collect("string", "")), "slices.Sorted needs Go 1.23")
-	assert.Equal(t, []any{nil}, sortableKeys(t, orderGoMod, `package order
+	cases := map[string]map[string]string{
+		"string":     {"order.go": collect("string", "")},
+		"named key":  {"order.go": collect("accountID", "")},
+		"struct key": {"order.go": collect("point", "")},
+		"edited map": {"order.go": collect("string", "\t\tdelete(m, k)\n")},
+		"body value": {"order.go": collect("string", "\t\tv := 1\n\t\t_ = v\n")},
+		"shadowed slices": {"order.go": `package order
 
 var slices = 1
 
@@ -506,7 +515,24 @@ func Keys(m map[string]int) []string {
 	}
 	return out
 }
-`), "slices must name the package")
+`},
+	}
+	marks := func(violations []*core.Violation) []any {
+		result := make([]any, 0, len(violations))
+		for _, v := range violations {
+			result = append(result, v.Context["sortable_keys"])
+		}
+		return result
+	}
+	found := rulestest.RunRuleOnCases(t, NewMapIterationOrderRule(), map[string]string{"go.mod": orderGoMod}, cases)
+	assert.Equal(t, []any{true}, marks(found["string"]))
+	assert.Equal(t, []any{true}, marks(found["named key"]))
+	assert.Equal(t, []any{nil}, marks(found["struct key"]), "a struct key is not cmp.Ordered")
+	assert.Equal(t, []any{nil}, marks(found["edited map"]), "a loop that edits the map sees the edits")
+	assert.Equal(t, []any{nil}, marks(found["body value"]), "the value lookup would clash with the body's own v")
+	oldGo := rulestest.RunRuleOnCases(t, NewMapIterationOrderRule(), map[string]string{"go.mod": "module example.com/order\n\ngo 1.22\n"}, map[string]map[string]string{"old Go": {"order.go": collect("string", "")}})
+	assert.Equal(t, []any{nil}, marks(oldGo["old Go"]), "slices.Sorted needs Go 1.23")
+	assert.Equal(t, []any{nil}, marks(found["shadowed slices"]), "slices must name the package")
 }
 
 // The column pins the loop for the fixer.
@@ -3182,10 +3208,14 @@ func TestMapIterationOrderReportsDedupWinnerOnGuardForms(t *testing.T) {
 		{"_, ok := seen[slot]; ok == false", false},
 		{"_, ok := seen[slot]; !(ok != false)", false},
 	}
+	sources := make(map[string]string, len(forms))
+	for _, form := range forms {
+		sources[form.test] = dedupGuardSource(form.test, form.takenThen)
+	}
+	found := analyzeMapOrderCases(t, sources)
 	for _, form := range forms {
 		t.Run(form.test, func(t *testing.T) {
-			violations := analyzeMapOrder(t, dedupGuardSource(form.test, form.takenThen))
-
+			violations := found[form.test]
 			require.Len(t, violations, 1)
 			assert.Equal(t, 22, violations[0].Line)
 			assert.Equal(t, "map_iteration_dedup_winner", violations[0].Context["pattern"])
@@ -3445,9 +3475,14 @@ func TestMapIterationOrderAcceptsDedupWhereThePathsDoNotTell(t *testing.T) {
 		out = append(out, who)
 	done:`,
 	}
+	sources := make(map[string]string, len(bodies))
 	for name, body := range bodies {
+		sources[name] = dedupCalleeSource(body)
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name := range bodies {
 		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, analyzeMapOrder(t, dedupCalleeSource(body)))
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -3534,11 +3569,14 @@ func TestMapIterationOrderReportsDedupWinnerWhereThePathsDoNotTell(t *testing.T)
 		seen[slot] = true
 		out = append(out, who)`,
 	}
+	sources := make(map[string]string, len(bodies))
 	for name, body := range bodies {
+		sources[name] = dedupCalleeSource(body)
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			source := dedupCalleeSource(body)
-			violations := analyzeMapOrder(t, source)
-
+			violations := found[name]
 			require.Len(t, violations, 1)
 			assert.Equal(t, dedupCallLine(source), violations[0].Line)
 		})
@@ -3581,11 +3619,14 @@ func TestMapIterationOrderReportsDedupWinnerAroundPathsThatTell(t *testing.T) {
 		idx[slot] = len(seen)
 		seen[slot] = true`,
 	}
+	sources := make(map[string]string, len(bodies))
 	for name, body := range bodies {
+		sources[name] = dedupCalleeSource(body)
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			source := dedupCalleeSource(body)
-			violations := analyzeMapOrder(t, source)
-
+			violations := found[name]
 			require.Len(t, violations, 1)
 			assert.Equal(t, dedupCallLine(source), violations[0].Line)
 		})
@@ -3693,11 +3734,14 @@ func TestMapIterationOrderReportsDedupWinnerWhereThePathsAreSure(t *testing.T) {
 			out = append(out, who)
 		}`,
 	}
+	sources := make(map[string]string, len(bodies))
 	for name, body := range bodies {
+		sources[name] = dedupCalleeSource(body)
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			source := dedupCalleeSource(body)
-			violations := analyzeMapOrder(t, source)
-
+			violations := found[name]
 			require.Len(t, violations, 1)
 			assert.Equal(t, dedupCallLine(source), violations[0].Line)
 		})
@@ -3800,9 +3844,14 @@ func TestMapIterationOrderAcceptsDedupWhereThePathsAreNotSure(t *testing.T) {
 		}
 		count[slot] += 1`,
 	}
+	sources := make(map[string]string, len(bodies))
 	for name, body := range bodies {
+		sources[name] = dedupCalleeSource(body)
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name := range bodies {
 		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, analyzeMapOrder(t, dedupCalleeSource(body)))
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -3984,9 +4033,10 @@ func (b *batch) All(src map[string]int) []string {
 }
 `,
 	}
-	for name, source := range sources {
+	found := analyzeMapOrderCases(t, sources)
+	for name := range sources {
 		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, analyzeMapOrder(t, source))
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -4081,9 +4131,14 @@ func TestMapIterationOrderAcceptsDedupWhoseMapIsNotItsOwn(t *testing.T) {
 		"ranged into":                   {"", "seen := map[int]bool{}\n\tmaps := []map[int]bool{given}", "for _, seen = range maps {\n\t\t}\n\t\tclear(given)"},
 		"second of pair from call":      {"var shared = map[int]bool{}\n\nfunc pair() (int, map[int]bool) { return 0, shared }\n", "n, seen := pair()\n\tkept = n", "clear(shared)"},
 	}
+	sources := make(map[string]string, len(cases))
 	for name, parts := range cases {
+		sources[name] = dedupMapSource(parts[0], parts[1], parts[2])
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name := range cases {
 		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, analyzeMapOrder(t, dedupMapSource(parts[0], parts[1], parts[2])))
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -4099,11 +4154,14 @@ func TestMapIterationOrderReportsDedupWinnerOnFreshMap(t *testing.T) {
 		"made in parentheses": "seen := (make(map[int]bool))",
 		"declared nil":        "var seen map[int]bool",
 	}
+	sources := make(map[string]string, len(decls))
 	for name, decl := range decls {
+		sources[name] = dedupMapSource("", decl, "")
+	}
+	found := analyzeMapOrderCases(t, sources)
+	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			source := dedupMapSource("", decl, "")
-			violations := analyzeMapOrder(t, source)
-
+			violations := found[name]
 			require.Len(t, violations, 1)
 			assert.Equal(t, dedupCallLine(source), violations[0].Line)
 		})

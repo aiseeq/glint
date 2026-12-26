@@ -254,9 +254,14 @@ func TestShadowVariableUntypedScopes(t *testing.T) {
 }
 
 func TestShadowVariableTypedScopes(t *testing.T) {
+	cases := make(map[string]map[string]string, len(shadowCases))
+	for _, tt := range shadowCases {
+		cases[tt.name] = map[string]string{"service.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewShadowVariableRule(), nil, cases)
 	for _, tt := range shadowCases {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewShadowVariableRule(), map[string]string{"service.go": tt.code})
+			violations := found[tt.name]
 			assert.Equal(t, tt.wantLines, shadowViolationLines(violations))
 			for _, v := range violations {
 				require.Equal(t, "service.go", v.File)

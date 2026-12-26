@@ -240,10 +240,15 @@ const (
 func fetchAll() {}`, subject: "fetchAll", kind: "const"},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		source := "package subject\n\ntype repo struct{}\n\n" + tt.decl + "\n"
+		cases[tt.name] = map[string]string{"subject.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewDocWrongSubjectRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source := "package subject\n\ntype repo struct{}\n\n" + tt.decl + "\n"
-			violations := analyzeDocSubject(t, map[string]string{"subject.go": source})
+			violations := found[tt.name]
 			require.Len(t, violations, 1)
 			assert.Contains(t, violations[0].Message, tt.subject)
 			assert.Contains(t, violations[0].Message, tt.kind)

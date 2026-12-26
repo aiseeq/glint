@@ -479,7 +479,7 @@ func trimDoubleNoise(value decimal.Decimal) decimal.Decimal {
 }
 
 func TestSpreadsheetRawDoubleSignificantRoundArgumentMustUseDigitCount(t *testing.T) {
-	for name, body := range map[string]string{
+	bodies := map[string]string{
 		"L1 comparison only": `digits := value.NumDigits()
 	if digits > 15 { return decimal.Decimal{}, nil }
 	return value.Round(2), nil`,
@@ -497,10 +497,10 @@ func TestSpreadsheetRawDoubleSignificantRoundArgumentMustUseDigitCount(t *testin
 		"unrelated decimal method": `var digits = value.NumDigits()
 	value.StringFixed(int32(15 - digits))
 	return value, nil`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, []string{"sheet/read.go:7"}, spreadsheetFindings(t, map[string]string{
-				"sheet/read.go": `package sheet
+	}
+	cases := make(map[string]map[string]string, len(bodies))
+	for name, body := range bodies {
+		cases[name] = map[string]string{"sheet/read.go": `package sheet
 import (
 	"github.com/shopspring/decimal"
 	"github.com/xuri/excelize/v2"
@@ -513,9 +513,14 @@ func parseAmount(text string) (decimal.Decimal, error) {
 	value, _ := decimal.NewFromString(text)
 	` + body + `
 }
-`,
-				"third_party/decimal/decimal.go": spreadsheetDecimalStub(),
-			}))
+`}
+	}
+	shared := spreadsheetModule()
+	shared["third_party/decimal/decimal.go"] = spreadsheetDecimalStub()
+	found := rulestest.RunRuleOnCases(t, NewSpreadsheetRawDoubleParsedAsExactDecimalRule(), shared, cases)
+	for name := range bodies {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, []string{"sheet/read.go:7"}, patterntest.FoundLines(found[name]))
 		})
 	}
 }

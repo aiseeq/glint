@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/deadcode"
 	"github.com/aiseeq/glint/pkg/rules/patterns/gorules"
@@ -149,6 +150,7 @@ func TestFindingsDoNotDependOnModuleSplit(t *testing.T) {
 	one := map[string]string{"go.mod": root, "internal/svc/svc.go": crossModuleService, "cmd/app/main.go": crossModuleApp}
 	two := map[string]string{"go.mod": root, "internal/svc/svc.go": crossModuleService, "cmd/app/main.go": crossModuleApp,
 		"cmd/go.mod": "module example.com/r/cmd\n\ngo 1.24\n\nrequire example.com/r v0.0.0\n\nreplace example.com/r => ../\n"}
+	oneProject, twoProject := rulestest.Project(t, one), rulestest.Project(t, two)
 	for _, newRule := range []func() rules.Rule{
 		func() rules.Rule { return deadcode.NewUnusedInternalExportRule() },
 		func() rules.Rule { return deadcode.NewUnusedFieldRule() },
@@ -160,14 +162,14 @@ func TestFindingsDoNotDependOnModuleSplit(t *testing.T) {
 		func() rules.Rule { return gorules.NewOrphanedInterfaceRule() },
 	} {
 		t.Run(newRule().Name(), func(t *testing.T) {
-			findings := func(files map[string]string) []string {
+			findings := func(project *core.GoProjectContext) []string {
 				var found []string
-				for _, v := range rulestest.RunRuleOnFiles(t, newRule(), files) {
+				for _, v := range rulestest.RunRuleOnProject(t, newRule(), project) {
 					found = append(found, fmt.Sprintf("%s:%d: %s", v.File, v.Line, v.Message))
 				}
 				return found
 			}
-			require.ElementsMatch(t, findings(one), findings(two))
+			require.ElementsMatch(t, findings(oneProject), findings(twoProject))
 		})
 	}
 }

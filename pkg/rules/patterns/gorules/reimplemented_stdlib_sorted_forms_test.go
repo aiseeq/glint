@@ -20,7 +20,7 @@ func TestReimplementedStdlibSortedMapKeysAnyOrderedKey(t *testing.T) {
 			"helpers.go": source,
 		})
 	}
-	for name, body := range map[string]string{
+	bodies := map[string]string{
 		"blank value": `func sortedKeys(m map[string]int) []string {
 	var keys []string
 	for k, _ := range m { keys = append(keys, k) }
@@ -56,8 +56,18 @@ func TestReimplementedStdlibSortedMapKeysAnyOrderedKey(t *testing.T) {
 	return keys
 }
 `,
-	} {
-		assert.Len(t, run(body), 1, name)
+	}
+	sources := make(map[string]string, len(bodies))
+	for name, body := range bodies {
+		sources[name] = "package helpers\n\nimport (\"slices\"; \"sort\")\n\nvar _ = slices.Sort[[]int]\nvar _ = sort.Ints\n\ntype ID int\ntype pair struct{ a, b int }\ntype store struct{ items map[string]int }\n\n" + body
+	}
+	cases := make(map[string]map[string]string, len(sources))
+	for name, source := range sources {
+		cases[name] = map[string]string{"helpers.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, cases)
+	for name := range bodies {
+		assert.Len(t, found[name], 1, name)
 	}
 
 	// A struct key has no order: sorting by a field is not slices.Sorted.
@@ -85,15 +95,8 @@ func TestReimplementedStdlibSortedMapKeysAnyOrderedKey(t *testing.T) {
 // key, an ascending sort - inside a longer function or a nested block are
 // slices.Sorted(maps.Keys(m)) too; the finding is on the declaration.
 func TestReimplementedStdlibSortedMapKeysInsideLongerFunction(t *testing.T) {
-	run := func(goVersion, body string) []*core.Violation {
-		source := "package helpers\n\nimport (\"fmt\"; \"slices\"; \"sort\")\n\nvar _ = slices.Sort[[]int]\nvar _ = sort.Ints\nvar _ = fmt.Println\n\ntype pair struct{ a, b int }\n\n" + body
-		return rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo " + goVersion + "\n",
-			"helpers.go": source,
-		})
-	}
-
-	violations := run("1.23", `func report(m map[string]int) {
+	cases := map[string]string{
+		"inside a longer function": `func report(m map[string]int) {
 	fmt.Println("report")
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -104,13 +107,8 @@ func TestReimplementedStdlibSortedMapKeysInsideLongerFunction(t *testing.T) {
 		fmt.Println(k, m[k])
 	}
 }
-`)
-	if assert.Len(t, violations, 1, "inside a longer function") {
-		assert.Contains(t, violations[0].Message, "slices.Sorted(maps.Keys(m))")
-		assert.Equal(t, 13, violations[0].Line)
-	}
-
-	assert.Len(t, run("1.23", `func report(m map[int]bool, verbose bool) {
+`,
+		"inside a nested block": `func report(m map[int]bool, verbose bool) {
 	if verbose {
 		var ids []int
 		for id := range m { ids = append(ids, id) }
@@ -118,17 +116,14 @@ func TestReimplementedStdlibSortedMapKeysInsideLongerFunction(t *testing.T) {
 		fmt.Println(ids)
 	}
 }
-`), 1, "inside a nested block")
-
-	assert.Len(t, run("1.23", `func sortedKeys(m map[string]int) []string {
+`,
+		"the whole function is one finding, not two": `func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m { keys = append(keys, k) }
 	sort.Strings(keys)
 	return keys
 }
-`), 1, "the whole function is one finding, not two")
-
-	for name, body := range map[string]string{
+`,
 		"a statement between the loop and the sort": `func report(m map[string]int) {
 	keys := make([]string, 0, len(m))
 	for k := range m { keys = append(keys, k) }
@@ -160,46 +155,63 @@ func TestReimplementedStdlibSortedMapKeysInsideLongerFunction(t *testing.T) {
 	fmt.Println(keys)
 }
 `,
-	} {
-		assert.Empty(t, run("1.23", body), name)
 	}
-
-	assert.Empty(t, run("1.22", `func report(m map[string]int) {
+	files := make(map[string]map[string]string, len(cases))
+	for name, body := range cases {
+		files[name] = map[string]string{"helpers.go": "package helpers\n\nimport (\"fmt\"; \"slices\"; \"sort\")\n\nvar _ = slices.Sort[[]int]\nvar _ = sort.Ints\nvar _ = fmt.Println\n\ntype pair struct{ a, b int }\n\n" + body}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, files)
+	for _, name := range []string{"inside a longer function", "inside a nested block", "the whole function is one finding, not two"} {
+		assert.Len(t, found[name], 1, name)
+	}
+	assert.Contains(t, found["inside a longer function"][0].Message, "slices.Sorted(maps.Keys(m))")
+	assert.Equal(t, 13, found["inside a longer function"][0].Line)
+	for _, name := range []string{"a statement between the loop and the sort", "a filtered loop", "a struct key", "a descending sort"} {
+		assert.Empty(t, found[name], name)
+	}
+	oldGoSource := "package helpers\n\nimport (\"fmt\"; \"slices\"; \"sort\")\n\nvar _ = slices.Sort[[]int]\nvar _ = sort.Ints\nvar _ = fmt.Println\n\ntype pair struct{ a, b int }\n\n" + `func report(m map[string]int) {
 	keys := make([]string, 0, len(m))
 	for k := range m { keys = append(keys, k) }
 	sort.Strings(keys)
 	fmt.Println(keys)
 }
-`), "before go 1.23 there is no maps.Keys")
+`
+	oldGo := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.22\n"}, map[string]map[string]string{"before go 1.23 there is no maps.Keys": {"helpers.go": oldGoSource}})
+	assert.Empty(t, oldGo["before go 1.23 there is no maps.Keys"])
 }
 
 // The fixer gets the keys name only where slices.Sorted's nil for an empty map
 // reads as the empty slice the block built: var keys []T, or keys only ranged
 // over and measured afterwards.
 func TestReimplementedStdlibMarksSortedKeysBlockForFix(t *testing.T) {
-	mark := func(start, use string) any {
-		source := "package helpers\n\nimport (\"encoding/json\"; \"fmt\"; \"sort\")\n\nvar _ = json.Marshal\n\nfunc report(m map[string]int) {\n\tfmt.Println()\n\t" + start + "\n\tfor k := range m { keys = append(keys, k) }\n\tsort.Strings(keys)\n\t" + use + "\n}\n"
-		violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-			"helpers.go": source,
-		})
-		require.Len(t, violations, 1, start+" / "+use)
-		return violations[0].Context["fix_sorted_keys"]
+	type markCase struct {
+		start, use string
+		want       any
 	}
-	assert.Equal(t, "keys", mark("keys := make([]string, 0, len(m))", "for _, k := range keys { fmt.Println(k, len(keys)) }"))
-	assert.Equal(t, "keys", mark("var keys []string", "_, _ = json.Marshal(keys)"))
-	assert.Nil(t, mark("keys := []string{}", "_, _ = json.Marshal(keys)"))
-	assert.Equal(t, "keys", mark("keys := []string{}", "fmt.Println(keys[0], len(keys))"))
-	assert.Nil(t, mark("keys := make([]string, 0)", "fmt.Println(keys == nil)"))
-	// A subslice of nil is nil, of an empty slice empty: it carries the difference out.
-	assert.Nil(t, mark("keys := []string{}", "_, _ = json.Marshal(keys[1:])"))
-	// keys := replacement with no read after it does not compile.
-	assert.Nil(t, mark("keys := []string{}", ""))
-	assert.Nil(t, mark("var keys []string", ""))
-	// An assignment is no read: keys := replacement with only keys = nil after it does not compile.
-	assert.Nil(t, mark("var keys []string", "keys = nil"))
-	assert.Nil(t, mark("var keys []string", "(keys) = nil"))
-	assert.Nil(t, mark("var keys []string", "for _, keys = range [][]string{} {}"))
+	cases := []markCase{
+		{"keys := make([]string, 0, len(m))", "for _, k := range keys { fmt.Println(k, len(keys)) }", "keys"},
+		{"var keys []string", "_, _ = json.Marshal(keys)", "keys"},
+		{"keys := []string{}", "_, _ = json.Marshal(keys)", nil},
+		{"keys := []string{}", "fmt.Println(keys[0], len(keys))", "keys"},
+		{"keys := make([]string, 0)", "fmt.Println(keys == nil)", nil},
+		{"keys := []string{}", "_, _ = json.Marshal(keys[1:])", nil},
+		{"keys := []string{}", "", nil},
+		{"var keys []string", "", nil},
+		{"var keys []string", "keys = nil", nil},
+		{"var keys []string", "(keys) = nil", nil},
+		{"var keys []string", "for _, keys = range [][]string{} {}", nil},
+	}
+	files := make(map[string]map[string]string, len(cases))
+	for _, tc := range cases {
+		source := "package helpers\n\nimport (\"encoding/json\"; \"fmt\"; \"sort\")\n\nvar _ = json.Marshal\n\nfunc report(m map[string]int) {\n\tfmt.Println()\n\t" + tc.start + "\n\tfor k := range m { keys = append(keys, k) }\n\tsort.Strings(keys)\n\t" + tc.use + "\n}\n"
+		files[tc.start+" / "+tc.use] = map[string]string{"helpers.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, files)
+	for _, tc := range cases {
+		violations := found[tc.start+" / "+tc.use]
+		require.Len(t, violations, 1, tc.start+" / "+tc.use)
+		assert.Equal(t, tc.want, violations[0].Context["fix_sorted_keys"])
+	}
 }
 
 func TestReimplementedStdlibSortedKeysNeedBuiltinLenAndNil(t *testing.T) {
@@ -303,46 +315,49 @@ func TestReimplementedStdlibSortedKeysBlockSortsWithPackageSort(t *testing.T) {
 
 // strings.Join reads nil as it reads an empty slice: both join to "".
 func TestReimplementedStdlibSortedKeysBlockFixJoinsKeys(t *testing.T) {
-	mark := func(imports, use string) any {
-		source := "package helpers\n\nimport (\"fmt\"; \"sort\"; " + imports + ")\n\nfunc report(m map[string]int) string {\n\tfmt.Println()\n\tkeys := make([]string, 0, len(m))\n\tfor k := range m { keys = append(keys, k) }\n\tsort.Strings(keys)\n\treturn " + use + "\n}\n"
-		violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":             "module example.com/helpers\n\ngo 1.23\n",
-			"helpers.go":         source,
-			"strings/strings.go": "package strings\n\nimport \"fmt\"\n\nfunc Join(s []string, sep string) string { return fmt.Sprint(s == nil) }\n",
-		})
-		require.Len(t, violations, 1, use)
-		return violations[0].Context["fix_sorted_keys"]
+	variants := map[string][2]string{
+		"standard join":   {`"strings"`, `strings.Join(keys, ",")`},
+		"another read":    {`strs "strings"`, `strs.Join(keys, ",") + fmt.Sprint(keys == nil)`},
+		"another package": {`"example.com/helpers/strings"`, `strings.Join(keys, ",")`},
+		"subslice":        {`"strings"`, `strings.Join(keys[1:], ",")`},
 	}
-	assert.Equal(t, "keys", mark(`"strings"`, `strings.Join(keys, ",")`))
-	assert.Nil(t, mark(`strs "strings"`, `strs.Join(keys, ",") + fmt.Sprint(keys == nil)`), "another read tells nil apart")
-	assert.Nil(t, mark(`"example.com/helpers/strings"`, `strings.Join(keys, ",")`), "a Join of another package")
-	assert.Nil(t, mark(`"strings"`, `strings.Join(keys[1:], ",")`), "a subslice carries nil out")
+	cases := make(map[string]map[string]string, len(variants))
+	for name, variant := range variants {
+		source := "package helpers\n\nimport (\"fmt\"; \"sort\"; " + variant[0] + ")\n\nfunc report(m map[string]int) string {\n\tfmt.Println()\n\tkeys := make([]string, 0, len(m))\n\tfor k := range m { keys = append(keys, k) }\n\tsort.Strings(keys)\n\treturn " + variant[1] + "\n}\n"
+		cases[name] = map[string]string{"helpers.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{
+		"go.mod":             "module example.com/helpers\n\ngo 1.23\n",
+		"strings/strings.go": "package strings\n\nimport \"fmt\"\n\nfunc Join(s []string, sep string) string { return fmt.Sprint(s == nil) }\n",
+	}, cases)
+	for name := range variants {
+		require.Len(t, found[name], 1, cases[name]["helpers.go"])
+	}
+	assert.Equal(t, "keys", found["standard join"][0].Context["fix_sorted_keys"])
+	assert.Nil(t, found["another read"][0].Context["fix_sorted_keys"], "another read tells nil apart")
+	assert.Nil(t, found["another package"][0].Context["fix_sorted_keys"], "a Join of another package")
+	assert.Nil(t, found["subslice"][0].Context["fix_sorted_keys"], "a subslice carries nil out")
 }
 
 // The keys of a map held in another map or a field's map are the same
 // expression read once: slices.Sorted(maps.Keys(g[name])).
 func TestReimplementedStdlibSortedKeysBlockFixOfIndexedMap(t *testing.T) {
-	mark := func(over string) (any, any) {
+	over := map[string]string{"named index": "g.other[n]", "literal index": `g.other["a"]`, "slice index": "byID[id]", "call index": "g.other[name()]", "nested call": "g.other[fmt.Sprint(id)]", "declared slice index": "g.other[keys[0]]"}
+	cases := make(map[string]map[string]string, len(over))
+	for name, index := range over {
 		source := "package helpers\n\nimport (\"fmt\"; \"sort\")\n\ntype groups struct{ other map[string]map[string]int }\n\nfunc name() string { return \"\" }\n\n" +
-			"func report(g groups, byID []map[string]int, id int, n string) {\n\tfmt.Println()\n\tvar keys []string\n\tfor k := range " + over + " { keys = append(keys, k) }\n\tsort.Strings(keys)\n\tfmt.Println(keys)\n}\n"
-		violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-			"helpers.go": source,
-		})
-		require.Len(t, violations, 1, over)
-		return violations[0].Context["fix_sorted_keys"], violations[0].Context["replacement"]
+			"func report(g groups, byID []map[string]int, id int, n string) {\n\tfmt.Println()\n\tvar keys []string\n\tfor k := range " + index + " { keys = append(keys, k) }\n\tsort.Strings(keys)\n\tfmt.Println(keys)\n}\n"
+		cases[name] = map[string]string{"helpers.go": source}
 	}
-	keys, replacement := mark("g.other[n]")
-	assert.Equal(t, "keys", keys)
-	assert.Equal(t, "slices.Sorted(maps.Keys(g.other[n]))", replacement)
-	keys, _ = mark(`g.other["a"]`)
-	assert.Equal(t, "keys", keys)
-	keys, _ = mark("byID[id]")
-	assert.Equal(t, "keys", keys)
-	keys, _ = mark("g.other[name()]")
-	assert.Nil(t, keys, "a call in the index runs once instead of twice")
-	keys, _ = mark("g.other[fmt.Sprint(id)]")
-	assert.Nil(t, keys, "a call in the index")
-	keys, _ = mark("g.other[keys[0]]")
-	assert.Nil(t, keys, "the map read through the slice the block declares")
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, cases)
+	for name := range over {
+		require.Len(t, found[name], 1, over[name])
+	}
+	assert.Equal(t, "keys", found["named index"][0].Context["fix_sorted_keys"])
+	assert.Equal(t, "slices.Sorted(maps.Keys(g.other[n]))", found["named index"][0].Context["replacement"])
+	assert.Equal(t, "keys", found["literal index"][0].Context["fix_sorted_keys"])
+	assert.Equal(t, "keys", found["slice index"][0].Context["fix_sorted_keys"])
+	assert.Nil(t, found["call index"][0].Context["fix_sorted_keys"], "a call in the index runs once instead of twice")
+	assert.Nil(t, found["nested call"][0].Context["fix_sorted_keys"], "a call in the index")
+	assert.Nil(t, found["declared slice index"][0].Context["fix_sorted_keys"], "the map read through the slice the block declares")
 }

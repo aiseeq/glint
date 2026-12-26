@@ -456,10 +456,14 @@ func byTable(db *sql.DB, table string) {
 			want: 1,
 		},
 	}
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.code
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel() // each case loads its own module
-			violations := analyzeSQLInjection(t, tt.code)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", tt.code)
 		})
 	}
@@ -567,10 +571,14 @@ func run(db *sql.DB, request *http.Request) {
 }`,
 		},
 	}
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.code
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			violations := analyzeSQLInjection(t, tt.code)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", tt.code)
 		})
 	}
@@ -762,10 +770,14 @@ func run(db *sql.DB, value string) {
 			want: 1,
 		},
 	}
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.code
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			violations := analyzeSQLInjection(t, tt.code)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", tt.code)
 		})
 	}
@@ -1360,10 +1372,9 @@ run()
 	db.Query("SELECT " + value)
 `},
 	}
+	cases := make(map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			code := `package main
+		cases[tt.name] = `package main
 import ("database/sql"; "fmt"; "strconv")
 var globalText *string
 func run(db *sql.DB, value, raw, other string, count int) {
@@ -1373,7 +1384,12 @@ func run(db *sql.DB, value, raw, other string, count int) {
 func pairText(s string) (int, string) { return 0, s }
 func tripleText(s string) (int, string, error) { return 0, s, nil }
 `
-			violations := analyzeSQLInjection(t, code)
+	}
+	found := analyzeSQLInjectionCases(t, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code := cases[tt.name]
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", code)
 		})
 	}
@@ -1460,9 +1476,9 @@ func TestSQLInjectionPointerMethodValuesAndCalls(t *testing.T) {
 	db.Query("SELECT " + string(value))
 `},
 	}
+	cases := make(map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			code := `package main
+		cases[tt.name] = `package main
 import "database/sql"
 type Column string
 func (c *Column) Set(s string) { *c = Column(s) }
@@ -1474,7 +1490,12 @@ func runCallback(f func(string)) { f("name") }
 func keep(string) {}
 func scanInto(s string, c *Column) { *c = Column(s) }
 `
-			violations := analyzeSQLInjection(t, code)
+	}
+	found := analyzeSQLInjectionCases(t, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code := cases[tt.name]
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", code)
 		})
 	}
@@ -1547,17 +1568,20 @@ func TestSQLInjectionTypeSwitchVariableIsLocalToItsFunction(t *testing.T) {
 		}()
 `},
 	}
+	cases := make(map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			code := `package main
+		cases[tt.name] = `package main
 import "database/sql"
 func run(db *sql.DB, x any, raw string) {
 	switch s := x.(type) {
 	case string:
 		` + tt.body + `	}
 }`
-			violations := analyzeSQLInjection(t, code)
-			assert.Len(t, violations, tt.want, "Code:\n%s", code)
+	}
+	found := analyzeSQLInjectionCases(t, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Len(t, found[tt.name], tt.want, "Code:\n%s", cases[tt.name])
 		})
 	}
 }
@@ -1595,6 +1619,15 @@ func other(raw string) {
 	}()
 `},
 	}
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = `package main
+import "database/sql"
+var globalValue string
+func run(db *sql.DB, raw string) {
+` + tt.body + `}`
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			code := `package main
@@ -1602,7 +1635,7 @@ import "database/sql"
 var globalValue string
 func run(db *sql.DB, raw string) {
 ` + tt.body + `}`
-			violations := analyzeSQLInjection(t, code)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", code)
 		})
 	}

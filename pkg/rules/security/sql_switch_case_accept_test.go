@@ -210,10 +210,14 @@ func byColumn(db *sql.DB, value string) {
 			want: 1,
 		},
 	}
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.code
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel() // each case loads its own module
-			violations := analyzeSQLInjection(t, tt.code)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", tt.code)
 		})
 	}

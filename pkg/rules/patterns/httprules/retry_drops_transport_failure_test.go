@@ -327,12 +327,17 @@ func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{
+			"client/prelude.go": retryClientPrelude,
+			"client/client.go":  tt.code,
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, rule, map[string]string{
-				"client/prelude.go": retryClientPrelude,
-				"client/client.go":  tt.code,
-			})
+			violations := found[tt.name]
 
 			if tt.expectMatch {
 				require.NotEmpty(t, violations, "Expected violation for: %s", tt.name)

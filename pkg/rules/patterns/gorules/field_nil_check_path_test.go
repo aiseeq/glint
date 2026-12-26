@@ -244,15 +244,14 @@ func (b *Row) use() int {
 	return b.value.N
 }`,
 	}
+	cases := make(map[string]map[string]string, len(tests))
 	for name, body := range tests {
+		cases[name] = map[string]string{"row.go": fieldNilGuardHelperHeader + body + "\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewFieldNilCheckInconsistentRule(), nil, cases)
+	for name := range tests {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod": "module example.com/rulestest\n\ngo 1.24\n",
-				"row.go": fieldNilGuardHelperHeader + body + "\n",
-			}
-			violations, err := NewFieldNilCheckInconsistentRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			assert.Empty(t, violations)
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -477,16 +476,15 @@ func (b *Row) use() int {
 	return b.value.N // flagged
 }`,
 	}
+	cases := make(map[string]map[string]string, len(tests))
 	for name, body := range tests {
+		cases[name] = map[string]string{"row.go": fieldNilGuardHelperHeader + body + "\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewFieldNilCheckInconsistentRule(), nil, cases)
+	for name := range tests {
 		t.Run(name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod": "module example.com/rulestest\n\ngo 1.24\n",
-				"row.go": fieldNilGuardHelperHeader + body + "\n",
-			}
-			violations, err := NewFieldNilCheckInconsistentRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			require.Len(t, violations, 1)
-			assert.Contains(t, violations[0].Code, "// flagged")
+			require.Len(t, found[name], 1)
+			assert.Contains(t, found[name][0].Code, "// flagged")
 		})
 	}
 }

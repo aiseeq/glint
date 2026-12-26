@@ -80,9 +80,14 @@ func TestInterfaceAnyRule(t *testing.T) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"sample.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewInterfaceAnyRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Len(t, interfaceAnyInFile(t, tt.code), tt.expectedCount, "Code: %s", tt.code)
+			assert.Len(t, found[tt.name], tt.expectedCount, "Code: %s", cases[tt.name]["sample.go"])
 		})
 	}
 }

@@ -418,7 +418,7 @@ func (a *App) Read() int { return a.rec.Count() }
 }
 
 func TestFieldNilCheckInconsistentAssignedBeforeUse(t *testing.T) {
-	for _, tt := range []struct {
+	tests := []struct {
 		name, body string
 		want       int
 	}{
@@ -426,11 +426,10 @@ func TestFieldNilCheckInconsistentAssignedBeforeUse(t *testing.T) {
 		{name: "constructor after error check", body: "var err error; s.mesh, err = NewMesh(); if err != nil { return }; use(&s.mesh.tri)", want: 0},
 		{name: "assignment in one branch", body: "if ready { s.mesh = &mesh{} }; use(&s.mesh.tri)", want: 1},
 		{name: "nil assignment", body: "s.mesh = nil; use(&s.mesh.tri)", want: 1},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod": "module example.com/rulestest\n\ngo 1.24\n",
-				"mesh.go": `package example
+	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		mesh := `package example
 
 import "log/slog"
 type mesh struct { tri int }
@@ -439,12 +438,13 @@ type Scene struct { mesh *mesh }
 func use(*int) {}
 func (s *Scene) optional() { if s.mesh == nil { slog.Warn("mesh unavailable"); return } }
 func (s *Scene) Build(ready bool) { BODY }
-`,
-			}
-			files["mesh.go"] = strings.Replace(files["mesh.go"], "BODY", tt.body, 1)
-			violations, err := NewFieldNilCheckInconsistentRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			assert.Len(t, violations, tt.want)
+`
+		cases[tt.name] = map[string]string{"mesh.go": strings.Replace(mesh, "BODY", tt.body, 1)}
+	}
+	found := rulestest.RunRuleOnCases(t, NewFieldNilCheckInconsistentRule(), nil, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }

@@ -225,14 +225,14 @@ func canceled(err error) bool { return errors.Is(err, context.Canceled) }
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"responder.go": tt.responder, "handlers.go": tt.handlers}
+	}
+	found := rulestest.RunRuleOnCases(t, NewServerErrorHidesClientCancelRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			project := cancelResponderProject(t, map[string]string{
-				"responder.go": tt.responder,
-				"handlers.go":  tt.handlers,
-			})
-			violations, err := NewServerErrorHidesClientCancelRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
+			violations := found[tt.name]
 			if tt.expectName == "" {
 				assert.Empty(t, violations, "ожидалось отсутствие находок: %s", tt.name)
 				return
@@ -556,14 +556,14 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 }
 `},
 	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"responder.go": tt.responder, "handlers.go": tt.handlers}
+	}
+	found := rulestest.RunRuleOnCases(t, NewServerErrorHidesClientCancelRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			project := cancelResponderProject(t, map[string]string{
-				"responder.go": tt.responder,
-				"handlers.go":  tt.handlers,
-			})
-			violations, err := NewServerErrorHidesClientCancelRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
+			violations := found[tt.name]
 			if !tt.expect {
 				assert.Empty(t, violations)
 				return
@@ -735,12 +735,14 @@ func logNetworkError(err net.Error) { log.Print(err) }
 `,
 		},
 	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"classifier.go": tt.source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewServerErrorHidesClientCancelRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			project := cancelResponderProject(t, map[string]string{"classifier.go": tt.source})
-			violations, err := NewServerErrorHidesClientCancelRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
-			assert.Empty(t, violations)
+			assert.Empty(t, found[tt.name])
 		})
 	}
 }

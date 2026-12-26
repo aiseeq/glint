@@ -816,7 +816,7 @@ func TestPlan(t *testing.T) {
 func TestSelfExecInTestRule_DispatchByName(t *testing.T) {
 	assert.Empty(t, selfExecPlaces(t, map[string]string{"tool/tool.go": selfExecMultiCall, "tool/tool_test.go": selfExecDispatchFixture}))
 
-	for name, tc := range map[string]struct {
+	tests := map[string]struct {
 		test   string
 		places []string
 	}{
@@ -833,9 +833,18 @@ func TestSelfExecInTestRule_DispatchByName(t *testing.T) {
 		"twice":    {"\nfunc TestRelaunch(t *testing.T) {\n\tbuild := func() []string { return []string{\"plan\"} }\n\tbuild = func() []string { return []string{\"relaunch\"} }\n\t_ = Run(build())\n}\n", []string{"tool/tool.go:16", "tool/tool.go:27"}},
 		"base":     {"\nfunc TestRelaunch(t *testing.T) {\n\tbase := []string{\"relaunch\"}\n\trest := []string{\"plan\"}\n\t_ = Run(append(base, rest...))\n}\n", []string{"tool/tool.go:27"}},
 		"written":  {"\nfunc TestRelaunch(t *testing.T) {\n\targs := []string{\"plan\"}\n\targs[0] = \"relaunch\"\n\t_ = Run(args)\n}\n", []string{"tool/tool.go:16", "tool/tool.go:27"}},
-	} {
+	}
+	cases := make(map[string]map[string]string, len(tests))
+	for name, tc := range tests {
+		cases[name] = map[string]string{
+			"tool/tool.go":      selfExecMultiCall,
+			"tool/tool_test.go": selfExecDispatchFixture + tc.test,
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, cases)
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewSelfExecInTestRule(), map[string]string{"tool/tool.go": selfExecMultiCall, "tool/tool_test.go": selfExecDispatchFixture + tc.test})
+			violations := found[name]
 			require.Equal(t, tc.places, rulestest.ViolationPlaces(violations))
 			assert.Contains(t, violations[0].Message, "TestRelaunch")
 		})
@@ -985,26 +994,36 @@ func TestExit(t *testing.T) {
 	start(t, "TestExit")
 }
 `
-	assert.Empty(t, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": tool, "cmd/tool/main_test.go": test}))
 
 	relaunch := strings.Replace(test, `"tool", "plan"`, `"tool", "relaunch"`, 1)
-	assert.Equal(t, []string{"cmd/tool/main.go:27"}, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": tool, "cmd/tool/main_test.go": relaunch}))
 
 	through := strings.Replace(test, "\tmain()\n", "\trunMain()\n", 1) + "\nfunc runMain() { main() }\n"
-	assert.Empty(t, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": tool, "cmd/tool/main_test.go": through}))
 
 	index := strings.Replace(tool, "Run(os.Args[1:])", "Run([]string{os.Args[1]})", 1)
-	assert.Empty(t, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": index, "cmd/tool/main_test.go": test}))
 
 	every := []string{"cmd/tool/main.go:16", "cmd/tool/main.go:27"}
 	short := strings.Replace(test, `"tool", "plan"`, `"tool"`, 1)
-	assert.Equal(t, every, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": tool, "cmd/tool/main_test.go": short}))
 
 	twice := strings.Replace(test, "\tos.Args = []string{\"tool\", \"plan\"}\n", "\tos.Args = []string{\"tool\", \"relaunch\"}\n\tos.Args = []string{\"tool\", \"plan\"}\n", 1)
-	assert.Equal(t, every, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": tool, "cmd/tool/main_test.go": twice}))
 
 	later := strings.Replace(tool, "Run(os.Args[1:])", "Run(os.Args[2:])", 1)
-	assert.Equal(t, every, selfExecPlaces(t, map[string]string{"cmd/tool/main.go": later, "cmd/tool/main_test.go": test}))
+	cases := map[string]map[string]string{
+		"unchanged args": {"cmd/tool/main.go": tool, "cmd/tool/main_test.go": test},
+		"relaunch arg":   {"cmd/tool/main.go": tool, "cmd/tool/main_test.go": relaunch},
+		"through helper": {"cmd/tool/main.go": tool, "cmd/tool/main_test.go": through},
+		"indexed arg":    {"cmd/tool/main.go": index, "cmd/tool/main_test.go": test},
+		"short args":     {"cmd/tool/main.go": tool, "cmd/tool/main_test.go": short},
+		"twice":          {"cmd/tool/main.go": tool, "cmd/tool/main_test.go": twice},
+		"later arg":      {"cmd/tool/main.go": later, "cmd/tool/main_test.go": test},
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, cases)
+	assert.Empty(t, found["unchanged args"])
+	assert.Equal(t, []string{"cmd/tool/main.go:27"}, rulestest.ViolationPlaces(found["relaunch arg"]))
+	assert.Empty(t, found["through helper"])
+	assert.Empty(t, found["indexed arg"])
+	assert.Equal(t, every, rulestest.ViolationPlaces(found["short args"]))
+	assert.Equal(t, every, rulestest.ViolationPlaces(found["twice"]))
+	assert.Equal(t, every, rulestest.ViolationPlaces(found["later arg"]))
 }
 
 // A function of an external test package does not stand for the function of
@@ -1051,7 +1070,7 @@ func relaunch() error {
 }
 `
 	head := "package tool\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\n"
-	for name, tc := range map[string]struct {
+	tests := map[string]struct {
 		tool, test string
 		reported   bool
 	}{
@@ -1075,15 +1094,24 @@ func relaunch() error {
 			"const mode = \"plan\"\n\nfunc Start() error {\n\tswitch mode {\n\tcase \"relaunch\":\n\t\treturn relaunch()\n\t}\n\treturn nil\n}",
 			"_ = Start()", false,
 		},
-	} {
+	}
+	cases := make(map[string]map[string]string, len(tests))
+	tools := make(map[string]string, len(tests))
+	for name, tc := range tests {
+		tool := head + tc.tool + relaunch
+		test := "package tool\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) {\n\t" + tc.test + "\n}\n"
+		cases[name] = map[string]string{"tool/tool.go": tool, "tool/tool_test.go": test}
+		tools[name] = tool
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, cases)
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			tool := head + tc.tool + relaunch
-			test := "package tool\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) {\n\t" + tc.test + "\n}\n"
-			places := selfExecPlaces(t, map[string]string{"tool/tool.go": tool, "tool/tool_test.go": test})
+			places := rulestest.ViolationPlaces(found[name])
 			if !tc.reported {
 				assert.Empty(t, places)
 				return
 			}
+			tool := tools[name]
 			line := strings.Count(tool[:strings.Index(tool, "exec.Command(exe)")], "\n") + 1
 			assert.Equal(t, []string{fmt.Sprintf("tool/tool.go:%d", line)}, places)
 		})

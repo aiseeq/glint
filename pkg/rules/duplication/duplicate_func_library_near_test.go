@@ -42,9 +42,15 @@ func payprov() (string, error) {
  if err != nil { return "", fmt.Errorf("project random: %w", err) }
  return fmt.Sprintf("%06d", n.Int64()), nil
 }`
-	require.Len(t, nearLibraryFindings(t, library, project), 1)
-	assert.Empty(t, nearLibraryFindings(t, library, strings.Replace(project, "1_000_000", "1_000_001", 1)))
-	assert.Empty(t, nearLibraryFindings(t, library, strings.Replace(project, "%w", "%v", 1)))
+	cases := map[string]string{
+		"same wrapped error":  project,
+		"different number":    strings.Replace(project, "1_000_000", "1_000_001", 1),
+		"different wrap verb": strings.Replace(project, "%w", "%v", 1),
+	}
+	found := nearLibraryCases(t, library, cases)
+	require.Len(t, found["same wrapped error"], 1)
+	assert.Empty(t, found["different number"])
+	assert.Empty(t, found["different wrap verb"])
 }
 
 func TestNearWrappedErrorMustBeSame(t *testing.T) {

@@ -230,11 +230,15 @@ func parse(req *http.Request) (string, error) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"handlers/handler.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewResponseTypeInFunctionRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewResponseTypeInFunctionRule(), map[string]string{"handlers/handler.go": tt.code})
 			var got []string
-			for _, v := range violations {
+			for _, v := range found[tt.name] {
 				name, ok := v.Context["type"].(string)
 				require.True(t, ok)
 				got = append(got, name)

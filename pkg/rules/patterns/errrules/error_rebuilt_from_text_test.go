@@ -269,10 +269,35 @@ func fetch() error {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{
+			"service.go": "package service\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar _ = errors.New\n" + tt.code,
+			"support.go": `package service
+
+import "errors"
+
+var ErrSignature = errors.New("signature")
+
+type ServiceError struct { Code string; Message string }
+func (e *ServiceError) Error() string { return e.Message }
+type Result struct { Error *ServiceError }
+type Envelope struct { Success bool; Code string; Error string }
+type Response struct { Status int }
+type AlreadyLinkedError struct { Email string }
+func (e *AlreadyLinkedError) Error() string { return "already linked" }
+func call() (*Response, error) { return nil, nil }
+func callResult() Result { return Result{} }
+func decode() (Envelope, error) { return Envelope{}, nil }
+func closeIt() error { return nil }
+func record(message string) {}
+`,
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorRebuiltFromTextRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source := "package service\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar _ = errors.New\n" + tt.code
-			violations := analyzeRebuiltError(t, source)
+			violations := found[tt.name]
 
 			if tt.expectMatch {
 				require.NotEmpty(t, violations, "Expected violation for: %s", tt.name)

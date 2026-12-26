@@ -341,23 +341,16 @@ func (s *Service) PriorError(ctx context.Context) (*store.Record, error) {
 }
 
 func TestNotFoundAnsweredAsServerErrorSwallowedByCallee(t *testing.T) {
-	for _, test := range []struct {
+	tests := []struct {
 		name      string
 		condition string
 	}{
-		{
-			name:      "errors.Is",
-			condition: "err != nil && !errors.Is(err, store.ErrRecordNotFound)",
-		},
-		{
-			name:      "comparison",
-			condition: "err != nil && err != store.ErrRecordNotFound",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			source := func() map[string]string {
-				return map[string]string{
-					"store/store.go": `package store
+		{name: "errors.Is", condition: "err != nil && !errors.Is(err, store.ErrRecordNotFound)"},
+		{name: "comparison", condition: "err != nil && err != store.ErrRecordNotFound"},
+	}
+	source := func(condition string) map[string]string {
+		return map[string]string{
+			"store/store.go": `package store
 import ("context"; "errors")
 var ErrRecordNotFound = errors.New("record not found")
 type Store struct{}
@@ -365,7 +358,7 @@ func (*Store) Report(context.Context, string) (string, error) {
 	return "", ErrRecordNotFound
 }
 `,
-					"service/service.go": `package service
+			"service/service.go": strings.Replace(`package service
 import (
 	"context"
 	"errors"
@@ -380,8 +373,8 @@ func (s *Service) Submit(ctx context.Context, id string) (string, error) {
 	}
 	return value, nil
 }
-`,
-					"api/api.go": `package api
+`, "CONDITION", condition, 1),
+			"api/api.go": `package api
 import (
 	"net/http"
 	"example.com/rulestest/service"
@@ -395,15 +388,18 @@ func (h *Handler) report(w http.ResponseWriter, req *http.Request) {
 	}
 }
 `,
-				}
-			}
-			protected := source()
-			protected["service/service.go"] = strings.Replace(protected["service/service.go"], "CONDITION", test.condition, 1)
-			assert.Empty(t, rulestest.ProjectRulePlaces(t, NewNotFoundAnsweredAsServerErrorRule(), protected))
-
-			unprotected := source()
-			unprotected["service/service.go"] = strings.Replace(unprotected["service/service.go"], "CONDITION", "err != nil", 1)
-			assert.Equal(t, []string{"api/api.go:10"}, rulestest.ProjectRulePlaces(t, NewNotFoundAnsweredAsServerErrorRule(), unprotected))
+		}
+	}
+	cases := map[string]map[string]string{}
+	for _, test := range tests {
+		cases[test.name+" protected"] = source(test.condition)
+		cases[test.name+" unprotected"] = source("err != nil")
+	}
+	found := rulestest.RunRuleOnCases(t, NewNotFoundAnsweredAsServerErrorRule(), nil, cases)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Empty(t, found[test.name+" protected"])
+			assert.Equal(t, []string{"api/api.go:10"}, rulestest.ViolationPlaces(found[test.name+" unprotected"]))
 		})
 	}
 }

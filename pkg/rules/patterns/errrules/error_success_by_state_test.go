@@ -357,9 +357,9 @@ func TestErrorSuccessByStateBranchExitCode(t *testing.T) {
 	return "", 0, nil
 }`, []int{21}},
 	}
+	caseFiles := make(map[string]map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := errorSuccessTypedLines(t, `package projecta
+		source := `package projecta
 import "errors"
 var errMissing = errors.New("missing")
 const exitMissing = 2
@@ -373,8 +373,13 @@ type state string
 type run struct { exitCode int }
 func last() run { return run{} }
 
-`+tt.body)
-			assert.Equal(t, tt.want, got)
+` + tt.body
+		caseFiles[tt.name] = map[string]string{"show.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorSuccessByStateRule(), nil, caseFiles)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, rulestest.ViolationLines(found[tt.name]))
 		})
 	}
 }

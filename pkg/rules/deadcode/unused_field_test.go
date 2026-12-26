@@ -833,16 +833,17 @@ func Today(records []Record, start time.Time) []Record {
 // A generic function with a comparable type parameter compares its values
 // whole, as == does: slices.Contains(seen, p), a has of the project's own.
 func TestUnusedFieldIgnoresStructComparedByGeneric(t *testing.T) {
-	for name, body := range map[string]string{
+	bodies := map[string]string{
 		"slices.Contains":     "slices.Contains(seen, p)",
 		"slices.Compact":      "len(slices.Compact(seen)) > 0",
 		"function of its own": "has(seen, p)",
 		"explicit argument":   "has[point](seen, p)",
 		"nested in another":   "has([][2]point{{p, p}}, [2]point{p, p})",
 		"generic type":        "(set[point]{}).empty()",
-	} {
-		t.Run(name, func(t *testing.T) {
-			violations := analyzeFields(t, map[string]string{"cache.go": `package cache
+	}
+	cases := make(map[string]map[string]string, len(bodies))
+	for name, body := range bodies {
+		cases[name] = map[string]string{"cache.go": `package cache
 
 import "slices"
 
@@ -862,8 +863,12 @@ func Known(seen []point, x, y int) bool {
 	seen = append(seen, p)
 	return ` + body + `
 }
-`})
-			assert.Empty(t, violations)
+`}
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnusedFieldRule(), nil, cases)
+	for name := range bodies {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, found[name])
 		})
 	}
 }

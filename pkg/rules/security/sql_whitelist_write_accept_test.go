@@ -161,10 +161,9 @@ again:
 	db.Query("SELECT " + value)
 `},
 	}
+	cases := make(map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel() // each case loads its own module
-			code := `package main
+		cases[tt.name] = `package main
 
 import (
 	"database/sql"
@@ -176,7 +175,12 @@ var _ = fmt.Sscan
 func byColumn(db *sql.DB, value, raw string, n int) {
 ` + tt.body + `}
 `
-			violations := analyzeSQLInjection(t, code)
+	}
+	found := analyzeSQLInjectionCases(t, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code := cases[tt.name]
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want, "Code:\n%s", code)
 		})
 	}

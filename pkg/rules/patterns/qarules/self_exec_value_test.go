@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -46,7 +47,7 @@ func TestMain(m *testing.M) {
 `,
 		"app/app_test.go": "package app\n\nimport \"testing\"\n\nfunc TestStart(t *testing.T) { _ = Start() }\n",
 	}
-	for name, tc := range map[string]struct {
+	tests := map[string]struct {
 		path, source string
 		reported     bool
 	}{
@@ -77,11 +78,17 @@ func TestMain(m *testing.M) {
 			source: "package other\n\nimport (\n\t\"testing\"\n\n\t\"example.com/rulestest/app\"\n)\n\nfunc TestLaunch(t *testing.T) { t.Log(app.Spawn) }\n"},
 		"taken through a dot import of a test": {reported: true, path: "app/more_test.go",
 			source: "package app_test\n\nimport (\n\t\"testing\"\n\n\t. \"example.com/rulestest/app\"\n)\n\nfunc TestLaunch(t *testing.T) { t.Log(Spawn) }\n"},
-	} {
+	}
+	cases := make(map[string]map[string]string, len(tests))
+	for name, tc := range tests {
+		files := maps.Clone(app)
+		files[tc.path] = tc.source
+		cases[name] = files
+	}
+	found := rulestest.RunRuleOnCases(t, NewSelfExecInTestRule(), nil, cases)
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			files := maps.Clone(app)
-			files[tc.path] = tc.source
-			places := selfExecPlaces(t, files)
+			places := rulestest.ViolationPlaces(found[name])
 			if tc.reported {
 				assert.Equal(t, []string{"app/app.go:11"}, places)
 			} else {

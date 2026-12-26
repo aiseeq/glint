@@ -64,9 +64,17 @@ func TestReimplementedStdlibDoesNotMarkInexactSearch(t *testing.T) {
 		"array parameter":           {"has(xs [3]string, s string)", "x == s"},
 		"target is not a parameter": {"has(xs []string, s string)", `x == "fixed"`},
 	}
+	cases := make(map[string]map[string]string, len(tests))
 	for name, tt := range tests {
+		cases[name] = map[string]string{"helpers.go": linearSearch(tt[0], tt[1])}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), nil, cases)
+	for name := range tests {
 		t.Run(name, func(t *testing.T) {
-			marks := containsFixMarks(t, "", linearSearch(tt[0], tt[1]))
+			marks := [][2]any{}
+			for _, v := range found[name] {
+				marks = append(marks, [2]any{v.Context["fix_collection"], v.Context["fix_target"]})
+			}
 			require.Len(t, marks, 1, "the rule still reports the hand-written search")
 			assert.Equal(t, [2]any{nil, nil}, marks[0])
 		})

@@ -216,10 +216,14 @@ func doSomething(db *sql.DB, value string) {
 		},
 	}
 
+	cases := make(map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.code
+	}
+	found := analyzeSQLInjectionCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel() // each case loads its own module
-			violations := analyzeSQLInjection(t, tt.code)
+			violations := found[tt.name]
 
 			assert.Len(t, violations, tt.wantViolations, "Code:\n%s", tt.code)
 
@@ -263,6 +267,22 @@ func analyzeSQLInjection(t *testing.T, code string) []*core.Violation {
 		}
 	}
 	return inFile
+}
+
+// analyzeSQLInjectionCases loads isolated source files in one module and
+// returns each case's findings by its original name.
+func analyzeSQLInjectionCases(t *testing.T, cases map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	sources := make(map[string]map[string]string, len(cases))
+	for name, code := range cases {
+		sources[name] = map[string]string{"db.go": code + "\n\ntype User struct{}\n"}
+	}
+	return rulestest.RunRuleOnCases(t, NewSQLInjectionRule(), fakeSQLXModule, sources)
+}
+
+func analyzeSQLInjectionFileCases(t *testing.T, cases map[string]map[string]string) map[string][]*core.Violation {
+	t.Helper()
+	return rulestest.RunRuleOnCases(t, NewSQLInjectionRule(), fakeSQLXModule, cases)
 }
 
 func TestSQLInjectionWhitelistFunctionDeclarations(t *testing.T) {
@@ -331,14 +351,14 @@ func query(db *sql.DB, c checker, value string) { if !c.known(value) { return };
 			want: 0,
 		},
 	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.files
+	}
+	found := analyzeSQLInjectionFileCases(t, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := maps.Clone(tt.files)
-			maps.Copy(files, fakeSQLXModule)
-			project := rulestest.Project(t, files)
-			violations, err := NewSQLInjectionRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
-			assert.Len(t, violations, tt.want)
+			assert.Len(t, found[tt.name], tt.want)
 		})
 	}
 }

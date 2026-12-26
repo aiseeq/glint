@@ -195,9 +195,14 @@ func run() { check(false); check(false) }`},
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.files
+	}
+	found := rulestest.RunRuleOnCases(t, NewParamAlwaysSameConstantRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeParamAlwaysSameConstant(t, tt.files)
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.want)
 			if tt.want != 0 && len(violations) > 0 {
 				assert.Contains(t, violations[0].Message, "the code for other values never runs")
@@ -215,7 +220,7 @@ func analyzeParamAlwaysSameConstant(t *testing.T, files map[string]string) []*co
 
 // A parameter of type any takes constants of different kinds: they differ.
 func TestParamAlwaysSameConstantRuleKindsDiffer(t *testing.T) {
-	for name, tt := range map[string]struct {
+	tests := map[string]struct {
 		source string
 		want   int
 	}{
@@ -229,9 +234,15 @@ func run() { put("x", true); put("y", true) }`, 1},
 func run() { put("x", true); put("y", true) }`, 1},
 		"type parameter": {`func put[T comparable](k string, v T) { var a any = v; if a == nil { println(k) } }
 func run() { put("x", true); put("y", "a") }`, 0},
-	} {
+	}
+	cases := make(map[string]map[string]string, len(tests))
+	for name, tt := range tests {
+		cases[name] = map[string]string{"main.go": "package main\n" + tt.source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewParamAlwaysSameConstantRule(), nil, cases)
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Len(t, analyzeParamAlwaysSameConstant(t, map[string]string{"main.go": "package main\n" + tt.source}), tt.want)
+			assert.Len(t, found[name], tt.want)
 		})
 	}
 }

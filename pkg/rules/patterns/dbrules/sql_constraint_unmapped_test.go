@@ -342,35 +342,37 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 `,
 	}
+	caseFiles := make(map[string]map[string]string, len(cases))
 	for name, body := range cases {
-		t.Run(name, func(t *testing.T) {
-			files := make(map[string]string, len(base))
-			maps.Copy(files, base)
-			files["web/handler.go"] = strings.Replace(files["web/handler.go"], `	var id [16]byte
+		files := make(map[string]string, len(base))
+		maps.Copy(files, base)
+		files["web/handler.go"] = strings.Replace(files["web/handler.go"], `	var id [16]byte
 	_, _ = rand.Read(id[:])
 	number := fmt.Sprintf("REC-%08X", id[:4])
 	if err := s.repo.Add(r.Context(), storage.Entry{DocumentNumber: number}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 `, body, 1)
-			if name == "retries unique conflicts" {
-				files["web/handler.go"] = strings.Replace(files["web/handler.go"], "func (s *Server) create", "func isUniqueConflict(error) bool { return false }\n\nfunc (s *Server) create", 1)
-			}
-			if name == "allows database conflict handling" {
-				files["storage/entries.go"] = strings.Replace(files["storage/entries.go"], "VALUES ($1)`", "VALUES ($1) ON CONFLICT DO NOTHING`", 1)
-			}
-			if name == "does not truncate a nonrandom value" {
-				files["web/handler.go"] = strings.Replace(files["web/handler.go"], "\t\"crypto/rand\"\n", "", 1)
-			}
-			project := rulestest.Project(t, files)
-			violations, err := NewSQLConstraintViolationUnmappedRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
+		if name == "retries unique conflicts" {
+			files["web/handler.go"] = strings.Replace(files["web/handler.go"], "func (s *Server) create", "func isUniqueConflict(error) bool { return false }\n\nfunc (s *Server) create", 1)
+		}
+		if name == "allows database conflict handling" {
+			files["storage/entries.go"] = strings.Replace(files["storage/entries.go"], "VALUES ($1)`", "VALUES ($1) ON CONFLICT DO NOTHING`", 1)
+		}
+		if name == "does not truncate a nonrandom value" {
+			files["web/handler.go"] = strings.Replace(files["web/handler.go"], "\t\"crypto/rand\"\n", "", 1)
+		}
+		caseFiles[name] = files
+	}
+	found := rulestest.RunRuleOnCases(t, NewSQLConstraintViolationUnmappedRule(), nil, caseFiles)
+	truncatedFound := rulestest.RunRuleOnCases(t, NewTruncatedRandomIDAsUniqueNumberRule(), nil, caseFiles)
+	for name := range cases {
+		t.Run(name, func(t *testing.T) {
+			violations := found[name]
 			for _, finding := range patterntest.FoundLines(violations) {
 				assert.False(t, strings.HasPrefix(finding, "web/handler.go:"), finding)
 			}
-			truncated, err := NewTruncatedRandomIDAsUniqueNumberRule().AnalyzeGoProject(project)
-			require.NoError(t, err)
-			assert.Empty(t, truncated)
+			assert.Empty(t, truncatedFound[name])
 		})
 	}
 }

@@ -202,9 +202,14 @@ func main() {}`,
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"main.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnusedSymbolsRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := analyzeUnusedSymbols(t, map[string]string{"main.go": tt.code})
+			violations := found[tt.name]
 			assert.Len(t, violations, tt.wantViolations, "Code:\n%s", tt.code)
 		})
 	}

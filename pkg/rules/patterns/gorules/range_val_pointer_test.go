@@ -213,13 +213,14 @@ func example(items []int) int {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"service.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewRangeValPointerRule(), map[string]string{"go.mod": rangeGoMod121}, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewRangeValPointerRule(), map[string]string{
-				"go.mod":     rangeGoMod121,
-				"service.go": tt.code,
-			})
-
+			violations := found[tt.name]
 			if tt.expectMatch {
 				require.NotEmpty(t, violations, "Expected violation for: %s", tt.name)
 				assert.Equal(t, "range_val_pointer", violations[0].Context["pattern"])

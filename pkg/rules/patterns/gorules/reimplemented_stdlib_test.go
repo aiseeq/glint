@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -95,15 +96,7 @@ func sortedKeys(m map[string]int) []string {
 	return keys
 }
 `
-	violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-		"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-		"helpers.go": source,
-	})
-	require.Len(t, violations, 1)
-	assert.Contains(t, violations[0].Message, "slices.Sorted(maps.Keys(m))")
-	assert.Contains(t, violations[0].Suggestion, "returns nil")
-
-	for _, variant := range []string{`package helpers
+	variants := []string{`package helpers
 
 import "sort"
 
@@ -133,12 +126,18 @@ func sortedKeys(m map[string]int) []string {
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
 	return keys
 }
-`} {
-		violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-			"helpers.go": variant,
-		})
-		require.Len(t, violations, 1, variant)
+`}
+	cases := map[string]map[string]string{"base": {"helpers.go": source}}
+	for i, variant := range variants {
+		cases[fmt.Sprintf("variant %d", i)] = map[string]string{"helpers.go": variant}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, cases)
+	violations := found["base"]
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "slices.Sorted(maps.Keys(m))")
+	assert.Contains(t, violations[0].Suggestion, "returns nil")
+	for i := range variants {
+		require.Len(t, found[fmt.Sprintf("variant %d", i)], 1, cases[fmt.Sprintf("variant %d", i)]["helpers.go"])
 	}
 }
 
@@ -157,27 +156,28 @@ func sortedKeys(m map[string]int) []string {
 }
 `
 	unfiltered := strings.Replace(source, "if k != \"\" { keys = append(keys, k) }", "keys = append(keys, k)", 1)
-	for _, tc := range []struct{ version, body string }{
+	variants := []struct{ version, body string }{
 		{"1.22", unfiltered},
 		{"1.23", source},
 		{"1.23", strings.Replace(strings.Replace(unfiltered, "map[string]int", "map[string]string", 1), "keys = append(keys, k)", "keys = append(keys, m[k])", 1)},
 		{"1.23", strings.Replace(unfiltered, "sort.Strings(keys)", "sort.Slice(keys, func(i, j int) bool { return keys[i] > keys[j] })", 1)},
-	} {
-		violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo " + tc.version + "\n",
-			"helpers.go": tc.body,
-		})
-		assert.Empty(t, violations, "go %s", tc.version)
+		{"1.23", strings.Replace(unfiltered, "sort.Strings(keys)", "sort.Strings(keys)\n\tkeys = append(keys, \"total\")", 1)},
 	}
-
-	// A function that appends after the sort is no sorted-keys function, but
-	// its first three statements still are slices.Sorted(maps.Keys(m)).
-	violations := rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-		"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-		"helpers.go": strings.Replace(unfiltered, "sort.Strings(keys)", "sort.Strings(keys)\n\tkeys = append(keys, \"total\")", 1),
-	})
-	if assert.Len(t, violations, 1, "append after the sort") {
-		assert.Contains(t, violations[0].Message, "keys collects and sorts the keys of m by hand")
+	byVersion := map[string]map[string]map[string]string{"1.22": {}, "1.23": {}}
+	for i, tc := range variants {
+		byVersion[tc.version][fmt.Sprintf("variant %d", i)] = map[string]string{"helpers.go": tc.body}
+	}
+	for version, cases := range byVersion {
+		found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo " + version + "\n"}, cases)
+		for name := range cases {
+			if name == "variant 4" {
+				if assert.Len(t, found[name], 1, "append after the sort") {
+					assert.Contains(t, found[name][0].Message, "keys collects and sorts the keys of m by hand")
+				}
+				continue
+			}
+			assert.Empty(t, found[name], "go %s", version)
+		}
 	}
 }
 
@@ -616,43 +616,47 @@ func absAmount(a Amount) Amount {
 }
 
 func TestReimplementedStdlibSortedMapKeysOrderAndForms(t *testing.T) {
-	run := func(body string) int {
-		source := "package helpers\n\nimport \"sort\"\n\ntype store struct{ items map[string]int }\n\n" + body
-		return len(rulestest.RunRuleOnFiles(t, NewReimplementedStdlibRule(), map[string]string{
-			"go.mod":     "module example.com/helpers\n\ngo 1.23\n",
-			"helpers.go": source,
-		}))
-	}
-	// Sorting before the keys are collected returns them unsorted.
-	assert.Zero(t, run(`func sortedKeys(m map[string]int) []string {
+	bodies := map[string]string{
+		"sorting before collection": `func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0, len(m))
 	sort.Strings(keys)
 	for k := range m { keys = append(keys, k) }
 	return keys
 }
-`))
-	// Keys appended to another slice never reach the returned one.
-	assert.Zero(t, run(`func sortedKeys(m map[string]int, other []string) []string {
+`,
+		"different returned slice": `func sortedKeys(m map[string]int, other []string) []string {
 	var keys []string
 	for k := range m { other = append(other, k) }
 	sort.Strings(keys)
 	return keys
 }
-`))
-	assert.Equal(t, 1, run(`func sortedKeys(m map[string]int) []string {
+`,
+		"make with zero length": `func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0)
 	for k := range m { keys = append(keys, k) }
 	sort.Strings(keys)
 	return keys
 }
-`), "make with zero length")
-	assert.Equal(t, 1, run(`func (s *store) sortedKeys() []string {
+`,
+		"map in a field": `func (s *store) sortedKeys() []string {
 	keys := make([]string, 0, len(s.items))
 	for k := range s.items { keys = append(keys, k) }
 	sort.Strings(keys)
 	return keys
 }
-`), "map in a field")
+`,
+	}
+	cases := make(map[string]map[string]string, len(bodies))
+	for name, body := range bodies {
+		cases[name] = map[string]string{"helpers.go": "package helpers\n\nimport \"sort\"\n\ntype store struct{ items map[string]int }\n\n" + body}
+	}
+	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, cases)
+	// Sorting before the keys are collected returns them unsorted.
+	assert.Empty(t, found["sorting before collection"])
+	// Keys appended to another slice never reach the returned one.
+	assert.Empty(t, found["different returned slice"])
+	assert.Len(t, found["make with zero length"], 1, "make with zero length")
+	assert.Len(t, found["map in a field"], 1, "map in a field")
 }
 
 // `keys = nil` starts the collection only when keys is the named result: a

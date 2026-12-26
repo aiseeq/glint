@@ -830,29 +830,34 @@ func TestDuplicateFuncOfLibrarySpecialCaseNilSlice(t *testing.T) {
 	for title, use := range seen {
 		bodies[title] = payprovValuesBody + use
 	}
+	local := strings.NewReplacer("raw string) []string", "raw string) string", "return values", `return strings.Join(values, "+")`).Replace(payprovValuesBody)
+	bodies["exported copy"] = strings.Replace(payprovValuesBody, "payprovValues", "PayprovValues", 1)
+	bodies["slice that stays in the function"] = local
+	bodies["slice passed on"] = strings.Replace(local, `strings.Join(values, "+")`, `"+" + fmt.Sprint(values)`, 1)
+	bodies["slice returned by a function literal"] = strings.NewReplacer("raw string) []string", "raw string) func() []string", "return values", "return func() []string { return values }").Replace(payprovValuesBody)
+	bodies["the same nil"] = strings.Replace(payprovValuesBody, "values := make([]string, 0, 4)", "var values []string", 1) + seen["returned"]
+	bodies["only read"] = payprovValuesBody + "func use(raw string) int { return len(payprovValues(raw)) }"
 	messages := specialCases(t, bodies)
 	for title := range seen {
 		t.Run(title, func(t *testing.T) { assert.Empty(t, messages[title]) })
 	}
 	t.Run("exported copy", func(t *testing.T) {
-		assert.Empty(t, specialMessages(t, strings.Replace(payprovValuesBody, "payprovValues", "PayprovValues", 1)))
+		assert.Empty(t, messages["exported copy"])
 	})
-	local := strings.NewReplacer("raw string) []string", "raw string) string", "return values", `return strings.Join(values, "+")`).Replace(payprovValuesBody)
 	t.Run("slice that stays in the function", func(t *testing.T) {
-		requireSpecialCall(t, "payprovValues", `lib.JoinClean(raw, ",", "+")`, local)
+		requireSpecialMessage(t, "payprovValues", `lib.JoinClean(raw, ",", "+")`, messages["slice that stays in the function"])
 	})
 	t.Run("slice passed on", func(t *testing.T) {
-		assert.Empty(t, specialMessages(t, strings.Replace(local, `strings.Join(values, "+")`, `"+" + fmt.Sprint(values)`, 1)))
+		assert.Empty(t, messages["slice passed on"])
 	})
 	t.Run("slice returned by a function literal", func(t *testing.T) {
-		assert.Empty(t, specialMessages(t, strings.NewReplacer("raw string) []string", "raw string) func() []string", "return values", "return func() []string { return values }").Replace(payprovValuesBody)))
+		assert.Empty(t, messages["slice returned by a function literal"])
 	})
 	t.Run("the same nil", func(t *testing.T) {
-		body := strings.Replace(payprovValuesBody, "values := make([]string, 0, 4)", "var values []string", 1)
-		requireSpecialCall(t, "payprovValues", `lib.SplitClean(raw, ",")`, body+seen["returned"])
+		requireSpecialMessage(t, "payprovValues", `lib.SplitClean(raw, ",")`, messages["the same nil"])
 	})
 	t.Run("only read", func(t *testing.T) {
-		requireSpecialCall(t, "payprovValues", `lib.SplitClean(raw, ",")`, payprovValuesBody+"func use(raw string) int { return len(payprovValues(raw)) }")
+		requireSpecialMessage(t, "payprovValues", `lib.SplitClean(raw, ",")`, messages["only read"])
 	})
 }
 

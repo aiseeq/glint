@@ -303,11 +303,16 @@ func (c *Client) doGet(ctx context.Context, id string) error {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		files := maps.Clone(secretInQueryURLSupport)
+		files["api/case.go"] = tt.code
+		cases[tt.name] = files
+	}
+	found := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel() // each case loads its own module
-			violations := analyzeSecretInQueryURL(t, rule, tt.code)
-			assert.Len(t, violations, tt.expectedCount, "Code: %s", tt.code)
+			assert.Len(t, found[tt.name], tt.expectedCount, "Code: %s", tt.code)
 		})
 	}
 }

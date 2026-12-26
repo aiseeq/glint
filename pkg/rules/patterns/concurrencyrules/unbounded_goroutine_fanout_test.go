@@ -7,7 +7,6 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestUnboundedGoroutineFanoutRule_Metadata(t *testing.T) {
@@ -212,15 +211,14 @@ func Sum(chunks [][]int) []int {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"app/app.go": tt.source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnboundedGoroutineFanoutRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod":     "module example.com/rulestest\n\ngo 1.24\n",
-				"app/app.go": tt.source,
-			}
-			violations, err := NewUnboundedGoroutineFanoutRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			assert.Equal(t, tt.expects, patterntest.FoundLines(violations))
+			assert.Equal(t, tt.expects, patterntest.FoundLines(found[tt.name]))
 		})
 	}
 }

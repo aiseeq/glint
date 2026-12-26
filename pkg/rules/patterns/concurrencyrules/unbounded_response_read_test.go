@@ -1116,10 +1116,14 @@ outer:
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"fetch.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnboundedResponseReadRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewUnboundedResponseReadRule(), map[string]string{"fetch.go": tt.code})
-			require.Len(t, violations, tt.wantCount)
+			require.Len(t, found[tt.name], tt.wantCount)
 		})
 	}
 }

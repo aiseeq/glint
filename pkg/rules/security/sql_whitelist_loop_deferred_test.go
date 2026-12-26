@@ -74,15 +74,19 @@ func TestSQLInjectionWhitelistedLoopValueInDeferredQuery(t *testing.T) {
 	}
 `},
 	}
+	cases := make(map[string]string, len(tests))
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			code := `package main
+		cases[tt.name] = `package main
 import "database/sql"
 func query(db *sql.DB, rows *sql.Rows, raws []string` + tt.params + `) {
 ` + tt.body + `}
 `
-			assert.Len(t, analyzeSQLInjection(t, code), tt.want, "Code:\n%s", code)
+	}
+	found := analyzeSQLInjectionCases(t, cases)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code := cases[tt.name]
+			assert.Len(t, found[tt.name], tt.want, "Code:\n%s", code)
 		})
 	}
 }

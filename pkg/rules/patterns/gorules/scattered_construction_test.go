@@ -142,41 +142,33 @@ func ` + name + `(w, c, k *string, n int) any {
 }
 `
 	}
-	t.Run("filter with different fields per call", func(t *testing.T) {
-		violations := rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), map[string]string{
+	cases := map[string]map[string]string{
+		"filter with different fields per call": {
 			"model/model.go": scatteredFilterModel,
 			"svc/a.go":       use("a", `&model.PaymentFilter{WalletAddress: w, Category: c, Limit: n}`),
 			"svc/b.go":       use("b", `&model.PaymentFilter{WalletAddress: w, TxType: k, Limit: n}`),
 			"svc/c.go":       use("c", `&model.PaymentFilter{Category: c, TxType: k, Limit: n}`),
-		})
-		assert.Empty(t, violations)
-	})
-	t.Run("all-optional struct with different fields per call", func(t *testing.T) {
-		violations := rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), map[string]string{
+		},
+		"all-optional struct with different fields per call": {
 			"model/model.go": scatteredFilterModel,
 			"svc/a.go":       use("a", `&model.Lookup{Wallet: w, Category: c, Kind: k}`),
 			"svc/b.go":       use("b", `&model.Lookup{Wallet: w, Kind: k, Chain: c}`),
 			"svc/c.go":       use("c", `model.Lookup{Category: c, Kind: k, Chain: w}`),
-		})
-		assert.Empty(t, violations)
-	})
-	t.Run("filter built with the same fields everywhere", func(t *testing.T) {
-		violations := rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), map[string]string{
+		},
+		"filter built with the same fields everywhere": {
 			"model/model.go": scatteredFilterModel,
 			"svc/a.go":       use("a", `&model.PaymentFilter{WalletAddress: w, Category: c, Limit: n}`),
 			"svc/b.go":       use("b", `&model.PaymentFilter{WalletAddress: w, Category: c, Limit: n}`),
 			"svc/c.go":       use("c", `&model.PaymentFilter{Category: c, WalletAddress: w, Limit: n}`),
-		})
-		assert.Len(t, violations, 3)
-	})
+		},
+	}
 	// A table of a library's declarative type - a CLI framework's commands,
 	// a server's options - sets on each literal what that entry needs: the
 	// type is not ours to add a field to, and a field the library adds works
 	// unset. The same fields on every literal are a conversion kept in many
 	// places and stay reported (TestScatteredConstructionReportsEverySite).
-	t.Run("type of another module with different fields per call", func(t *testing.T) {
-		server := func(name, fields string) string {
-			return `package svc
+	server := func(name, fields string) string {
+		return `package svc
 
 import (
 	"net/http"
@@ -187,23 +179,36 @@ func ` + name + `(h http.Handler) *http.Server {
 	return &http.Server{` + fields + `}
 }
 `
-		}
-		violations := rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), map[string]string{
-			"svc/a.go": server("a", `Addr: ":80", Handler: h, ReadTimeout: time.Second`),
-			"svc/b.go": server("b", `Addr: ":81", Handler: h, WriteTimeout: time.Second`),
-			"svc/c.go": server("c", `Addr: ":82", Handler: h, ReadTimeout: time.Second`),
-		})
-		assert.Empty(t, violations)
+	}
+	cases["type of another module with different fields per call"] = map[string]string{
+		"svc/a.go": server("a", `Addr: ":80", Handler: h, ReadTimeout: time.Second`),
+		"svc/b.go": server("b", `Addr: ":81", Handler: h, WriteTimeout: time.Second`),
+		"svc/c.go": server("c", `Addr: ":82", Handler: h, ReadTimeout: time.Second`),
+	}
+	cases["ordinary struct with different fields per call"] = map[string]string{
+		"model/model.go": scatteredFilterModel,
+		"svc/a.go":       use("a", `model.Settlement{Wallet: *w, Category: *c, Kind: "x"}`),
+		"svc/b.go":       use("b", `model.Settlement{Wallet: *w, Kind: *k, Category: "y"}`),
+		"svc/c.go":       use("c", `model.Settlement{Category: *c, Kind: *k, Wallet: "z"}`),
+	}
+	// scattered_construction.go:163 groups sites by the resolved type name;
+	// keep these same-named PaymentFilter types in separate project loads.
+	found := rulestest.RunRuleOnCases(t, NewScatteredConstructionRule(), nil, map[string]map[string]string{
+		"filter with different fields per call": cases["filter with different fields per call"],
 	})
-	t.Run("ordinary struct with different fields per call", func(t *testing.T) {
-		violations := rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), map[string]string{
-			"model/model.go": scatteredFilterModel,
-			"svc/a.go":       use("a", `model.Settlement{Wallet: *w, Category: *c, Kind: "x"}`),
-			"svc/b.go":       use("b", `model.Settlement{Wallet: *w, Kind: *k, Category: "y"}`),
-			"svc/c.go":       use("c", `model.Settlement{Category: *c, Kind: *k, Wallet: "z"}`),
-		})
-		assert.Len(t, violations, 3)
-	})
+	delete(cases, "filter with different fields per call")
+	for name, violations := range rulestest.RunRuleOnCases(t, NewScatteredConstructionRule(), nil, cases) {
+		found[name] = violations
+	}
+	for name, want := range map[string]int{
+		"filter with different fields per call":                 0,
+		"all-optional struct with different fields per call":    0,
+		"filter built with the same fields everywhere":          3,
+		"type of another module with different fields per call": 0,
+		"ordinary struct with different fields per call":        3,
+	} {
+		t.Run(name, func(t *testing.T) { assert.Len(t, found[name], want) })
+	}
 }
 
 // A map literal has no fields to miss: each of these builds its own keys, so

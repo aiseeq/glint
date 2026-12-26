@@ -73,11 +73,14 @@ var mappings = map[string]Mapping{"alpha": {DefaultType: "{{TYPE_NAME}}"}}`, wan
 		{name: "unrelated any constant", code: `package sample
 const fallback = "any"`, want: 0},
 	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"sample/sample.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewCodegenCatchAllTypeWithoutReportRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := NewCodegenCatchAllTypeWithoutReportRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{"sample/sample.go": tt.code}))
-			require.NoError(t, err)
-			require.Len(t, got, tt.want)
+			require.Len(t, found[tt.name], tt.want)
 		})
 	}
 }

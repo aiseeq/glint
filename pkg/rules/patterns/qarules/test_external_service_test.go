@@ -1033,11 +1033,14 @@ func TestRate_Live(t *testing.T) {
 		"flag or short mode":       "\tif testing.Short() || os.Getenv(\"RATES_LIVE_TEST\") == \"\" {\n\t\tt.Skip(\"opt-in\")\n\t}\n" + call,
 		"flag checked by a helper": "\trequireLiveFeed(t)\n" + call,
 	}
+	optInCases := make(map[string]map[string]string, len(optIns))
 	for name, body := range optIns {
+		optInCases[name] = liveTest(body)
+	}
+	optInFound := rulestest.RunRuleOnCases(t, NewTestExternalServiceRule(), nil, optInCases)
+	for name := range optIns {
 		t.Run(name, func(t *testing.T) {
-			violations, err := NewTestExternalServiceRule().AnalyzeGoProject(rulestest.Project(t, liveTest(body)))
-			require.NoError(t, err)
-			assert.Empty(t, violations, "%v", messages(violations))
+			assert.Empty(t, optInFound[name], "%v", messages(optInFound[name]))
 		})
 	}
 
@@ -1051,10 +1054,10 @@ func TestRate_Live(t *testing.T) {
 	withEnv := liveTest("\trequireLiveFeed(t)\n" + call)
 	withEnv[".env"] = "RATES_LIVE_TEST=1\n"
 	reported["flag set by an env file"] = withEnv
-	for name, files := range reported {
+	reportedFound := rulestest.RunRuleOnCases(t, NewTestExternalServiceRule(), nil, reported)
+	for name := range reported {
 		t.Run(name, func(t *testing.T) {
-			violations, err := NewTestExternalServiceRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
+			violations := reportedFound[name]
 			require.Len(t, violations, 1, "%v", messages(violations))
 			assert.Equal(t, "outbound_client", violations[0].Context["kind"])
 		})

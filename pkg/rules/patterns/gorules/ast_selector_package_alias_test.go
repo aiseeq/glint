@@ -114,10 +114,14 @@ func convert(node ast.Node) string {
 			want: 0,
 		},
 	}
+	caseFiles := make(map[string]map[string]string, len(cases))
+	for _, tc := range cases {
+		caseFiles[tc.name] = tc.files
+	}
+	found := rulestest.RunRuleOnCases(t, NewASTSelectorPackageResolvedByAliasRule(), nil, caseFiles)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			violations, err := NewASTSelectorPackageResolvedByAliasRule().AnalyzeGoProject(rulestest.Project(t, tc.files))
-			require.NoError(t, err)
+			violations := found[tc.name]
 			require.Len(t, violations, tc.want)
 			if tc.want > 0 {
 				require.Equal(t, core.SeverityMedium, violations[0].Severity)

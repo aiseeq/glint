@@ -211,15 +211,14 @@ func (a *Admin) Locked(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"app/app.go": tt.source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewHandlerCounterRaceRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{
-				"go.mod":     "module example.com/rulestest\n\ngo 1.24\n",
-				"app/app.go": tt.source,
-			}
-			violations, err := NewHandlerCounterRaceRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-			assert.Equal(t, tt.expects, patterntest.FoundLines(violations))
+			assert.Equal(t, tt.expects, patterntest.FoundLines(found[tt.name]))
 		})
 	}
 }

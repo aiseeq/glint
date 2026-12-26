@@ -90,9 +90,14 @@ func join(names []Label) Label {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{"service.go": tt.code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewStringConcatRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewStringConcatRule(), map[string]string{"service.go": tt.code})
+			violations := found[tt.name]
 			if tt.expectMatch {
 				require.Len(t, violations, 1)
 				assert.Equal(t, "string_concat_loop", violations[0].Context["pattern"])
@@ -253,17 +258,22 @@ func TestStringConcatPerElement(t *testing.T) {
 		{"key the body passes a part of by address", "for k := range byPair {\n\t\tblank(&k.B)\n\t\tbyPair[k] += extra\n\t}", true},
 		{"element a goto repeats", "for i := range out {\n\tagain:\n\t\tout[i].Message += extra\n\t\tif len(out[i].Message) < 8 {\n\t\t\tgoto again\n\t\t}\n\t}", true},
 	}
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		code := "package main\n\ntype Notice struct {\n\tKind    string\n\tMessage string\n}\n\n" +
+			"type Pos int\n\nfunc (p *Pos) next() { *p++ }\n\nfunc parse(s string, n *int) {}\n\n" +
+			"type Pair struct{ A, B string }\n\nfunc blank(s *string) {}\n\ntype Remark struct{ Note string }\n\n" +
+			"type Node struct {\n\t*Remark\n\tLabel  string\n\tParent *Node\n}\n\n" +
+			"func annotate(out []Notice, names []string, byKind map[string]string, parts []string, extra string,\n" +
+			"\tfixed *[4]string, kinds chan string, words func(func(string) bool), count Pos,\n" +
+			"\torder []int, byPair map[Pair]string, children []Node, long *[20]string, byCell map[[2]int]string) {\n\t" +
+			tt.body + "\n}\n"
+		cases[tt.name] = map[string]string{"service.go": code}
+	}
+	found := rulestest.RunRuleOnCases(t, NewStringConcatRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code := "package main\n\ntype Notice struct {\n\tKind    string\n\tMessage string\n}\n\n" +
-				"type Pos int\n\nfunc (p *Pos) next() { *p++ }\n\nfunc parse(s string, n *int) {}\n\n" +
-				"type Pair struct{ A, B string }\n\nfunc blank(s *string) {}\n\ntype Remark struct{ Note string }\n\n" +
-				"type Node struct {\n\t*Remark\n\tLabel  string\n\tParent *Node\n}\n\n" +
-				"func annotate(out []Notice, names []string, byKind map[string]string, parts []string, extra string,\n" +
-				"\tfixed *[4]string, kinds chan string, words func(func(string) bool), count Pos,\n" +
-				"\torder []int, byPair map[Pair]string, children []Node, long *[20]string, byCell map[[2]int]string) {\n\t" +
-				tt.body + "\n}\n"
-			violations := rulestest.RunRuleOnFiles(t, NewStringConcatRule(), map[string]string{"service.go": code})
+			violations := found[tt.name]
 			if tt.expectMatch {
 				require.Len(t, violations, 1)
 			} else {

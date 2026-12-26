@@ -122,14 +122,18 @@ func TestNilDIRule_Detection(t *testing.T) {
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = map[string]string{
+			"svc/types.go":       nilDITypes,
+			"svc/constructor.go": "package svc\n\n" + tt.constructor + "\n",
+			"svc/wire.go":        "package svc\n\nfunc wire() {\n\t" + tt.call + "\n}\n",
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewNilDIRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := rulestest.RunRuleOnFiles(t, NewNilDIRule(), map[string]string{
-				"svc/types.go":       nilDITypes,
-				"svc/constructor.go": "package svc\n\n" + tt.constructor + "\n",
-				"svc/wire.go":        "package svc\n\nfunc wire() {\n\t" + tt.call + "\n}\n",
-			})
-			require.Len(t, violations, tt.expectHits, "%v", violations)
+			require.Len(t, found[tt.name], tt.expectHits, "%v", found[tt.name])
 		})
 	}
 }

@@ -1,7 +1,6 @@
 package concurrencyrules
 
 import (
-	"maps"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -222,15 +221,15 @@ func Expose() *sync.Map { return &shared }
 		},
 	}
 
+	cases := make(map[string]map[string]string, len(tests))
+	for _, tt := range tests {
+		cases[tt.name] = tt.files
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnboundedSyncMapRule(), nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{"go.mod": "module example.com/rulestest\n\ngo 1.24\n"}
-			maps.Copy(files, tt.files)
-			violations, err := NewUnboundedSyncMapRule().AnalyzeGoProject(rulestest.Project(t, files))
-			require.NoError(t, err)
-
 			var got []string
-			for _, v := range violations {
+			for _, v := range found[tt.name] {
 				name, ok := v.Context["variable"].(string)
 				require.True(t, ok, "context variable must be a string")
 				got = append(got, name)

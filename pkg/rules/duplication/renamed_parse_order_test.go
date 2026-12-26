@@ -71,6 +71,9 @@ func requireSameFindingsInEveryParseOrder(t *testing.T, files map[string]string)
 	orders := parseOrders(slices.Sorted(maps.Keys(files)))
 	first := findingsInParseOrder(t, files, orders[0])
 	require.NotEmpty(t, first)
+	// The first load has compared the loaders; the order is of cfg.ParseFile
+	// calls, which no loader changes, so the rest need no go command.
+	t.Setenv("RULESTEST_LOADER", "")
 	for _, order := range orders[1:] {
 		require.Equal(t, first, findingsInParseOrder(t, files, order), "order %v vs %v", orders[0], order)
 	}

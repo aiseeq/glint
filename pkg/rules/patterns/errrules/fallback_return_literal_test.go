@@ -175,10 +175,15 @@ func TestFallbackReturn_LiteralEachExclusion(t *testing.T) {
 		{"error result", `func check(s string) (int, error) { _, err := parse(s); if err != nil { return 3, nil }; return 1, nil }`},
 		{"zero value", `func check(s string) int { n, err := parse(s); if err != nil { return 0 }; return n }`},
 	}
+	caseFiles := make(map[string]map[string]string, len(cases))
+	for _, tc := range cases {
+		source := fmt.Sprintf("package svc\nimport \"log/slog\"\nvar _ = slog.Warn\nfunc parse(string) (int,error) { return 0,nil }\nfunc backup() int { return 1 }\nfunc record(error) {}\n%s\n", tc.function)
+		caseFiles[tc.name] = map[string]string{"condition.go": source}
+	}
+	found := rulestest.RunRuleOnCases(t, NewFallbackReturnRule(), nil, caseFiles)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			source := fmt.Sprintf("package svc\nimport \"log/slog\"\nvar _ = slog.Warn\nfunc parse(string) (int,error) { return 0,nil }\nfunc backup() int { return 1 }\nfunc record(error) {}\n%s\n", tc.function)
-			assert.Empty(t, typedFallbackLines(t, "svc/condition.go", source))
+			assert.Empty(t, rulestest.ViolationLines(found[tc.name]))
 		})
 	}
 	t.Run("false predicate", func(t *testing.T) {
@@ -214,9 +219,14 @@ func keep(s string) verdict { n, err := parse(s); if err != nil { return true };
 		{"a sentinel number returned elsewhere stays", `func find(s string) int { n, err := parse(s); if err != nil { return -1 }; if n > 9 { return -1 }; return n }`, []int{5}},
 		{"another result of the same return is still a fallback", `func pair(s string) (string, bool) { n, err := parse(s); if err != nil { return "x", true }; if n > 0 { return "y", true }; return "", false }`, []int{5}},
 	}
+	caseFiles := make(map[string]map[string]string, len(cases))
+	for _, tc := range cases {
+		caseFiles[tc.name] = map[string]string{"filter.go": prelude + tc.function + "\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewFallbackReturnRule(), nil, caseFiles)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, typedFallbackLines(t, "svc/filter.go", prelude+tc.function+"\n"))
+			assert.Equal(t, tc.want, rulestest.ViolationLines(found[tc.name]))
 		})
 	}
 }

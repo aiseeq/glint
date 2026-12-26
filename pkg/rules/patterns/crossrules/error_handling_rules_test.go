@@ -48,18 +48,17 @@ func IsReady() bool
 
 func main()
 `
+	project := rulestest.Project(t, map[string]string{
+		"lib/asm.go":        source,
+		"lib/asm_amd64.s":   "",
+		"lib/asm_arm64.s":   "",
+		"lib/asm_generic.s": "",
+	})
 	for _, rule := range errorHandlingRules() {
 		t.Run(rule.Name(), func(t *testing.T) {
 			ctx := rulestest.GoFile(t, "lib/asm.go", source)
 			assert.NotPanics(t, func() { rule.AnalyzeFile(ctx) })
-			assert.NotPanics(t, func() {
-				rulestest.RunRuleOnFiles(t, rule, map[string]string{
-					"lib/asm.go":        source,
-					"lib/asm_amd64.s":   "",
-					"lib/asm_arm64.s":   "",
-					"lib/asm_generic.s": "",
-				})
-			})
+			assert.NotPanics(t, func() { rulestest.RunRuleOnProject(t, rule, project) })
 		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -58,6 +59,24 @@ func lostFields(t *testing.T, use string) []string {
 	return lost
 }
 
+func lostFieldsCases(t *testing.T, uses map[string]string) map[string][]string {
+	t.Helper()
+	cases := make(map[string]map[string]string, len(uses))
+	for name, use := range uses {
+		cases[name] = map[string]string{"note.go": noteSource, "use.go": "package sample\n\n" + use}
+	}
+	found := rulestest.RunRuleOnCases(t, NewJSONIgnoredFieldLostInRoundTripRule(), nil, cases)
+	result := make(map[string][]string, len(found))
+	for name, violations := range found {
+		for _, violation := range violations {
+			field, _, _ := strings.Cut(violation.Message, " ")
+			result[name] = append(result[name], field)
+		}
+		slices.Sort(result[name])
+	}
+	return result
+}
+
 // body is a function that decodes a Note into v and goes on with rest.
 func body(imports, rest string) string {
 	return "import (\n\t\"encoding/json\"\n\t" + strings.ReplaceAll(imports, " ", "\n\t") + "\n)\n\n" +
@@ -68,7 +87,7 @@ func body(imports, rest string) string {
 // A value decoded into a local variable of which the function reads only
 // fields JSON carries loses nothing: no one can read the ignored field of it.
 func TestJSONIgnoredFieldOfPartlyReadDecode(t *testing.T) {
-	for name, use := range map[string]string{
+	uses := map[string]string{
 		"not decoded": `func Built() int { return Key(Build("a", 3)) }`,
 		"decoded in another type's ignored field": `import "encoding/json"
 
@@ -166,10 +185,11 @@ func Load(raw []byte) (string, error) {
 	err := json.Unmarshal(raw, &b)
 	return b.Value, err
 }`,
-	} {
+	}
+	found := lostFieldsCases(t, uses)
+	for name := range uses {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assert.Empty(t, lostFields(t, use))
+			assert.Empty(t, found[name])
 		})
 	}
 }
@@ -177,7 +197,7 @@ func Load(raw []byte) (string, error) {
 // Any other use of the variable, or a variable that does not hold just what
 // was decoded, keeps the decode a reading of the whole type.
 func TestJSONIgnoredFieldOfWhollyReadDecode(t *testing.T) {
-	for name, use := range map[string]string{
+	uses := map[string]string{
 		"ignored field read":         body(`"fmt"`, `text = fmt.Sprint(v.Line)`),
 		"passed":                     body(`"strconv"`, `text = strconv.Itoa(Key(v))`),
 		"address passed":             body("", `fill := func(n *Note) {}; fill(&v)`),
@@ -403,10 +423,11 @@ func Load(raw []byte) (string, error) {
 	err := json.Unmarshal(raw, &page)
 	return page.Text, err
 }`,
-	} {
+	}
+	found := lostFieldsCases(t, uses)
+	for name := range uses {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, []string{"Line"}, lostFields(t, use))
+			assert.Equal(t, []string{"Line"}, found[name])
 		})
 	}
 }
@@ -446,7 +467,7 @@ func Load(raw []byte) error {
 	return err
 }`
 	}
-	for name, use := range map[string]string{
+	uses := map[string]string{
 		"struct":                           outer("In Inner", "o.In.Name"),
 		"pointer":                          outer("In *Inner", "o.In"),
 		"slice":                            outer("In []Inner", "o.In"),
@@ -465,37 +486,19 @@ func Load(raw []byte) error {
 		"method of an aliased pointer":     outer("In part", "o.In.trim()") + "\ntype part struct{ name string }\n\ntype partPtr = *part\n\nfunc (p partPtr) trim() string { return p.name[:1] }\n",
 		"field sliced to a field's bounds": outer("Marks [2]int", "o.Marks[o.Marks[0]:]"),
 		"embedded with the field":          outer("Inner", "o.Inner.Name"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, []string{"Hidden"}, lostFields(t, use))
-		})
 	}
-	for name, use := range map[string]string{
+	plainUses := map[string]string{
 		"not read":       outer("In []Inner\n\tName string", "o.Name"),
 		"loop of types":  outer("Loop *loop", "o.Loop") + "\ntype loop struct{ Next *loop; Name string }\n",
 		"generic loop":   outer("Tree tree[int]", "o.Tree.Kids") + "\ntype tree[T any] struct{ Kids []tree[T]; Leaf *T }\n",
 		"interface":      outer("In any", "o.In"),
 		"embedded plain": outer("Part", "o.Part") + "\ntype Part struct{ Name string }\n",
-	} {
-		t.Run("plain "+name, func(t *testing.T) {
-			t.Parallel()
-			assert.Empty(t, lostFields(t, use))
-		})
 	}
-
-	t.Run("not resolved", func(t *testing.T) {
-		t.Parallel()
-		assert.False(t, (&jsonRoundTrip{}).isPlainJSONField(nil))
-	})
-
-	t.Run("type parameter", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{"Hidden"}, lostFields(t, `import "encoding/json"
+	uses["type parameter"] = `import "encoding/json"
 
 type Box[T any] struct {
 	Value  T
-	Hidden int `+"`json:\"-\"`"+`
+	Hidden int ` + "`json:\"-\"`" + `
 }
 
 func Store(hidden int) ([]byte, error) {
@@ -510,8 +513,33 @@ func Load[T any](raw []byte) (T, error) {
 	var b Box[T]
 	err := json.Unmarshal(raw, &b)
 	return b.Value, err
-}`))
+}`
+	for name, use := range plainUses {
+		uses["plain "+name] = use
+	}
+	found := lostFieldsCases(t, uses)
+	for name := range uses {
+		if name == "type parameter" || strings.HasPrefix(name, "plain ") {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, []string{"Hidden"}, found[name])
+		})
+	}
+	for name := range plainUses {
+		t.Run("plain "+name, func(t *testing.T) {
+			assert.Empty(t, found["plain "+name])
+		})
+	}
+	t.Run("type parameter", func(t *testing.T) {
+		assert.Equal(t, []string{"Hidden"}, found["type parameter"])
 	})
+
+	t.Run("not resolved", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, (&jsonRoundTrip{}).isPlainJSONField(nil))
+	})
+
 }
 
 // A value that does not load back fails at the decode, whatever is read after.
@@ -544,7 +572,7 @@ func Load(raw []byte) (string, error) {
 // must not depend on the order.
 func lostInOrders(t *testing.T, decls string, funcs []string) []string {
 	t.Helper()
-	var all [][]string
+	cases := map[string]map[string]string{}
 	var permute func(order []int)
 	permute = func(order []int) {
 		for i := range funcs {
@@ -567,21 +595,28 @@ func lostInOrders(t *testing.T, decls string, funcs []string) []string {
 			single.WriteString("\n" + funcs[i])
 			apart[name+"/"+name+".go"] = "package " + name + "\n\nimport (\n\t\"encoding/json\"\n\n\t. \"example.com/rulestest/types\"\n)\n\n" + funcs[i]
 		}
-		for _, files := range []map[string]string{together, {"one.go": single.String()}, apart} {
-			lost := []string{}
-			for _, violation := range rulestest.RunRuleOnFiles(t, NewJSONIgnoredFieldLostInRoundTripRule(), files) {
-				name, _, _ := strings.Cut(violation.Message, " ")
-				lost = append(lost, name)
-			}
-			slices.Sort(lost)
-			all = append(all, lost)
-		}
+		orderName := fmt.Sprint(order)
+		cases[orderName+" in files"] = together
+		cases[orderName+" in one file"] = map[string]string{"one.go": single.String()}
+		cases[orderName+" in packages"] = apart
 	}
 	permute(nil)
-	for _, lost := range all {
-		assert.Equal(t, all[0], lost, "the order of the decodes changed the answer")
+	found := rulestest.RunRuleOnCases(t, NewJSONIgnoredFieldLostInRoundTripRule(), nil, cases)
+	names := slices.Sorted(maps.Keys(cases))
+	all := map[string][]string{}
+	for _, name := range names {
+		lost := []string{}
+		for _, violation := range found[name] {
+			field, _, _ := strings.Cut(violation.Message, " ")
+			lost = append(lost, field)
+		}
+		slices.Sort(lost)
+		all[name] = lost
 	}
-	return all[0]
+	for _, name := range names {
+		assert.Equal(t, all[names[0]], all[name], "the order of the decodes changed the answer: %s", name)
+	}
+	return all[names[0]]
 }
 
 // What the decodes read does not depend on their order, nor on a partial
