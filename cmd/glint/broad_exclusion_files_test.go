@@ -229,26 +229,32 @@ func TestBroadExclusionOneLineExceptionCountsWhatTheRunExcepts(t *testing.T) {
 	const rule = "suppression-without-reason"
 	forms := []string{"file: a.go", "files: a.go", "files: \"*.go\"", "files: \"internal/**\"", "files: \"*\"", "files: \"*.yaml\""}
 	for name, tree := range broadFilesTrees {
-		for _, form := range raceForms(forms) {
-			exception := form + "\nline: 3"
-			t.Run(name+"/"+form, func(t *testing.T) {
-				// Each run is a subprocess in its own directory; in parallel
-				// the race build of the package stays within its timeout.
-				t.Parallel()
-				root := t.TempDir()
-				tree.write(t, root, true, rule)
-				tree.track(t, root)
-				unexcepted := tree.runFindings(t, root)
-				line := tree.write(t, root, true, rule, exception)[0]
-				excepted := tree.runFindings(t, root)
-				silenced := silencedPlaces(unexcepted, excepted, rule)
-				reported := slices.Contains(excepted[broadExclusionRule], fmt.Sprintf(".glint.yaml:%d", line))
-				assert.Equal(t, len(silenced) > 1, reported, "the run excepts %v", silenced)
-				covered := coveredPlaces(t, root, "deadcode", rule, tree.fileScopes)
-				assert.Len(t, covered, len(silenced), "broad-exclusion counts %v, the run excepts %v", covered, silenced)
-				t.Logf("the run excepts %v", silenced)
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			// Each run is a subprocess in its own directory; in parallel
+			// the race build of the package stays within its timeout.
+			t.Parallel()
+			bare := t.TempDir()
+			tree.write(t, bare, true, rule)
+			tree.track(t, bare)
+			// The runs without an exception are the same for every form.
+			unexcepted := tree.runFindings(t, bare)
+			for _, form := range raceForms(forms) {
+				t.Run(form, func(t *testing.T) {
+					t.Parallel()
+					root := t.TempDir()
+					tree.write(t, root, true, rule)
+					tree.track(t, root)
+					line := tree.write(t, root, true, rule, form+"\nline: 3")[0]
+					excepted := tree.runFindings(t, root)
+					silenced := silencedPlaces(unexcepted, excepted, rule)
+					reported := slices.Contains(excepted[broadExclusionRule], fmt.Sprintf(".glint.yaml:%d", line))
+					assert.Equal(t, len(silenced) > 1, reported, "the run excepts %v", silenced)
+					covered := coveredPlaces(t, root, "deadcode", rule, tree.fileScopes)
+					assert.Len(t, covered, len(silenced), "broad-exclusion counts %v, the run excepts %v", covered, silenced)
+					t.Logf("the run excepts %v", silenced)
+				})
+			}
+		})
 	}
 }
 
@@ -402,19 +408,24 @@ func TestBroadExclusionFileExceptionCoversWhatTheRunExcepts(t *testing.T) {
 	}
 	forms := []string{"files: \"*.go\"", "files: a.go", "file: a.go", "files: \"**\"\nfile: a.go", "line: -1", "files: \"**/*.go\"", "files: \"cmd/**\""}
 	for name, tree := range trees {
-		for _, exception := range raceForms(forms) {
-			t.Run(name+"/"+strings.ReplaceAll(exception, "\n", " "), func(t *testing.T) {
-				t.Parallel()
-				root := t.TempDir()
-				tree.write(t, root, false, rule)
-				unexcepted := tree.runFindings(t, root)[rule]
-				require.Len(t, unexcepted, len(tree.sources))
-				line := tree.write(t, root, false, rule, exception)[0]
-				excepted := tree.runFindings(t, root)[rule]
-				reported := slices.Contains(broadPlaces(t, root), fmt.Sprintf(".glint.yaml:%d", line))
-				assert.Equal(t, len(unexcepted) > 0 && len(excepted) == 0, reported, "the run keeps %v", excepted)
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bare := t.TempDir()
+			tree.write(t, bare, false, rule)
+			// The run without an exception is the same for every form.
+			unexcepted := tree.runFindings(t, bare)[rule]
+			require.Len(t, unexcepted, len(tree.sources))
+			for _, exception := range raceForms(forms) {
+				t.Run(strings.ReplaceAll(exception, "\n", " "), func(t *testing.T) {
+					t.Parallel()
+					root := t.TempDir()
+					line := tree.write(t, root, false, rule, exception)[0]
+					excepted := tree.runFindings(t, root)[rule]
+					reported := slices.Contains(broadPlaces(t, root), fmt.Sprintf(".glint.yaml:%d", line))
+					assert.Equal(t, len(unexcepted) > 0 && len(excepted) == 0, reported, "the run keeps %v", excepted)
+				})
+			}
+		})
 	}
 }
 

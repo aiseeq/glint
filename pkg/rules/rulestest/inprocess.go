@@ -47,13 +47,29 @@ const loaderEnv = "RULESTEST_LOADER"
 // modules and the standard library, a package that does not type-check.
 func ListPackages(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
 	if os.Getenv(loaderEnv) == "packages" {
-		return packages.Load(cfg, patterns...)
+		return packagesLoad(cfg, patterns...)
 	}
 	loaded, err := loadInProcess(cfg, patterns)
 	if errors.Is(err, errNotMirrored) {
-		return packages.Load(cfg, patterns...)
+		return packagesLoad(cfg, patterns...)
 	}
 	return loaded, err
+}
+
+// packagesLoad is packages.Load with the garbage collector of the go command
+// run less often: go list of a small module lives for a tenth of a second,
+// and a third of its instructions went to collecting a heap of 30 MB. A GOGC
+// of the environment stays.
+func packagesLoad(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
+	if os.Getenv("GOGC") != "" {
+		return packages.Load(cfg, patterns...)
+	}
+	relaxed := *cfg
+	if relaxed.Env == nil {
+		relaxed.Env = os.Environ()
+	}
+	relaxed.Env = append(slices.Clip(relaxed.Env), "GOGC=400")
+	return packages.Load(&relaxed, patterns...)
 }
 
 // errNotMirrored marks a module the in-process load does not mirror: not a

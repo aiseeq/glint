@@ -131,6 +131,18 @@ func nativeTsc(pkg, modules string) (string, error) {
 	return "", fmt.Errorf("no %s under %s", platform, pkg)
 }
 
+// directTscScript starts the compiler's native executable with the arguments
+// of the rule, and spares it work no test looks at: a type check does not
+// check the compiler's own lib.*.d.ts, which took half of a run, and the
+// garbage collector of a process that lives for a second runs less often.
+// Declarations of the project and of @types are checked as they are for a
+// consumer. The options a test reads back (--showConfig) stay as they are.
+func directTscScript(native string) string {
+	return "#!/bin/sh\nGOGC=400\nexport GOGC\ncase \"$*\" in\n" +
+		"*--version*|*--showConfig*|*--listFilesOnly*) exec '" + native + "' \"$@\" ;;\nesac\n" +
+		"exec '" + native + "' \"$@\" --skipDefaultLibCheck\n"
+}
+
 // layOutGlobalTsc writes the npm layout under dir. Its files are dated back:
 // the rule keeps no answer while an input of tsc, the global tsc among them,
 // is newer than a second before the run.
@@ -143,7 +155,7 @@ func layOutGlobalTsc(dir, native, types string) error {
 			return fmt.Errorf("create %s: %w", d, err)
 		}
 	}
-	if err := writeTestExecutable(script, []byte("#!/bin/sh\nexec '"+native+"' \"$@\"\n")); err != nil {
+	if err := writeTestExecutable(script, []byte(directTscScript(native))); err != nil {
 		return fmt.Errorf("write %s: %w", script, err)
 	}
 	if _, err := os.Stat(types); err == nil {
