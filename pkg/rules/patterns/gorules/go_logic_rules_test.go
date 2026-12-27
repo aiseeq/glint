@@ -155,6 +155,128 @@ func known(src string, name string, cache map[string]bool) bool {
 `)
 }
 
+// An error a method remembers and answers to every later call is not a cached
+// result: a stream reader stays failed, whatever buffer the next call brings.
+func TestMemoIgnoresParameterStickyError(t *testing.T) {
+	patterntest.AssertWanted(t, NewMemoIgnoresParameterRule(), `package app
+
+import (
+	"bufio"
+	"io"
+)
+
+type Point struct{ X, Y float64 }
+
+type Lines struct {
+	src  *bufio.Reader
+	left uint64
+	err  error
+}
+
+func (l *Lines) Read(p []byte) (int, error) {
+	if l.err != nil {
+		return 0, l.err
+	}
+	if l.left == 0 {
+		if l.left, l.err = l.head(); l.err != nil {
+			return 0, l.err
+		}
+	}
+	n, err := l.src.Read(p[:min(uint64(len(p)), l.left)])
+	l.left -= uint64(n)
+	if err != nil {
+		l.err = err
+		return n, l.err
+	}
+	return n, nil
+}
+
+func (l *Lines) head() (uint64, error) { return 0, io.EOF }
+
+type Out struct {
+	dst io.Writer
+	err error
+}
+
+func (o *Out) Line(s string) error {
+	if o.err != nil {
+		return o.err
+	}
+	_, err := io.WriteString(o.dst, s)
+	o.err = err
+	return err
+}
+
+func (o *Out) Mark(s string) (Point, []string, string, bool, error) {
+	if o.err != nil {
+		return Point{}, nil, "", false, o.err
+	}
+	_, err := io.WriteString(o.dst, s)
+	o.err = err
+	return Point{X: 1}, nil, s, true, err
+}
+
+type Cache struct {
+	val  []Point
+	name string
+	err  error
+	errs map[string]error
+}
+
+func load(n int) ([]Point, error)  { return make([]Point, n), nil }
+func named(n int) (string, error)  { return "", nil }
+func check(host string, n int) error { return nil }
+
+func (c *Cache) Pair(n int) ([]Point, error) {
+	if c.val != nil || c.err != nil { // want
+		return c.val, c.err
+	}
+	v, err := load(n)
+	c.val, c.err = v, err
+	return c.val, c.err
+}
+
+func (c *Cache) PairByError(n int) ([]Point, error) {
+	if c.err != nil { // want
+		return c.val, c.err
+	}
+	v, err := load(n)
+	c.val, c.err = v, err
+	return c.val, c.err
+}
+
+func (c *Cache) Value(n int) ([]Point, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	if c.val != nil { // want
+		return c.val, nil
+	}
+	v, err := load(n)
+	c.val, c.err = v, err
+	return v, err
+}
+
+func (c *Cache) Name(n int) (string, error) {
+	if c.name != "" { // want
+		return c.name, nil
+	}
+	s, err := named(n)
+	c.name = s
+	return s, err
+}
+
+func (c *Cache) Check(host string, n int) error {
+	if err, ok := c.errs[host]; ok { // want
+		return err
+	}
+	err := check(host, n)
+	c.errs[host] = err
+	return err
+}
+`)
+}
+
 // Repro from a real project: a test checked every flag the source creates,
 // but its pattern no longer matched how flags were created - zero matches,
 // zero checks, a green test.

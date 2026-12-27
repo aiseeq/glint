@@ -233,6 +233,9 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		if !ok || cacheIsParam(fn, cache) {
 			return true // a cache the caller passes in lives as long as the caller decides
 		}
+		if returnsStickyError(info, ret, cache) {
+			return true
+		}
 		known := depsOf(ifStmt.Cond, deps, info)
 		for p := range depsOf(key, deps, info) {
 			known[p] = true
@@ -255,6 +258,26 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		return true
 	})
 	return found
+}
+
+// returnsStickyError reports a guard that answers with a remembered error and
+// nothing else: a reader or a writer that failed stays failed, whatever the
+// next call brings.
+//
+//	if l.err != nil { return 0, l.err }
+func returnsStickyError(info *types.Info, ret *ast.ReturnStmt, field string) bool {
+	for _, result := range ret.Results {
+		if types.ExprString(ast.Unparen(result)) == field {
+			if !patternkit.IsErrorType(info.TypeOf(result)) {
+				return false
+			}
+			continue
+		}
+		if !patternkit.IsZeroValueExprTyped(result, info) {
+			return false
+		}
+	}
+	return true
 }
 
 // sharedStateParam reports a parameter that does not vary between calls the

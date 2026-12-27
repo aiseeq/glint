@@ -178,6 +178,210 @@ func (a *Admin) perCountry(seen map[key]bool) map[string][]string {
 	}))
 }
 
+// Every key of a group must give one value, and a difference is refused at
+// once: nothing kept for the first key answers for another.
+func TestCacheKeyCoarserThanFetchKeyConsistencyCheck(t *testing.T) {
+	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+type key struct {
+	group int64
+	index int
+}
+
+type item struct {
+	Index int
+	Owner string
+}
+
+func fetch(group int64, index int) (string, error) { return "", nil }
+
+func owners(table map[key]map[int]bool, items map[int]item) error {
+	owners := map[int64]string{}
+	for key, set := range table {
+		for id := range set {
+			item := items[id]
+			if item.Index != key.index {
+				return fmt.Errorf("group %d, index %d: item %d has index %d", key.group, key.index, id, item.Index)
+			}
+			if was := owners[key.group]; was != "" && was != item.Owner {
+				return fmt.Errorf("group %d: %s and %s", key.group, was, item.Owner)
+			}
+			owners[key.group] = item.Owner
+		}
+	}
+	return nil
+}
+
+// The values are fetched, every one of them, and compared.
+func fetchedOwners(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		was, ok := owners[k.group]
+		if ok && was != owner {
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The count reads the key only for the text of an error.
+func sizes(table map[key]int) (map[int64]int, error) {
+	total := map[int64]int{}
+	for k, n := range table {
+		if n < 0 {
+			return nil, fmt.Errorf("group %d, index %d: %d", k.group, k.index, n)
+		}
+		total[k.group] = total[k.group] + n
+	}
+	return total, nil
+}
+
+func cached(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		if _, ok := owners[k.group]; ok { // want
+			continue
+		}
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, fmt.Errorf("group %d, index %d: %w", k.group, k.index, err)
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The difference is noticed but the value of the first key stays.
+func loggedOnly(table map[key]bool) map[int64]string {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			continue
+		}
+		if was := owners[k.group]; was != "" && was != owner { // want
+			fmt.Println("two owners", k.group)
+			continue
+		}
+		owners[k.group] = owner
+	}
+	return owners
+}
+
+// The first key of a group answers for the others before the check is reached.
+func skippedBeforeCheck(table map[key]bool, fast bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		if _, ok := owners[k.group]; ok && fast { // want
+			continue
+		}
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && was != owner {
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The last key of a group answers for the others.
+func overwritten(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		owners[k.group] = owner // want
+	}
+	return owners, nil
+}
+
+func lists(table map[key]bool, load func(int64, int) ([]string, error)) (map[int64][]string, error) {
+	kept := map[int64][]string{}
+	for k := range table {
+		list, err := load(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := kept[k.group]; ok {
+			if !slices.Equal(was, list) {
+				return nil, fmt.Errorf("group %d: %v and %v", k.group, kept[k.group], list)
+			}
+		}
+		kept[k.group] = list
+	}
+	return kept, nil
+}
+
+func moments(table map[key]bool, load func(int64, int) (time.Time, error)) (map[int64]time.Time, error) {
+	kept := map[int64]time.Time{}
+	for k := range table {
+		at, err := load(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := kept[k.group]; ok && !was.Equal(at) {
+			return nil, errors.New("two moments")
+		}
+		kept[k.group] = at
+	}
+	return kept, nil
+}
+
+// A shared prefix does not make two owners one.
+func prefixCompared(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was := owners[k.group]; !strings.HasPrefix(owner, was) { // want
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The kept value is compared with something else than the fetched one.
+func otherCompared(table map[key]bool, wanted string) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		if was, ok := owners[k.group]; ok { // want
+			if was != wanted {
+				return nil, errors.New("not the wanted owner")
+			}
+			continue
+		}
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+`)
+}
+
 // A containment match on the option's name returns the first option that
 // fits; an exact match and a match that refuses a second fit are fine.
 func TestFuzzyMatchReturnsFirstCandidate(t *testing.T) {
