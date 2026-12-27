@@ -185,6 +185,19 @@ func signedRequest(t *testing.T, url, sig string) *http.Request {
 ` + declarations
 }
 
+// dotImport adds the package under test to the imports of a helper, its names
+// without a prefix.
+func dotImport(name, helper string) string {
+	return strings.Replace(helper, "import (\n", "import (\n\t. \"example.com/rulestest/"+name+"\"\n", 1)
+}
+
+// keysHelper is a helper that keys a literal of an imported type by its
+// parameters.
+func keysHelper(params, first, second string) string {
+	helper := strings.Replace(headerHelper(first, ""), "url, sig string", "url, sig, "+params+" string", 1)
+	return strings.Replace(helper, `"Accept": {"application/json"}`, second+`: {"application/json"}`, 1)
+}
+
 // rowsHelper is a helper with literals that leave their type out.
 func rowsHelper(element, key, declarations string) string {
 	return `
@@ -218,6 +231,16 @@ func TestDuplicateFuncAcrossPackagesTestHelperLiteralKeys(t *testing.T) {
 	}{
 		{"constant in a map of an imported type", testHelperPair(
 			headerHelper("sigHeader", "\nconst sigHeader = \"X-A\"\n"), headerHelper("sigHeader", "\nconst sigHeader = \"X-B\"\n")), nil},
+		{"exported constant of a plain file", map[string]string{
+			"alpha/key.go": "package alpha\n\nconst SigHeader = \"X-A\"\n", "alpha/alpha_test.go": "package alpha\n" + headerHelper("SigHeader", ""),
+			"beta/key.go": "package beta\n\nconst SigHeader = \"X-B\"\n", "beta/beta_test.go": "package beta\n" + headerHelper("SigHeader", ""),
+		}, nil},
+		{"constant of the package imported with a dot", map[string]string{
+			"alpha/key.go": "package alpha\n\nconst SigHeader = \"X-A\"\n", "alpha/alpha_test.go": "package alpha_test\n" + dotImport("alpha", headerHelper("SigHeader", "")),
+			"beta/key.go": "package beta\n\nconst SigHeader = \"X-B\"\n", "beta/beta_test.go": "package beta_test\n" + dotImport("beta", headerHelper("SigHeader", "")),
+		}, nil},
+		{"parameters as keys in another order", testHelperPair(keysHelper("first, second", "first", "second"), keysHelper("second, first", "first", "second")), nil},
+		{"parameters as keys by another name", testHelperPair(keysHelper("first, second", "first", "second"), keysHelper("a, b", "a", "b")), []string{"beta/beta_test.go:9"}},
 		{"text in a map of an imported type", testHelperPair(headerHelper(`"X-A"`, ""), headerHelper(`"X-A"`, "")), []string{"beta/beta_test.go:9"}},
 		{"constant in a map without its type", testHelperPair(
 			rowsHelper(constants, "role", "\nconst role = \"a\"\n"), rowsHelper(constants, "role", "\nconst role = \"b\"\n")), nil},
