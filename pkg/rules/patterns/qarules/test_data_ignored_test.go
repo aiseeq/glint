@@ -1,7 +1,6 @@
 package qarules
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 // and failed on a fresh clone.
 func TestTestDataIgnoredByGit(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o755))
+	patterntest.WriteFiles(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 	patterntest.WriteFiles(t, root, map[string]string{
 		".gitignore":                         "*.rep\nlogs/\n!keep/testdata/**/*.rep\n",
 		"report/testdata/idle/logs/x.log":    "log\n",
@@ -63,7 +62,7 @@ func TestGlob(t *testing.T) {
 // walking it once per test file took seconds, so a run walks it once.
 func TestTestDataIgnoredWalksEachDirectoryOnce(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o755))
+	patterntest.WriteFiles(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 	files := map[string]string{
 		".gitignore":                  "*.rep\n",
 		"report/testdata/runs/a.rep":  "replay\n",
