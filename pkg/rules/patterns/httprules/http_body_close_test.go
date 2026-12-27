@@ -948,6 +948,12 @@ import (
 
 func fin(c *io.Closer) { _ = (*c).Close() }
 
+func keep(*body) {}
+
+type body struct{ rc io.ReadCloser }
+
+func (b *body) Close() error { return b.rc.Close() }
+
 func fetch(limit int) (*http.Response, error) {
 	resp, err := http.Get("a")
 	if err != nil {
@@ -973,16 +979,20 @@ func fetch(limit int) (*http.Response, error) {
 		"returned before in a branch": "\tif limit == 0 {\n\t\treturn resp, nil\n\t}\n\t_ = resp.Body.Close()\n" + second + status,
 	}
 	closed := map[string]string{
-		"name closed, then reused":  "\tb := resp.Body\n\t_ = b.Close()\n\tb = http.NoBody\n\treturn &http.Response{Body: b}, nil\n}\n",
-		"name closed in the branch": "\tb := resp.Body\n\tif limit > 0 {\n\t\t_ = b.Close()\n\t\tb = http.NoBody\n\t}\n\treturn &http.Response{Body: b}, nil\n}\n",
-		"both closed":               "\t_ = resp.Body.Close()\n" + second + "\tdefer resp.Body.Close()\n" + status,
-		"both closed, by name":      "\t_ = resp.Body.Close()\n" + again + "\tdefer resp.Body.Close()\n" + status,
-		"second returned":           "\t_ = resp.Body.Close()\n" + second + "\treturn resp, nil\n}\n",
-		"deferred literal":          "\tdefer func() { _ = resp.Body.Close() }()\n\t_ = resp.Body.Close()\n" + second + status,
-		"closed at the loop's top":  "\tfor limit > 0 {\n\t\t_ = resp.Body.Close()\n" + second + "\t}\n\treturn resp, nil\n}\n",
-		"closed on the next turn":   "\tfor i := range limit {\n\t\tif i > 0 {\n\t\t\t_ = resp.Body.Close()\n\t\t}\n" + second + "\t}\n" + status,
-		"deferred by address":       "\tvar c io.Closer\n\tdefer fin(&c)\n\tc = resp.Body\n" + status,
-		"replaced after the close":  "\t_ = resp.Body.Close()\n\tresp = nil\n\treturn resp, nil\n}\n",
+		"name closed, then reused":    "\tb := resp.Body\n\t_ = b.Close()\n\tb = http.NoBody\n\treturn &http.Response{Body: b}, nil\n}\n",
+		"name closed in the branch":   "\tb := resp.Body\n\tif limit > 0 {\n\t\t_ = b.Close()\n\t\tb = http.NoBody\n\t}\n\treturn &http.Response{Body: b}, nil\n}\n",
+		"both closed":                 "\t_ = resp.Body.Close()\n" + second + "\tdefer resp.Body.Close()\n" + status,
+		"both closed, by name":        "\t_ = resp.Body.Close()\n" + again + "\tdefer resp.Body.Close()\n" + status,
+		"second returned":             "\t_ = resp.Body.Close()\n" + second + "\treturn resp, nil\n}\n",
+		"deferred literal":            "\tdefer func() { _ = resp.Body.Close() }()\n\t_ = resp.Body.Close()\n" + second + status,
+		"closed at the loop's top":    "\tfor limit > 0 {\n\t\t_ = resp.Body.Close()\n" + second + "\t}\n\treturn resp, nil\n}\n",
+		"closed on the next turn":     "\tfor i := range limit {\n\t\tif i > 0 {\n\t\t\t_ = resp.Body.Close()\n\t\t}\n" + second + "\t}\n" + status,
+		"deferred by address":         "\tvar c io.Closer\n\tdefer fin(&c)\n\tc = resp.Body\n" + status,
+		"by name, body in an owner":   "\t_ = resp.Body.Close()\n" + again + "\tstream := &body{rc: resp.Body}\n\tkeep(stream)\n\treturn nil, stream.Close()\n}\n",
+		"by name, body by name":       "\t_ = resp.Body.Close()\n" + again + "\tb := resp.Body\n\tdefer b.Close()\n" + status,
+		"by name, through names":      "\t_ = resp.Body.Close()\n" + again + "\tlast := resp\n\tb := last.Body\n\tdefer b.Close()\n" + status,
+		"owner deferred, then filled": "\tstream := &body{}\n\tdefer stream.Close()\n\tstream.rc = resp.Body\n" + status,
+		"replaced after the close":    "\t_ = resp.Body.Close()\n\tresp = nil\n\treturn resp, nil\n}\n",
 	}
 	cases := make(map[string]map[string]string)
 	for _, group := range []map[string]string{lost, leaked, closed} {

@@ -585,6 +585,7 @@ func load(db *sql.DB, more int) error {
 	closed := map[string]string{
 		"both closed":          "\t_ = rows.Close()\n" + second + "\tdefer rows.Close()\n" + read,
 		"both closed, by name": "\tdefer rows.Close()\n" + again + "\tdefer rows.Close()\n" + read,
+		"by another name":      "\t_ = rows.Close()\n" + again + "\tcur := rows\n\tdefer cur.Close()\n" + read,
 		"deferred literal":     "\tdefer func() { _ = rows.Close() }()\n\t_ = rows.Close()\n" + second + read,
 		"in a loop":            "\tfor range more {\n\t\t_ = rows.Close()\n" + second + "\t}\n\tdefer rows.Close()\n" + read,
 	}

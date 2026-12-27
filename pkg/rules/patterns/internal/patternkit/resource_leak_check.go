@@ -36,7 +36,8 @@ type ResourceLeakCheck struct {
 	releases     map[*ast.BlockStmt]map[types.Object][]token.Pos
 }
 
-// openedResource is one variable a function body assigned a resource to.
+// openedResource is one place where a function body assigned a resource to a
+// variable.
 type openedResource struct {
 	variable types.Object
 	Name     string
@@ -45,7 +46,7 @@ type openedResource struct {
 
 // Leaks returns the resources opened in every function of the file — the
 // declared functions and the function literals inside them — that are
-// neither released nor handed on, in source order.
+// neither released nor handed on after that, in source order.
 func (c *ResourceLeakCheck) Leaks() []openedResource {
 	var leaked []openedResource
 	for fn := range c.functions() {
@@ -157,14 +158,15 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object][]t
 	}
 	type write struct {
 		at        token.Pos
+		owner     types.Object
 		resources []types.Object
 		itself    bool      // the resource, not an owner of it
 		lostAt    token.Pos // where the variable gets another value, if it does
 	}
 	lost := c.lostWrites(body, c.keeps)
 	deferred := make(map[*ast.CallExpr]bool)
-	// owned holds, by variable, the resources of the owners assigned to it.
-	owned := make(map[types.Object][]write)
+	// owned holds the resources of the owners assigned to variables.
+	var owned []write
 	own := func(target, value ast.Expr) {
 		variable, resources := c.receives(target, value)
 		_, isName := ast.Unparen(target).(*ast.Ident)
@@ -173,8 +175,8 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object][]t
 		case variable == nil || c.outlives(variable, !isName, body):
 			release(target.Pos(), resources...)
 		default:
-			owned[variable] = append(owned[variable], write{
-				at: target.Pos(), resources: resources, lostAt: lost[target.Pos()],
+			owned = append(owned, write{
+				at: target.Pos(), owner: variable, resources: resources, lostAt: lost[target.Pos()],
 				itself: isName && c.Carries(ast.Unparen(value)) != nil,
 			})
 		}
@@ -211,23 +213,26 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object][]t
 			return true
 		})
 	})
-	for changed := true; changed; { // an owner may be owned in turn
-		changed = false
-		for owner, writes := range owned {
-			if len(released[owner]) > 0 {
-				for _, w := range writes {
-					counts := !w.itself || c.closedAfter(body, owner, w.at)
-					if w.lostAt.IsValid() {
-						counts = c.closedBetween(body, owner, w.at, w.lostAt)
-					}
-					if counts {
-						release(w.at, w.resources...)
-					}
-				}
-				delete(owned, owner)
-				changed = true
-			}
+	closes := func(w write) bool {
+		switch {
+		case len(released[w.owner]) == 0:
+			return false
+		case w.lostAt.IsValid():
+			return c.closedBetween(body, w.owner, w.at, w.lostAt)
 		}
+		return !w.itself || c.closedAfter(body, w.owner, w.at)
+	}
+	// An owner may be owned in turn, and every place found may count for a
+	// write that had none.
+	for before := -1; before != len(owned); {
+		before = len(owned)
+		owned = slices.DeleteFunc(owned, func(w write) bool {
+			counts := closes(w)
+			if counts {
+				release(w.at, w.resources...)
+			}
+			return counts
+		})
 	}
 	return released
 }
@@ -473,14 +478,14 @@ func (c *ResourceLeakCheck) closedAfter(body *ast.BlockStmt, variable types.Obje
 	}
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
-		loop := false
+		runsLater := false
 		switch n.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
-			loop = n.Pos() <= at && at < n.End()
+			runsLater = n.Pos() <= at && at < n.End()
 		case *ast.FuncLit:
-			loop = true
+			runsLater = true
 		}
-		found = found || loop && slices.ContainsFunc(places, func(place token.Pos) bool { return n.Pos() <= place && place < n.End() })
+		found = found || runsLater && slices.ContainsFunc(places, func(place token.Pos) bool { return n.Pos() <= place && place < n.End() })
 		return !found
 	})
 	return found
