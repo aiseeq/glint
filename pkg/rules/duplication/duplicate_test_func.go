@@ -89,9 +89,10 @@ func testFuncCopies(file *core.FileContext, names map[string]string, declared ma
 		return nil
 	}
 	info := typeTestFuncs(file, candidates, names)
+	dotted := slices.ContainsFunc(file.GoAST.Imports, func(spec *ast.ImportSpec) bool { return spec.Name != nil && spec.Name.Name == "." })
 	var copies []testFuncCopy
 	for _, fd := range candidates {
-		if usesOwnPackage(fd, info, declared) {
+		if usesOwnPackage(fd, info, declared, dotted) {
 			continue
 		}
 		normalizer := newFunctionBlockNormalizer(info, fd)
@@ -215,8 +216,40 @@ func typeTestFuncs(file *core.FileContext, funcs []*ast.FuncDecl, names map[stri
 		Implicits: make(map[ast.Node]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
 	config := types.Config{Importer: emptyPackages(names), Error: func(error) {}}
-	_, _ = config.Check(file.GoAST.Name.Name, file.GoFileSet, []*ast.File{alone}, info) // ignored-error: safe — the packages are empty, so every name of theirs is an error; the names of variables and imports are resolved all the same
+	pkg, _ := config.Check(file.GoAST.Name.Name, file.GoFileSet, []*ast.File{alone}, info) // ignored-error: safe — the packages are empty, so every name of theirs is an error; the names of variables and imports are resolved all the same
+	for _, fd := range funcs {
+		resolveLiteralKeys(fd, info, pkg.Scope())
+	}
 	return info
+}
+
+// resolveLiteralKeys resolves the keys go/types leaves out: those of a literal
+// of an unknown type. The type is imported, so a key in lower case is no field
+// of it but a value.
+func resolveLiteralKeys(fd *ast.FuncDecl, info *types.Info, scope *types.Scope) {
+	ast.Inspect(fd.Body, func(node ast.Node) bool {
+		lit, ok := node.(*ast.CompositeLit)
+		if !ok || !hasUnknownType(lit, info) {
+			return true
+		}
+		for _, elt := range lit.Elts {
+			pair, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			if key, ok := pair.Key.(*ast.Ident); ok && !key.IsExported() {
+				if _, obj := scope.Innermost(key.Pos()).LookupParent(key.Name, key.Pos()); obj != nil {
+					info.Uses[key] = obj
+				}
+			}
+		}
+		return true
+	})
+}
+
+func hasUnknownType(lit *ast.CompositeLit, info *types.Info) bool {
+	known := info.TypeOf(lit)
+	return known == nil || known.Underlying() == types.Typ[types.Invalid]
 }
 
 // emptyPackages imports every path as a package without declarations, by the
@@ -255,9 +288,10 @@ func importedPackageNames(ctx *core.GoProjectContext) map[string]string {
 // usesOwnPackage reports a function that names something outside itself, its
 // imports and the language. The name of a field or a method after a dot and a
 // field key of a literal have no object either and are compared as written. A
-// literal of an imported type is a struct or a map, unknown which: its key is a
-// field unless the package declares the name.
-func usesOwnPackage(fd *ast.FuncDecl, info *types.Info, declared map[string]bool) bool {
+// literal of an imported type is a struct or a map, unknown which: its
+// key is a field unless the package declares the name or the file is dotted, it
+// takes the names of an import as its own.
+func usesOwnPackage(fd *ast.FuncDecl, info *types.Info, declared map[string]bool, dotted bool) bool {
 	members := make(map[*ast.Ident]bool)
 	own := false
 	for _, root := range []ast.Node{fd.Type, fd.Body} {
@@ -266,11 +300,10 @@ func usesOwnPackage(fd *ast.FuncDecl, info *types.Info, declared map[string]bool
 			case *ast.SelectorExpr:
 				members[x.Sel] = true
 			case *ast.CompositeLit:
-				known := info.TypeOf(x)
-				unknown := known == nil || known.Underlying() == types.Typ[types.Invalid]
+				unknown := hasUnknownType(x, info)
 				for _, elt := range x.Elts {
 					if pair, ok := elt.(*ast.KeyValueExpr); ok {
-						if key, ok := pair.Key.(*ast.Ident); ok && unknown && !declared[key.Name] {
+						if key, ok := pair.Key.(*ast.Ident); ok && unknown && !dotted && !declared[key.Name] {
 							members[key] = true
 						}
 					}
