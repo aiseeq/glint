@@ -18,9 +18,13 @@ import (
 func init() { rules.Register(NewTestBuildColdGoCacheRule()) }
 
 // TestBuildColdGoCacheRule reports a Go build a test starts after it, or the
-// TestMain of its package, replaced HOME: the build cache is under HOME unless
-// GOCACHE or XDG_CACHE_HOME says otherwise, so such a build compiles the
-// program and its dependencies from nothing on every run.
+// TestMain of its package, replaced HOME with a temporary directory: the build
+// cache is under HOME unless GOCACHE or XDG_CACHE_HOME says otherwise, so such
+// a build compiles the program and its dependencies from nothing on every run.
+//
+// Which command gets which environment is not followed. A test package that
+// names a build cache anywhere, in its files or in the helpers they call, has
+// its author aware of the cache and is left alone.
 type TestBuildColdGoCacheRule struct {
 	rules.GoFileFindingRule
 	*rules.BaseRule
@@ -46,21 +50,25 @@ func (r *TestBuildColdGoCacheRule) AnalyzeGoProject(ctx *core.GoProjectContext) 
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.Name(), err)
 	}
-	a := &coldAnalysis{calls: newSelfExecAnalysis(ctx, decls), found: map[token.Pos]*ast.CallExpr{}, after: map[coldVisit]coldEnv{}}
+	a := &coldAnalysis{calls: newSelfExecAnalysis(ctx, decls), after: map[coldVisit]coldState{}, literals: map[*ast.FuncDecl]map[string]*ast.FuncLit{}}
 	index := a.calls.index
+	reported := map[token.Pos]*ast.CallExpr{}
 	for _, dir := range slices.Sorted(maps.Keys(index.rootsOf)) {
-		roots := index.rootsOf[dir]
-		a.dir = dir
-		a.tests = slices.DeleteFunc(slices.Clone(roots), func(root *selfExecBody) bool { return index.kinds[root] == goTestMain })
+		a.found = map[token.Pos]*ast.CallExpr{}
+		clear(a.after)
+		a.tests = slices.DeleteFunc(slices.Clone(index.rootsOf[dir]), func(root *selfExecBody) bool { return index.kinds[root] == goTestMain })
 		if main := index.mains[dir]; main != nil {
-			a.walk(main, main.decl.Body, coldEnv{})
+			a.walk(main, main.decl.Body, coldState{})
 		} else {
-			a.runTests(coldEnv{})
+			a.runTests(coldState{})
+		}
+		if len(a.found) > 0 && !a.namesCache(dir) {
+			maps.Copy(reported, a.found)
 		}
 	}
 	var out []*core.Violation
-	for _, pos := range slices.Sorted(maps.Keys(a.found)) {
-		call := a.found[pos]
+	for _, pos := range slices.Sorted(maps.Keys(reported)) {
+		call := reported[pos]
 		file, err := ctx.FileForPosition(call.Pos())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", r.Name(), err)
@@ -71,7 +79,7 @@ func (r *TestBuildColdGoCacheRule) AnalyzeGoProject(ctx *core.GoProjectContext) 
 		line := file.LineFor(call)
 		v := r.CreateViolation(file.RelPath, line, "The test starts a Go build after HOME was replaced and names no build cache — the program and its dependencies are compiled from nothing on every run")
 		v.WithCode(file.GetLine(line))
-		v.WithSuggestion("Start the test binary itself as the program (a mode in TestMain), or pass the build GOCACHE of the real HOME")
+		v.WithSuggestion("Start the test binary itself as the program (a mode in TestMain), or pass the build GOCACHE and GOMODCACHE of the real HOME")
 		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b *core.Violation) int {
@@ -80,171 +88,242 @@ func (r *TestBuildColdGoCacheRule) AnalyzeGoProject(ctx *core.GoProjectContext) 
 	return out, nil
 }
 
-// coldEnv is what the code before a point may have done to the environment of
-// the process: each field holds if it does on any path to the point.
-type coldEnv struct {
-	home bool
-	// cache holds with a build cache named, and with code the analysis cannot
-	// read, which may have named one.
-	cache bool
-	// xdg holds with XDG_CACHE_HOME replaced.
-	xdg bool
-}
-
-func (e coldEnv) cold() bool { return e.home && !e.cache }
-
-func (e coldEnv) join(o coldEnv) coldEnv {
-	return coldEnv{home: e.home || o.home, cache: e.cache || o.cache, xdg: e.xdg || o.xdg}
-}
-
-// coldCommand is a Go build held in a variable; cached holds with an
-// environment that may name a build cache.
-type coldCommand struct {
-	call   *ast.CallExpr
-	cached bool
-}
-
-// coldState is the state at a point of a body.
+// coldState is what the code before a point may have done, each field on any
+// path to the point.
 type coldState struct {
-	live     bool
-	env      coldEnv
-	commands map[string]coldCommand
+	// home holds with HOME replaced by a temporary directory.
+	home bool
+	// unknown holds after a call the analysis cannot read, which may have named
+	// a build cache.
+	unknown bool
+	// ended holds where no path reaches the point.
+	ended bool
 }
 
-// coldVisit is a walk of a body. The directory tells apart the walks of a
-// helper that runs the tests: they are of the directory.
+// coldVisit is a walk of a body.
 type coldVisit struct {
-	body *ast.BlockStmt
-	dir  string
-	env  coldEnv
+	body  *ast.BlockStmt
+	state coldState
 }
 
+// coldAnalysis reads the tests of one directory at a time.
 type coldAnalysis struct {
 	calls *selfExecAnalysis
-	// dir and tests are the test package being read.
-	dir   string
 	tests []*selfExecBody
 	found map[token.Pos]*ast.CallExpr
-	// after holds the environment each walked body leaves.
-	after map[coldVisit]coldEnv
+	// after holds the state each walked body leaves.
+	after map[coldVisit]coldState
+	// literals holds, by declaration, the function literals in its variables.
+	literals map[*ast.FuncDecl]map[string]*ast.FuncLit
 }
 
-func (a *coldAnalysis) runTests(env coldEnv) {
+func (a *coldAnalysis) runTests(state coldState) {
 	for _, test := range a.tests {
-		a.walk(test, test.decl.Body, env)
+		a.walk(test, test.decl.Body, state)
 	}
 }
 
 // walk reads block, the body of b or of a function literal in it, and returns
-// the environment it leaves. A recursive call leaves the environment as it is.
-func (a *coldAnalysis) walk(b *selfExecBody, block *ast.BlockStmt, env coldEnv) coldEnv {
-	visit := coldVisit{body: block, env: env}
-	if coldSuiteParam(b.decl) != "" {
-		visit.dir = a.dir
-	}
+// the state it leaves. A recursive call leaves the state as it is.
+func (a *coldAnalysis) walk(b *selfExecBody, block *ast.BlockStmt, state coldState) coldState {
+	visit := coldVisit{body: block, state: state}
 	if after, ok := a.after[visit]; ok {
 		return after
 	}
-	a.after[visit] = env
-	f := &coldFlow{a: a, body: b, literals: coldLiterals(block)}
-	edges := (&patternkit.FlowWalker[coldState, struct{}]{Rule: f}).Walk(block, coldState{live: true, env: env}, struct{}{})
+	a.after[visit] = state
+	f := &coldFlow{a: a, body: b, returned: coldState{ended: true}}
+	edges := (&patternkit.FlowWalker[coldState, struct{}]{Rule: f}).Walk(block, state, struct{}{})
 	end := f.JoinStates(edges.Next, f.returned)
-	// A command that is not run here is run by a function it was passed to.
-	for _, name := range slices.Sorted(maps.Keys(end.commands)) {
-		a.report(end.commands[name], end.env)
-	}
-	a.after[visit] = end.env
-	return end.env
+	a.after[visit] = end
+	return end
 }
 
-func (a *coldAnalysis) report(cmd coldCommand, env coldEnv) {
-	if env.cold() && !cmd.cached {
-		a.found[cmd.call.Pos()] = cmd.call
-	}
-}
-
-// coldSuiteParam is the name of the *testing.M parameter of a function.
-func coldSuiteParam(decl *ast.FuncDecl) string {
-	if decl.Type.Params == nil {
-		return ""
-	}
-	for _, field := range decl.Type.Params.List {
-		star, ok := field.Type.(*ast.StarExpr)
-		if !ok || len(field.Names) != 1 {
+// namesCache reports a build cache named in the test files of a directory or
+// in a function they call or pass on, directly or through others.
+func (a *coldAnalysis) namesCache(dir string) bool {
+	var queue []*selfExecBody
+	files := map[*ast.File]bool{}
+	for _, b := range a.calls.bodies {
+		if b.tests == nil || b.tests.dir != dir {
 			continue
 		}
-		if sel, ok := star.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "M" {
-			return field.Names[0].Name
-		}
-	}
-	return ""
-}
-
-// coldLiterals are the function literals a body holds in variables.
-func coldLiterals(block *ast.BlockStmt) map[string]*ast.FuncLit {
-	literals := map[string]*ast.FuncLit{}
-	ast.Inspect(block, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+		queue = append(queue, b)
+		if !files[b.file] && coldNames(b, b.file) {
 			return true
 		}
-		for i, rhs := range assign.Rhs {
-			id, isIdent := assign.Lhs[i].(*ast.Ident)
-			lit, isLit := rhs.(*ast.FuncLit)
-			if isIdent && isLit {
-				literals[id.Name] = lit
+		files[b.file] = true
+	}
+	seen := map[*selfExecBody]bool{}
+	for len(queue) > 0 {
+		b := queue[0]
+		queue = queue[1:]
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		// Code that is not of a test names variables for other purposes too.
+		if b.file == nil && coldSetsEnv(b.decl.Body) && coldNames(b, b.decl.Body) {
+			return true
+		}
+		ast.Inspect(b.decl.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				queue = append(queue, a.calls.resolve(b, x)...)
+			case *ast.Ident:
+				queue = append(queue, a.reference(b, x)...)
+			case *ast.SelectorExpr:
+				queue = append(queue, a.reference(b, x)...)
+			}
+			return true
+		})
+	}
+	return false
+}
+
+// reference returns the function a name stands for, called or not.
+func (a *coldAnalysis) reference(b *selfExecBody, name ast.Expr) []*selfExecBody {
+	if sel, ok := name.(*ast.SelectorExpr); ok && b.file != nil {
+		id, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		if _, ok := a.calls.index.importPath(b.file, id.Name); !ok {
+			return nil // a field or a method, known by its name alone
+		}
+	}
+	return a.calls.resolve(b, &ast.CallExpr{Fun: name})
+}
+
+// coldSetsEnv reports a body that sets variables of the process or of a
+// command.
+func coldSetsEnv(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			found = found || x.Sel.Name == "Setenv" || x.Sel.Name == "Env" || x.Sel.Name == "Environ"
+		case *ast.BasicLit:
+			found = found || strings.HasPrefix(strings.Trim(x.Value, "\"`"), "GOCACHE=")
+		}
+		return !found
+	})
+	return found
+}
+
+// coldNames reports a string of the node that names a build cache: GOCACHE, or
+// XDG_CACHE_HOME other than replaced by a temporary directory.
+func coldNames(b *selfExecBody, node ast.Node) bool {
+	found := false
+	decl := b.decl
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			decl = x
+		case *ast.CallExpr:
+			sel, ok := x.Fun.(*ast.SelectorExpr)
+			if !ok || len(x.Args) == 0 {
+				break
+			}
+			name, _ := patternkit.LiteralText(x.Args[0])
+			if name != "XDG_CACHE_HOME" {
+				break
+			}
+			if sel.Sel.Name == "Unsetenv" || sel.Sel.Name == "Setenv" && len(x.Args) == 2 && coldTemporary(decl, x.Args[1], 0) {
+				return false
+			}
+		case *ast.BasicLit:
+			text := strings.Trim(x.Value, "\"`")
+			for _, name := range []string{"GOCACHE", "XDG_CACHE_HOME"} {
+				found = found || text == name || strings.HasPrefix(text, name+"=")
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// coldTemporary reports a path that is a temporary directory or is in one, as
+// the function shows it: a literal, a result of TempDir or MkdirTemp, a path
+// joined to one, or a variable every assignment of which is one.
+func coldTemporary(decl *ast.FuncDecl, path ast.Expr, depth int) bool {
+	if depth > 5 {
+		return false
+	}
+	switch x := ast.Unparen(path).(type) {
+	case *ast.BasicLit:
+		text, ok := patternkit.LiteralText(x)
+		return ok && text != ""
+	case *ast.BinaryExpr:
+		return coldTemporary(decl, x.X, depth+1)
+	case *ast.CallExpr:
+		sel, ok := x.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		switch sel.Sel.Name {
+		case "TempDir", "MkdirTemp":
+			return true
+		case "Join":
+			return len(x.Args) > 0 && coldTemporary(decl, x.Args[0], depth+1)
+		}
+	case *ast.Ident:
+		values := coldAssigned(decl, x)
+		return len(values) > 0 && !slices.ContainsFunc(values, func(value ast.Expr) bool { return !coldTemporary(decl, value, depth+1) })
+	}
+	return false
+}
+
+// coldAssigned returns what the function assigns to a variable; a variable of
+// the same name whose scope the use is not in is another one.
+func coldAssigned(decl *ast.FuncDecl, use *ast.Ident) []ast.Expr {
+	var values []ast.Expr
+	var stack []ast.Node
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || assign.Tok == token.DEFINE && len(stack) > 1 && !patternkit.ContainsNode(stack[len(stack)-2], use) {
+			return true
+		}
+		for i, lhs := range assign.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && id.Name == use.Name {
+				values = append(values, assign.Rhs[min(i, len(assign.Rhs)-1)])
 			}
 		}
 		return true
 	})
-	return literals
+	return values
 }
 
 // coldFlow reads one body.
 type coldFlow struct {
 	a        *coldAnalysis
 	body     *selfExecBody
-	literals map[string]*ast.FuncLit
 	returned coldState
 }
 
 // CloneState copies the state for a branch.
-func (*coldFlow) CloneState(s coldState) coldState {
-	s.commands = maps.Clone(s.commands)
-	return s
-}
+func (*coldFlow) CloneState(s coldState) coldState { return s }
 
 // JoinStates joins two paths to a point.
-func (f *coldFlow) JoinStates(a, b coldState) coldState {
-	if !a.live {
+func (*coldFlow) JoinStates(a, b coldState) coldState {
+	if a.ended {
 		return b
 	}
-	if !b.live {
+	if b.ended {
 		return a
 	}
-	joined := f.CloneState(a)
-	joined.env = a.env.join(b.env)
-	for name, cmd := range b.commands {
-		if other, ok := joined.commands[name]; ok {
-			cmd.cached = cmd.cached || other.cached
-		}
-		joined.hold(name, cmd)
-	}
-	return joined
-}
-
-func (s *coldState) hold(name string, cmd coldCommand) {
-	if s.commands == nil {
-		s.commands = map[string]coldCommand{}
-	}
-	s.commands[name] = cmd
+	return coldState{home: a.home || b.home, unknown: a.unknown || b.unknown}
 }
 
 // LiveState reports a point some path reaches.
-func (*coldFlow) LiveState(s coldState) bool { return s.live }
+func (*coldFlow) LiveState(s coldState) bool { return !s.ended }
 
 // DeadState is the state after a branch that ended.
-func (*coldFlow) DeadState() coldState { return coldState{} }
+func (*coldFlow) DeadState() coldState { return coldState{ended: true} }
 
 // EnterScope keeps the state: names are not told apart by scope.
 func (*coldFlow) EnterScope(_ patternkit.FlowScopeKind, _ ast.Node, c struct{}, s coldState) (struct{}, coldState) {
@@ -254,12 +333,10 @@ func (*coldFlow) EnterScope(_ patternkit.FlowScopeKind, _ ast.Node, c struct{}, 
 // LeaveScope keeps the state.
 func (*coldFlow) LeaveScope(patternkit.FlowScopeKind, struct{}, *patternkit.FlowEdges[coldState]) {}
 
-// IfCondition reads the condition. One that asks about GOCACHE has a branch
-// where the cache is named already.
+// IfCondition reads the condition.
 func (f *coldFlow) IfCondition(stmt *ast.IfStmt, s coldState, _ struct{}) (coldState, coldState) {
 	s = f.read(stmt.Cond, s)
-	s.env.cache = s.env.cache || coldNamesCache(stmt.Cond)
-	return f.CloneState(s), f.CloneState(s)
+	return s, s
 }
 
 // FlowExpr reads an expression.
@@ -291,124 +368,42 @@ func (f *coldFlow) SimpleStmt(stmt ast.Stmt, s coldState, _ struct{}) (coldState
 	switch x := stmt.(type) {
 	case nil:
 		return s, false
-	case *ast.AssignStmt:
-		return f.assign(x, s), false
-	case *ast.ReturnStmt:
-		for _, result := range x.Results {
-			// The caller may still set the environment of a returned command.
-			if call, ok := result.(*ast.CallExpr); ok && f.isBuild(call) {
-				continue
-			}
-			if id, ok := result.(*ast.Ident); ok {
-				delete(s.commands, id.Name)
-			}
-			s = f.read(result, s)
+	case *ast.DeferStmt:
+		// The deferred call is made at the end; what it is given, and the
+		// function it calls when a call returns that, are read here.
+		s = f.read(x.Call.Fun, s)
+		for _, arg := range x.Call.Args {
+			s = f.read(arg, s)
 		}
-		f.returned = f.JoinStates(f.returned, f.CloneState(s))
-		return coldState{}, true
+		return s, false
+	case *ast.ReturnStmt:
+		f.returned = f.JoinStates(f.returned, f.read(stmt, s))
+		return f.DeadState(), true
+	case *ast.ExprStmt:
+		s = f.read(stmt, s)
+		if call, ok := x.X.(*ast.CallExpr); ok && f.ends(call) {
+			return f.DeadState(), true
+		}
+		return s, false
 	}
 	return f.read(stmt, s), false
 }
 
-func (f *coldFlow) assign(assign *ast.AssignStmt, s coldState) coldState {
-	for i, rhs := range assign.Rhs {
-		if len(assign.Lhs) == len(assign.Rhs) {
-			switch lhs := assign.Lhs[i].(type) {
-			case *ast.Ident:
-				if call, ok := rhs.(*ast.CallExpr); ok && f.isBuild(call) {
-					s.hold(lhs.Name, coldCommand{call: call})
-					continue
-				}
-			case *ast.SelectorExpr:
-				id, ok := lhs.X.(*ast.Ident)
-				if !ok || lhs.Sel.Name != "Env" {
-					break
-				}
-				if cmd, ok := s.commands[id.Name]; ok {
-					cmd.cached = f.mayNameCache(rhs, id.Name, cmd.cached, s.env)
-					s.commands[id.Name] = cmd
-				}
-			}
-		}
-		s = f.read(rhs, s)
-	}
-	return s
-}
-
-// mayNameCache reports an environment of the command cmd that may give the
-// build a cache. One made of anything but the environment of the process and
-// "NAME=value" strings may.
-func (f *coldFlow) mayNameCache(env ast.Expr, cmd string, before bool, process coldEnv) bool {
-	switch x := ast.Unparen(env).(type) {
+// ends reports a call that does not return: of os.Exit, panic, or a method that
+// skips or fails the test at once.
+func (f *coldFlow) ends(call *ast.CallExpr) bool {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name == "panic"
 	case *ast.SelectorExpr:
-		id, ok := x.X.(*ast.Ident)
-		return !ok || id.Name != cmd || x.Sel.Name != "Env" || before
-	case *ast.CompositeLit:
-		return f.entriesNameCache(x.Elts, false, process)
-	case *ast.CallExpr:
-		if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "append" && len(x.Args) > 0 && x.Ellipsis == token.NoPos {
-			return f.entriesNameCache(x.Args[1:], f.mayNameCache(x.Args[0], cmd, before, process), process)
-		}
-		sel, ok := x.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Environ" {
-			return true
-		}
-		id, ok := sel.X.(*ast.Ident)
-		return !ok || id.Name != cmd && !selfExecPackageMember(f.body, sel, "os")
-	}
-	return true
-}
-
-// entriesNameCache applies "NAME=value" entries in order: the last one wins.
-func (f *coldFlow) entriesNameCache(entries []ast.Expr, cached bool, process coldEnv) bool {
-	for _, entry := range entries {
-		text, literal := patternkit.LiteralText(entry)
-		var value ast.Expr
-		if !literal {
-			sum, ok := entry.(*ast.BinaryExpr)
-			if !ok {
-				return true
-			}
-			for {
-				left, ok := sum.X.(*ast.BinaryExpr)
-				if !ok {
-					break
-				}
-				sum = left
-			}
-			if text, ok = patternkit.LiteralText(sum.X); !ok {
-				return true
-			}
-			value = sum.Y
-		}
-		name, rest, _ := strings.Cut(text, "=")
-		switch name {
-		case "GOCACHE":
-			cached = !literal || rest != ""
-		case "XDG_CACHE_HOME", "HOME":
-			// A path from a variable may be the real one; the variable of the
-			// process is not, once it was replaced.
-			replaced := name == "HOME" || process.xdg
-			if !literal && (!replaced || !f.readsVariable(value, name)) {
-				cached = true
-			}
+		switch fun.Sel.Name {
+		case "Exit":
+			return selfExecPackageMember(f.body, fun, "os")
+		case "Skip", "Skipf", "SkipNow", "Fatal", "Fatalf", "FailNow":
+			return isTestingHandle(fun.X) || selfExecPackageMember(f.body, fun, "log")
 		}
 	}
-	return cached
-}
-
-// readsVariable reports os.Getenv(name).
-func (f *coldFlow) readsVariable(expr ast.Expr, name string) bool {
-	call, ok := expr.(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Getenv" || !selfExecPackageMember(f.body, sel, "os") {
-		return false
-	}
-	arg, ok := patternkit.LiteralText(call.Args[0])
-	return ok && arg == name
+	return false
 }
 
 // isBuild reports exec.Command("go", "build", …) and the like.
@@ -424,24 +419,21 @@ func (f *coldFlow) isBuild(call *ast.CallExpr) bool {
 	if len(args) < 2 {
 		return false
 	}
-	name, _ := patternkit.LiteralText(args[0])
+	name, _ := selfExecString(f.body, args[0])
 	sub, _ := patternkit.LiteralText(args[1])
 	return name == "go" && (sub == "build" || sub == "run" || sub == "test")
 }
 
 // read applies the calls of a node, each after its arguments. A function
-// literal is read where it is called.
+// literal is read where it is called or passed to a call.
 func (f *coldFlow) read(node ast.Node, s coldState) coldState {
-	if node == nil {
-		return s
-	}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			if inner, ok := x.Fun.(*ast.SelectorExpr); ok {
-				s = f.read(inner.X, s)
+			if _, literal := x.Fun.(*ast.FuncLit); !literal {
+				s = f.read(x.Fun, s)
 			}
 			for _, arg := range x.Args {
 				s = f.read(arg, s)
@@ -454,161 +446,222 @@ func (f *coldFlow) read(node ast.Node, s coldState) coldState {
 	return s
 }
 
+// call applies a call. A body that ends the process or the test leaves the
+// state of the call: the walk of the caller goes on for its other paths.
 func (f *coldFlow) call(call *ast.CallExpr, s coldState) coldState {
 	if f.isBuild(call) {
-		f.a.report(coldCommand{call: call}, s.env)
+		if s.home && !s.unknown && !f.givenHome(call) {
+			f.a.found[call.Pos()] = call
+		}
 		return s
 	}
 	switch fun := call.Fun.(type) {
 	case *ast.FuncLit:
-		s.env = f.a.walk(f.body, fun.Body, s.env)
-		return s
+		return f.enter(f.body, fun.Body, s)
 	case *ast.Ident:
-		if lit := f.literals[fun.Name]; lit != nil {
-			s.env = f.a.walk(f.body, lit.Body, s.env)
-			return s
+		if lit := f.literal(fun.Name); lit != nil {
+			return f.enter(f.body, lit.Body, s)
 		}
 	case *ast.SelectorExpr:
-		if f.method(call, fun, &s) {
-			return s
+		if after, ok := f.known(call, fun, s); ok {
+			return after
 		}
 	}
+	after := s
 	callees := f.a.calls.resolve(f.body, call)
-	if len(callees) == 0 {
-		s.env.cache = s.env.cache || f.unknownHelper(call)
-		return s
-	}
-	after := s.env
 	for _, callee := range callees {
-		env := f.a.walk(callee, callee.decl.Body, s.env)
+		end := f.enter(callee, callee.decl.Body, s)
 		if len(callees) > 1 {
-			env.home = s.env.home // one of several methods of the name
+			end.home = s.home // one of several methods of the name
 		}
-		after = after.join(env)
-		for name, cmd := range s.commands {
-			if coldPasses(call, name) && coldNamesCache(callee.decl.Body) {
-				cmd.cached = true
-				s.commands[name] = cmd
-			}
+		after = f.JoinStates(after, end)
+	}
+	if len(callees) == 0 {
+		after.unknown = s.unknown || f.unread(call)
+	}
+	for _, arg := range call.Args {
+		if lit := f.function(arg); lit != nil {
+			after = f.JoinStates(after, f.enter(f.body, lit.Body, after))
 		}
 	}
-	s.env = after
+	return after
+}
+
+func (f *coldFlow) enter(b *selfExecBody, block *ast.BlockStmt, s coldState) coldState {
+	if end := f.a.walk(b, block, s); !end.ended {
+		return end
+	}
 	return s
 }
 
-// method applies a call of a method or of a package function that the rule
+// literal returns the function literal the declaration around the body holds
+// in a variable.
+func (f *coldFlow) literal(name string) *ast.FuncLit {
+	literals, ok := f.a.literals[f.body.decl]
+	if !ok {
+		literals = map[string]*ast.FuncLit{}
+		ast.Inspect(f.body.decl.Body, func(n ast.Node) bool {
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok || len(assign.Lhs) != len(assign.Rhs) {
+				return true
+			}
+			for i, rhs := range assign.Rhs {
+				id, isIdent := assign.Lhs[i].(*ast.Ident)
+				lit, isLit := rhs.(*ast.FuncLit)
+				if isIdent && isLit {
+					literals[id.Name] = lit
+				}
+			}
+			return true
+		})
+		f.a.literals[f.body.decl] = literals
+	}
+	return literals[name]
+}
+
+func (f *coldFlow) function(arg ast.Expr) *ast.FuncLit {
+	switch x := arg.(type) {
+	case *ast.FuncLit:
+		return x
+	case *ast.Ident:
+		return f.literal(x.Name)
+	}
+	return nil
+}
+
+// known applies a call of a method or of a package function that the rule
 // knows by name, and reports whether it was one.
-func (f *coldFlow) method(call *ast.CallExpr, sel *ast.SelectorExpr, s *coldState) bool {
-	receiver, _ := sel.X.(*ast.Ident)
-	switch sel.Sel.Name {
-	case "Setenv":
-		if len(call.Args) != 2 || !selfExecPackageMember(f.body, sel, "os") && !isTestingHandle(sel.X) {
+func (f *coldFlow) known(call *ast.CallExpr, sel *ast.SelectorExpr, s coldState) (coldState, bool) {
+	testing := isTestingHandle(sel.X)
+	switch {
+	case sel.Sel.Name == "Setenv" && len(call.Args) == 2 && (testing || selfExecPackageMember(f.body, sel, "os")):
+		name, ok := selfExecString(f.body, call.Args[0])
+		if !ok {
+			s.unknown = true
+		} else if name == "HOME" {
+			s.home = coldTemporary(f.body.decl, call.Args[1], 0)
+		}
+		return s, true
+	case sel.Sel.Name == "Run" && len(call.Args) == 0 && f.isSuite(sel.X):
+		f.a.runTests(s)
+		return s, true
+	case sel.Sel.Name == "Run" && len(call.Args) == 2 && testing:
+		// What a subtest does to the environment through its t ends with it.
+		if lit := f.function(call.Args[1]); lit != nil {
+			f.enter(f.body, lit.Body, s)
+			return s, true
+		}
+		for _, callee := range f.a.reference(f.body, call.Args[1]) {
+			f.enter(callee, callee.decl.Body, s)
+		}
+		return s, true
+	}
+	return s, false
+}
+
+// isSuite reports the *testing.M parameter of the function.
+func (f *coldFlow) isSuite(expr ast.Expr) bool {
+	id, ok := expr.(*ast.Ident)
+	if !ok || f.body.decl.Type.Params == nil {
+		return false
+	}
+	return slices.ContainsFunc(f.body.decl.Type.Params.List, func(field *ast.Field) bool {
+		star, ok := field.Type.(*ast.StarExpr)
+		if !ok || !slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return name.Name == id.Name }) {
 			return false
 		}
-		f.setenv(call, &s.env)
-		return true
-	case "Run":
-		if receiver != nil && len(call.Args) == 0 && receiver.Name == coldSuiteParam(f.body.decl) {
-			f.a.runTests(s.env)
-			return true
-		}
-		if len(call.Args) == 2 && isTestingHandle(sel.X) {
-			f.subtest(call.Args[1], s.env)
-			return true
-		}
-	}
-	if receiver == nil {
-		return false
-	}
-	cmd, ok := s.commands[receiver.Name]
-	if !ok {
-		return false
-	}
-	switch sel.Sel.Name {
-	case "Run", "Start", "Output", "CombinedOutput":
-		f.a.report(cmd, s.env)
-		delete(s.commands, receiver.Name)
-	}
-	return true
+		sel, ok := star.X.(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "M"
+	})
 }
 
-func (f *coldFlow) setenv(call *ast.CallExpr, env *coldEnv) {
-	name, ok := selfExecString(f.body, call.Args[0])
-	if !ok {
-		env.cache = true
-		return
+// givenHome reports a build whose environment is written with HOME=…, which may
+// be the real one: where the function sets it, or in a function it passes the
+// command to.
+func (f *coldFlow) givenHome(build *ast.CallExpr) bool {
+	command := ""
+	isCommand := func(expr ast.Expr) bool {
+		id, ok := expr.(*ast.Ident)
+		return expr == build || ok && id.Name == command
 	}
-	switch name {
-	case "HOME":
-		env.home = true
-	case "XDG_CACHE_HOME":
-		env.xdg = true
-	case "GOCACHE":
-		value, literal := patternkit.LiteralText(call.Args[1])
-		env.cache = !literal || value != ""
-	}
+	given := false
+	ast.Inspect(f.body.decl.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				value := x.Rhs[min(i, len(x.Rhs)-1)]
+				switch target := lhs.(type) {
+				case *ast.Ident:
+					if value == build {
+						command = target.Name
+					}
+				case *ast.SelectorExpr:
+					given = given || target.Sel.Name == "Env" && isCommand(target.X) && f.writesHome(f.body, value, 0)
+				}
+			}
+		case *ast.CallExpr:
+			if slices.ContainsFunc(x.Args, isCommand) {
+				given = given || f.writesHome(f.body, &ast.CallExpr{Fun: x.Fun}, 0)
+			}
+		}
+		return !given
+	})
+	return given
 }
 
-// subtest reads the function of a t.Run; what it does to the environment
-// through its own t ends with it.
-func (f *coldFlow) subtest(fn ast.Expr, env coldEnv) {
-	switch x := fn.(type) {
-	case *ast.FuncLit:
-		f.a.walk(f.body, x.Body, env)
-	case *ast.Ident:
-		if lit := f.literals[x.Name]; lit != nil {
-			f.a.walk(f.body, lit.Body, env)
-			return
-		}
-		for _, callee := range f.a.calls.resolve(f.body, &ast.CallExpr{Fun: x}) {
-			f.a.walk(callee, callee.decl.Body, env)
-		}
+// writesHome reports HOME=… in a node, in what the variables in it were
+// assigned, or in a function it calls.
+func (f *coldFlow) writesHome(b *selfExecBody, node ast.Node, depth int) bool {
+	if depth > 3 {
+		return false
 	}
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.BasicLit:
+			found = found || strings.HasPrefix(strings.Trim(x.Value, "\"`"), "HOME=")
+		case *ast.Ident:
+			if expr, ok := node.(ast.Expr); ok && !found {
+				found = slices.ContainsFunc(coldAssigned(b.decl, x), func(value ast.Expr) bool {
+					return value != expr && f.writesHome(b, value, depth+1)
+				})
+			}
+		case *ast.CallExpr:
+			for _, callee := range f.a.calls.resolve(b, x) {
+				found = found || f.writesHome(callee, callee.decl.Body, depth+1)
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // coldNeutral are the modules whose functions do not touch the environment.
 var coldNeutral = []string{"github.com/stretchr/testify/", "github.com/google/go-cmp/", "golang.org/x/"}
 
-// unknownHelper reports a call from a test file of a function the analysis
-// has no body of and that may name a build cache: one of another module, or
-// one the test package does not declare.
-func (f *coldFlow) unknownHelper(call *ast.CallExpr) bool {
-	if f.body.file == nil {
-		return false
-	}
-	switch fun := call.Fun.(type) {
+// unread reports a call of a function the analysis has no body of and that may
+// name a build cache: one of another module, called from a test file or made
+// for tests by its path, or one a test package calls and does not declare.
+func (f *coldFlow) unread(call *ast.CallExpr) bool {
+	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		return types.Universe.Lookup(fun.Name) == nil && !f.body.tests.types[fun.Name] && !f.body.declaresAt(fun.Name, fun.Pos())
+		return f.body.file != nil && types.Universe.Lookup(fun.Name) == nil && !f.body.tests.types[fun.Name] && !f.body.tests.vars[fun.Name] && !f.body.declaresAt(fun.Name, fun.Pos())
 	case *ast.SelectorExpr:
-		id, ok := fun.X.(*ast.Ident)
-		if !ok || f.body.declaresAt(id.Name, id.Pos()) {
-			return false
+		var path string
+		if f.body.info != nil {
+			if fn, ok := f.body.info.Uses[fun.Sel].(*types.Func); ok && fn.Pkg() != nil {
+				path = fn.Pkg().Path()
+			}
+			if !strings.Contains(path, "test") {
+				return false
+			}
+		} else if id, ok := fun.X.(*ast.Ident); ok && !f.body.declaresAt(id.Name, id.Pos()) {
+			path, _ = f.a.calls.index.importPath(f.body.file, id.Name)
 		}
-		path, _ := f.a.calls.index.importPath(f.body.file, id.Name)
 		if host, _, _ := strings.Cut(path, "/"); !strings.Contains(host, ".") {
 			return false
 		}
 		return !slices.ContainsFunc(coldNeutral, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
 	}
 	return false
-}
-
-// coldPasses reports a call that is given the variable name.
-func coldPasses(call *ast.CallExpr, name string) bool {
-	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
-		id, ok := arg.(*ast.Ident)
-		return ok && id.Name == name
-	})
-}
-
-// coldNamesCache reports a node that mentions GOCACHE in a string.
-func coldNamesCache(node ast.Node) bool {
-	found := false
-	ast.Inspect(node, func(n ast.Node) bool {
-		if lit, ok := n.(*ast.BasicLit); ok && strings.Contains(lit.Value, "GOCACHE") {
-			found = true
-		}
-		return !found
-	})
-	return found
 }

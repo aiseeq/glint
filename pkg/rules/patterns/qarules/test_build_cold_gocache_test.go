@@ -14,6 +14,12 @@ func TestBuildColdGoCache(t *testing.T) {
 import ("testing"; "os"; "os/exec")
 var _ = os.Environ
 `
+	const isolateSource = `package isolate
+import ("fmt"; "os")
+func Pin() { os.Setenv("GOCACHE", "/cache") }
+func Each() { for _, f := range []func(){Pin} { f() } }
+func Print() { fmt.Println("GOCACHE") }
+`
 	cases := map[string]map[string]string{
 		"main": {"sample_test.go": imports + `
 func TestMain(m *testing.M) { os.Setenv("HOME", "/tmp/home"); os.Exit(m.Run()) }
@@ -79,6 +85,159 @@ func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Comman
 func goBuild() *exec.Cmd { cmd := exec.Command("go", "build", "."); return cmd }
 func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := goBuild(); cmd.Env = append(os.Environ(), "GOCACHE=/cache"); _ = cmd.Run() }
 `},
+		"context command": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); _ = exec.CommandContext(t.Context(), "go", "build", ".").Run() }
+`},
+		"helper called by two tests": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func isolate(t *testing.T) { t.Setenv("HOME", t.TempDir()) }
+func TestFirst(t *testing.T) { isolate(t) }
+func TestBuild(t *testing.T) { isolate(t); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"helper returns early": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func isolate(t *testing.T, on bool) { if on { t.Setenv("HOME", t.TempDir()); return }; panic("off") }
+func TestBuild(t *testing.T) { isolate(t, true); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"literal called at once": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { func() { t.Setenv("HOME", t.TempDir()) }(); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"literal passed to a call": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "sync")
+var once sync.Once
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); once.Do(func() { _ = exec.Command("go", "build", ".").Run() }) }
+`},
+		"closure of the test in a subtest": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { build := func() { _ = exec.Command("go", "build", ".").Run() }; t.Setenv("HOME", t.TempDir()); t.Run("x", func(t *testing.T) { build() }) }
+`},
+		"home from a variable": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os"; "path/filepath")
+func TestMain(m *testing.M) { home, _ := os.MkdirTemp("", "home-"); os.Setenv("HOME", filepath.Join(home, "x")); os.Exit(m.Run()) }
+func TestBuild(t *testing.T) { _ = exec.Command("go", "build", ".").Run() }
+`},
+		"cache named in another function of the program": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "example.com/rulestest/isolate")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); isolate.Print(); _ = exec.Command("go", "build", ".").Run() }
+`,
+			"isolate/isolate.go": isolateSource,
+		},
+		"real xdg kept": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestMain(m *testing.M) { cache, _ := os.UserCacheDir(); os.Setenv("XDG_CACHE_HOME", cache); os.Setenv("HOME", "/tmp/home"); os.Exit(m.Run()) }
+func TestBuild(t *testing.T) { _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home put back": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { old := os.Getenv("HOME"); os.Setenv("HOME", t.TempDir()); os.Setenv("HOME", old); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home put back at the end": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { old := os.Getenv("HOME"); defer os.Setenv("HOME", old); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"child mode ends": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestMain(m *testing.M) { if os.Getenv("CHILD") == "1" { os.Setenv("HOME", "/tmp/home"); os.Exit(0) }; os.Exit(m.Run()) }
+func TestBuild(t *testing.T) { _ = exec.Command("go", "build", ".").Run() }
+`},
+		"skipped branch": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { if testing.Short() { t.Setenv("HOME", t.TempDir()); t.Skip() }; _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home of a subtest": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { t.Run("x", func(t *testing.T) { t.Setenv("HOME", t.TempDir()) }); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"cache in a table of functions": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { for _, tc := range []struct{ setup func(t *testing.T) }{{func(t *testing.T) { t.Setenv("GOCACHE", "/cache") }}} { t.Setenv("HOME", t.TempDir()); tc.setup(t); _ = exec.Command("go", "build", ".").Run() } }
+`},
+		"cache by a function passed on": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "example.com/rulestest/isolate")
+func apply(f func()) { f() }
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); apply(isolate.Pin); _ = exec.Command("go", "build", ".").Run() }
+`,
+			"isolate/isolate.go": isolateSource,
+		},
+		"cache of a command passed to a helper": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func run(cmd *exec.Cmd, home string) { cmd.Env = append(os.Environ(), "HOME="+home); _ = cmd.Run() }
+func TestBuild(t *testing.T) { real := os.Getenv("HOME"); t.Setenv("HOME", t.TempDir()); run(exec.Command("go", "build", "."), real) }
+`},
+		"method of several types": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+type a struct{}
+type b struct{}
+func (a) set(t *testing.T) { t.Setenv("HOME", t.TempDir()) }
+func (b) set(t *testing.T) {}
+type setter interface{ set(*testing.T) }
+func all() []setter { return []setter{b{}} }
+func TestBuild(t *testing.T) { for _, s := range all() { s.set(t) }; _ = exec.Command("go", "build", ".").Run() }
+`},
+		"xdg unset": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); os.Unsetenv("XDG_CACHE_HOME"); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home under a temporary directory": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()+"/home"); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"conversion between": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+type kind string
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); t.Log(kind("x")); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"package variable called": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+var hook = func() {}
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); hook(); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home replaced at the end": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { defer func() { os.Setenv("HOME", "/tmp/home") }(); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home replaced only when absent": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { home := os.Getenv("HOME"); if home == "" { home = t.TempDir() }; t.Setenv("HOME", home); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"cache by a function in a list": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "example.com/rulestest/isolate")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); isolate.Each(); _ = exec.Command("go", "build", ".").Run() }
+`,
+			"isolate/isolate.go": isolateSource,
+		},
+		"suite run by a shared helper": {
+			"suite/suite.go": `package suite
+import ("os"; "testing")
+func Run(m *testing.M) { os.Setenv("HOME", "/tmp/home"); os.Exit(m.Run()) }
+`,
+			"a/a_test.go": `package a
+import ("testing"; "example.com/rulestest/suite")
+func TestMain(m *testing.M) { suite.Run(m) }
+func TestNothing(t *testing.T) {}
+`,
+			"b/b_test.go": `package b
+import ("testing"; "os/exec"; "example.com/rulestest/suite")
+func TestMain(m *testing.M) { suite.Run(m) }
+func TestBuild(t *testing.T) { _ = exec.Command("go", "build", ".").Run() }
+`,
+		},
+		"home of another command": {"sample_test.go": imports + `
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); build := exec.Command("go", "build", "."); build.Env = append(os.Environ(), "GOPROXY=off"); _ = build.Run(); run := exec.Command("./tool"); run.Env = append(os.Environ(), "HOME="+t.TempDir()); _ = run.Run() }
+`},
+		"name used twice": {"sample_test.go": imports + `
+func TestMain(m *testing.M) { if dir := os.Getenv("CHILD"); dir != "" { os.Exit(m.Run()) }; dir, _ := os.MkdirTemp("", "home-"); os.Setenv("HOME", dir); os.Exit(m.Run()) }
+func TestBuild(t *testing.T) { _ = exec.Command("go", "build", ".").Run() }
+`},
+		"real home through a variable": {"sample_test.go": imports + `
+func TestBuild(t *testing.T) { real := os.Getenv("HOME"); t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); env := append(os.Environ(), "HOME="+real); cmd.Env = env; _ = cmd.Run() }
+`},
+		"real home by a function": {"sample_test.go": imports + `
+func clean(home string) []string { return []string{"HOME=" + home} }
+func TestBuild(t *testing.T) { real := os.Getenv("HOME"); t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd.Env = clean(real); _ = cmd.Run() }
+`},
 		"cache in main helper": {"sample_test.go": imports + `
 func setup() { os.Setenv("HOME", "/tmp/home"); os.Setenv("GOCACHE", "/cache") }
 func TestMain(m *testing.M) { setup(); os.Exit(m.Run()) }
@@ -138,10 +297,73 @@ func TestBuild(t *testing.T) { cmd := exec.Command("other"); cmd.Env = append(os
 	rule, ok := rules.Get("test-build-cold-gocache")
 	require.True(t, ok, "rule registered")
 	found := rulestest.RunRuleOnCases(t, rule, nil, cases)
-	for _, name := range []string{"main", "helper and subtest", "test setenv", "temporary xdg", "main calls suite in helper", "cache after build", "temporary xdg in command", "empty cache", "changed xdg passed to command", "assertions between", "build in closure", "command run by helper"} {
+	for _, name := range []string{
+		"main",
+		"home of another command",
+		"name used twice",
+		"xdg unset",
+		"home under a temporary directory",
+		"conversion between",
+		"package variable called",
+		"suite run by a shared helper",
+		"helper and subtest",
+		"test setenv",
+		"temporary xdg",
+		"main calls suite in helper",
+		"assertions between",
+		"build in closure",
+		"command run by helper",
+		"context command",
+		"helper called by two tests",
+		"helper returns early",
+		"literal called at once",
+		"literal passed to a call",
+		"closure of the test in a subtest",
+		"home from a variable",
+		"cache named in another function of the program",
+	} {
 		assert.Len(t, found[name], 1, name)
 	}
-	for _, name := range []string{"cache in main helper", "cache in external helper", "cache in test helper", "cache in test", "cache in command", "cache expression in command", "real xdg in command", "unknown helper", "unknown imported helper", "unrelated setenv", "home after build", "no home", "other command", "cache named only when absent", "cache set by helper of command", "environment of a helper", "real home in command", "returned command"} {
+	// A cache named anywhere in the test package counts.
+	for _, name := range []string{
+		"home replaced at the end",
+		"home replaced only when absent",
+		"cache by a function in a list",
+		"real home through a variable",
+		"real home by a function",
+		"cache in main helper",
+		"cache in external helper",
+		"cache in test helper",
+		"cache in test",
+		"cache in command",
+		"cache expression in command",
+		"real xdg in command",
+		"unknown helper",
+		"unknown imported helper",
+		"unrelated setenv",
+		"home after build",
+		"no home",
+		"other command",
+		"cache named only when absent",
+		"cache set by helper of command",
+		"environment of a helper",
+		"real home in command",
+		"returned command",
+		"cache after build",
+		"temporary xdg in command",
+		"empty cache",
+		"changed xdg passed to command",
+		"real xdg kept",
+		"home put back",
+		"home put back at the end",
+		"child mode ends",
+		"skipped branch",
+		"home of a subtest",
+		"cache in a table of functions",
+		"cache by a function passed on",
+		"cache of a command passed to a helper",
+		"method of several types",
+	} {
 		assert.Empty(t, found[name], name)
 	}
 }
