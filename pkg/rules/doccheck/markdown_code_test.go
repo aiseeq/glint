@@ -61,6 +61,50 @@ func TestMdBrokenLinkIndentedListContinuationIsProse(t *testing.T) {
 	assert.Equal(t, 3, violations[0].Line)
 }
 
+func TestMdBrokenLinkListFencesAndHTMLComments(t *testing.T) {
+	violations := analyzeMarkdown(t, "README.md", map[string]string{
+		"README.md": "- ```sh\n[inside](hidden.md)\n```\n\n[after](missing.md)\n" +
+			"- outer\n  - inner\n\n      ~~~\n[hidden](hidden.md)\n      ~~~\n\n  ```\n[also hidden](hidden.md)\n  ```\n\n" +
+			"<!-- comment\n```\n[comment](hidden.md)\n-->\n[after comment](missing-too.md)\n" +
+			"paragraph\n    [continuation](missing-three.md)\n",
+	})
+
+	var targets []any
+	for _, v := range violations {
+		targets = append(targets, v.Context["target"])
+	}
+	assert.Equal(t, []any{"missing.md", "missing-too.md", "missing-three.md"}, targets)
+}
+
+// Code opens no HTML comment: neither a fenced block nor an indented one hides
+// the prose after it.
+func TestMdBrokenLinkCommentMarkInsideCode(t *testing.T) {
+	violations := analyzeMarkdown(t, "README.md", map[string]string{
+		"README.md": "```html\n<!-- open\n```\n\n[fenced](missing.md)\n\n    <!-- open\n\n[indented](missing-too.md)\n\n" +
+			"<!-- comment\n```\n[comment](hidden.md)\n-->\n\n~~~\n<!-- open again\n~~~\n[last](missing-three.md)\n",
+	})
+
+	var targets []any
+	for _, v := range violations {
+		targets = append(targets, v.Context["target"])
+	}
+	assert.Equal(t, []any{"missing.md", "missing-too.md", "missing-three.md"}, targets)
+}
+
+func TestMdBrokenLinkFenceRunRules(t *testing.T) {
+	violations := analyzeMarkdown(t, "README.md", map[string]string{
+		"README.md": "````\n```\n[inside](hidden.md)\n````\n[after](missing.md)\n" +
+			"~~~\n```\n[also hidden](hidden.md)\n~~~\n" +
+			"text ``` text\n[still prose](missing-too.md)\n",
+	})
+
+	var targets []any
+	for _, v := range violations {
+		targets = append(targets, v.Context["target"])
+	}
+	assert.Equal(t, []any{"missing.md", "missing-too.md"}, targets)
+}
+
 // A list inside a ~~~ fence is literal text, not a label followed by a list.
 func TestMdListAfterLabelIgnoresTildeFence(t *testing.T) {
 	ctx := rulestest.TextFile(t, "content/post.md", "Intro text.\n\n~~~text\nSome text describing a list:\n- literal item in a tilde fence\n~~~\n")

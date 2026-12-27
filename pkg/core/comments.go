@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 // lineComment is the part of one line a comment takes. A comment that spans
@@ -133,21 +135,17 @@ func fileComments(ctx *FileContext) []lineComment {
 // indented line is code unless it continues a paragraph.
 func markdownProse(lines []string) []string {
 	out := make([]string, len(lines))
-	fenceChar, fenceLen := byte(0), 0
+	text := strings.Join(lines, "\n")
 	paragraph := false
-	for i, line := range lines {
-		if fenceLen > 0 {
-			if c, n, rest := fenceRun(line); c == fenceChar && n >= fenceLen && strings.TrimSpace(rest) == "" {
-				fenceLen = 0
-			}
-			continue
-		}
-		if c, n, rest := fenceRun(line); n >= 3 && (c == '~' || !strings.Contains(rest, "`")) {
-			fenceChar, fenceLen, paragraph = c, n, false
+	for number, blockLine := range mdfence.Lines(text) {
+		i := number - 1
+		line := lines[i]
+		if blockLine.Kind == mdfence.FenceLine || blockLine.Block > 0 {
+			paragraph = false
 			continue
 		}
 		blank := strings.TrimSpace(line) == ""
-		if !blank && !paragraph && indentWidth(line) >= 4 {
+		if blockLine.Kind == mdfence.CodeLine && !paragraph {
 			continue // indented code
 		}
 		out[i] = line
@@ -155,45 +153,6 @@ func markdownProse(lines []string) []string {
 		paragraph = !blank && !strings.HasPrefix(trimmed, "#")
 	}
 	return out
-}
-
-// fenceRun reads a code fence: up to three spaces, then a run of backticks
-// or tildes. It returns the character, the run's length (0 when the line is
-// no fence) and what follows the run.
-func fenceRun(line string) (byte, int, string) {
-	indent := len(line) - len(strings.TrimLeft(line, " "))
-	if indent > 3 || indent == len(line) {
-		return 0, 0, ""
-	}
-	c := line[indent]
-	if c != '`' && c != '~' {
-		return 0, 0, ""
-	}
-	n := indent
-	for n < len(line) && line[n] == c {
-		n++
-	}
-	if n-indent < 3 {
-		return 0, 0, ""
-	}
-	return c, n - indent, line[n:]
-}
-
-// indentWidth is the indentation of a line in columns, a tab to the next
-// multiple of four.
-func indentWidth(line string) int {
-	width := 0
-	for _, c := range line {
-		switch c {
-		case ' ':
-			width++
-		case '\t':
-			width += 4 - width%4
-		default:
-			return width
-		}
-	}
-	return width
 }
 
 // scanComments returns the comments of lines in the given syntax.
