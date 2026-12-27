@@ -288,6 +288,10 @@ A marker or a finding exception that silenced nothing in the run is reported by 
 
 - **doc-links**: May flag `localhost` or `example.com` in code comments used as format examples.
 
+### Markdown Links
+
+`glint md-links [paths...]` prints the files the links of Markdown documents name, resolved as `md-broken-link` resolves them: a JSON array of `{"document": "/abs/docs/guide.md", "line": 3, "target": "/abs/notes.md"}`. Targets that do not exist or lie outside the project are listed too. A tool that copies the project before running glint learns from it which files `md-broken-link` looks for.
+
 ### Rule Details
 
 ```bash
