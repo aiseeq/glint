@@ -186,6 +186,7 @@ func TestAppendRunJournalRotates(t *testing.T) {
 	if _, err := os.Stat(path + ".1"); !os.IsNotExist(err) {
 		t.Fatalf("rotated source should be removed after fold: %v", err)
 	}
+	requirePrivateFile(t, filepath.Join(filepath.Dir(path), "runs-daily.jsonl"))
 	daily, err := os.ReadFile(filepath.Join(filepath.Dir(path), "runs-daily.jsonl"))
 	if err != nil || !strings.Contains(string(daily), `"rule-a":6`) {
 		t.Fatalf("daily journal = %q, %v", daily, err)

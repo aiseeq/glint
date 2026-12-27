@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
 
 // journalProject is permanentProject for the run journal: a root whose
@@ -25,7 +27,7 @@ func journalProject(root string) string {
 
 // permanentProject resolves a checked root to its corresponding root in the
 // main checkout. An empty result means it is not a permanent project: it is
-// gone, outside any repository, or temporary.
+// gone, outside any repository, in a damaged one, or temporary.
 func permanentProject(root string) (string, error) {
 	if root == "" {
 		return "", nil
@@ -41,8 +43,8 @@ func permanentProject(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve project root: %w", err)
 	}
-	repo, err := gitroot.Read(abs)
-	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
+	repo, err := core.ReadRepository(abs)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) || errors.Is(err, core.ErrDamagedRepository) {
 		return "", nil
 	}
 	if err != nil {

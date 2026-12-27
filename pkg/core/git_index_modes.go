@@ -53,7 +53,7 @@ func GitIndexModes(root, pathspec string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make %s absolute: %w", root, err)
 	}
-	git, readErr := readGitRoot(abs)
+	git, readErr := ReadRepository(abs)
 	if errors.Is(readErr, gitroot.ErrNotRepository) {
 		return map[string]string{}, nil
 	}

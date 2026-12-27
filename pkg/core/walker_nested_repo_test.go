@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -137,6 +138,97 @@ func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
 
 // The repository is found through a symbolic link in the terms of the link, so
 // its .gitignore and its nested repositories hold there too.
+// The .git of the checked project that git passes by belongs to no repository:
+// the project is a directory of the one above, or of none. Only a damaged .git
+// file stops git, and the check with it.
+func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
+	markers := map[string]func(t *testing.T, marker string){
+		"directory without HEAD": func(t *testing.T, marker string) {
+			writeTree(t, marker, map[string]string{"hooks/pre-commit": "#!/bin/sh\n"})
+		},
+		"directory with a damaged HEAD": func(t *testing.T, marker string) {
+			writeTree(t, marker, map[string]string{"HEAD": "garbage\n", "objects/.keep": "", "refs/.keep": ""})
+		},
+		"directory without refs": func(t *testing.T, marker string) {
+			writeTree(t, marker, map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/.keep": ""})
+		},
+		"empty directory": func(t *testing.T, marker string) {
+			if err := os.Mkdir(marker, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"link to nothing": func(t *testing.T, marker string) {
+			if err := os.Symlink(marker+"-missing", marker); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"link to itself": func(t *testing.T, marker string) {
+			if err := os.Symlink(".git", marker); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, mark := range markers {
+		t.Run(name, func(t *testing.T) {
+			outer := t.TempDir()
+			files := map[string]string{
+				".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": "",
+				".git/info/exclude": "/project/private.go\n", ".gitignore": "/project/ignored.go\n",
+				"project/main.go": "package main\n", "project/private.go": "package main\n", "project/ignored.go": "package main\n",
+			}
+			writeTree(t, outer, files)
+			project := filepath.Join(outer, "project")
+			mark(t, filepath.Join(project, ".git"))
+			if root, err := findGitRepoRoot(project); err != nil || root != outer {
+				t.Errorf("root is %s, want %s, error %v", root, outer, err)
+			}
+			if got := walkedPaths(t, NewWalker(project, DefaultConfig())); got != "main.go" {
+				t.Errorf("walked %s, want main.go", got)
+			}
+
+			alone := t.TempDir()
+			writeTree(t, alone, map[string]string{"main.go": "package main\n"})
+			mark(t, filepath.Join(alone, ".git"))
+			if got := walkedPaths(t, NewWalker(alone, DefaultConfig())); got != "main.go" {
+				t.Errorf("outside a repository walked %s, want main.go", got)
+			}
+			if modes, err := GitIndexModes(alone, "bin"); err != nil || len(modes) != 0 {
+				t.Errorf("outside a repository modes are %v, error %v", modes, err)
+			}
+		})
+	}
+
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{".git": "garbage\n", "main.go": "package main\n"})
+	if _, err := ReadRepository(root); !errors.Is(err, ErrDamagedRepository) {
+		t.Errorf("a damaged .git file gives %v", err)
+	}
+	if _, err := NewGitIgnoreChecker(root); !errors.Is(err, ErrDamagedRepository) {
+		t.Errorf("patterns under a damaged .git file give %v", err)
+	}
+}
+
+// A link into the middle of a repository has no path to its top: the patterns
+// of the repository, written from the top, say nothing about paths below it.
+func TestExcludeOfRepositoryBehindLinkIntoItsMiddle(t *testing.T) {
+	base := t.TempDir()
+	writeTree(t, filepath.Join(base, "repo"), map[string]string{
+		".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": "",
+		".git/info/exclude": "/main.go\n", "sub/main.go": "package main\n",
+	})
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "repo", "sub"), link); err != nil {
+		t.Fatal(err)
+	}
+	checker, err := NewGitIgnoreChecker(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored, err := checker.Ignored(filepath.Join(link, "main.go")); err != nil || ignored {
+		t.Fatalf("a pattern from the top hid a file below it: %v, error %v", ignored, err)
+	}
+}
+
 func TestWalkerRespectsRepositoryBehindLink(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
