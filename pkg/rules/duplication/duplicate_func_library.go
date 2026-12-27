@@ -38,8 +38,11 @@ func init() { rules.Register(NewDuplicateFuncOfLibraryRule()) }
 // independent statements swapped, or a method that runs the body of a library
 // function over its own element type; and so does a special case (specMatch):
 // the body of a library function with parameters replaced by one value each.
-// The TypeScript of the project is
-// compared with the exported TypeScript functions those libraries ship.
+// A copy counts that lost the checks its function starts with or the error it
+// returns, and one of a longer function the library does not export
+// (library_relaxed.go). The TypeScript of the project is compared with the
+// exported TypeScript functions those libraries ship, also written as one
+// expression or at the end of a longer function (library_ts_shape.go).
 type DuplicateFuncOfLibraryRule struct {
 	*rules.BaseRule
 	warningWriter   io.Writer
@@ -138,16 +141,22 @@ type libraryNearFunction struct {
 	File string   `json:"file,omitempty"`
 	Body nearBody `json:"body"`
 	// One is the key of a TypeScript function of one return (oneReturnKey).
-	One        string   `json:"one,omitempty"`
+	One string `json:"one,omitempty"`
+	// Shapes are the keys of its copies in another writing (libraryShapeKeys).
+	Shapes     []string `json:"shapes,omitempty"`
 	DateResult bool     `json:"date_result,omitempty"`
 	RootNames  []string `json:"root_names,omitempty"`
 }
 type libraryCacheEntry struct {
-	Keys      map[string][]libraryFunction `json:"keys"`
-	Near      []libraryNearFunction        `json:"near,omitempty"`
-	TSPackage string                       `json:"ts_package,omitempty"`
-	Inline    []inlineFunction             `json:"inline,omitempty"`
-	Runs      []inlineRunFunction          `json:"runs,omitempty"`
+	Keys map[string][]libraryFunction `json:"keys"`
+	Near []libraryNearFunction        `json:"near,omitempty"`
+	// Relaxed are the forms of a copy that lost a part of its function, and
+	// Hidden the functions the library does not export.
+	Relaxed   []libraryNearFunction `json:"relaxed,omitempty"`
+	Hidden    []libraryNearFunction `json:"hidden,omitempty"`
+	TSPackage string                `json:"ts_package,omitempty"`
+	Inline    []inlineFunction      `json:"inline,omitempty"`
+	Runs      []inlineRunFunction   `json:"runs,omitempty"`
 	// Special are the functions a project function may be a special case of.
 	Special    []librarySpecialFunction `json:"special,omitempty"`
 	InlineExpr []inlineExprFunction     `json:"inline_expr,omitempty"`
@@ -168,6 +177,9 @@ type moduleLibrary struct {
 	keys                map[string]libraryMatch
 	goCandidates        []*nearCandidate
 	goNear              *nearIndex
+	relaxedCandidates   []*nearCandidate
+	hiddenCandidates    []*nearCandidate
+	goRelaxed, goHidden *nearIndex
 	tsNear              []*nearCandidate
 	tsOne               []tsOneReturn
 	tsInlineOne         []tsOneReturn
@@ -495,6 +507,8 @@ func (r *DuplicateFuncOfLibraryRule) loadModuleLibraryKeys(m goModule, allowed [
 	for _, dep := range deps {
 		r.mergeDependencyKeys(lib, m, dep, cache)
 	}
+	lib.goRelaxed = newNearIndex(lib.relaxedCandidates, minGoNearCopyTokens)
+	lib.goHidden = newNearIndex(lib.hiddenCandidates, minHiddenCopyTokens)
 	lib.goNear = newNearIndex(lib.goCandidates, minGoNearCopyTokens)
 	lib.inlineRuns = newInlineRunIndex(lib.inlineRunCandidates)
 	return lib
@@ -548,6 +562,15 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: strings.TrimSpace(dep.path + " " + dep.version), source: digest})
 	}
 	mergeNearFunctions(lib, project, dep, entry, digest)
+	for i := range entry.Relaxed {
+		if fn := &entry.Relaxed[i]; packageImportableFrom(project.path, fn.ImportPath) {
+			lib.relaxedCandidates = append(lib.relaxedCandidates, newNearCandidate(libraryMatch{name: fn.Name, module: dep.path, packageName: fn.Package, importPath: fn.ImportPath}, fn.Body))
+		}
+	}
+	for i := range entry.Hidden {
+		fn := &entry.Hidden[i]
+		lib.hiddenCandidates = append(lib.hiddenCandidates, newNearCandidate(libraryMatch{name: fn.Name, module: dep.path, packageName: fn.Package, importPath: fn.ImportPath}, fn.Body))
+	}
 	for i := range entry.Special {
 		if fn := &entry.Special[i]; packageImportableFrom(project.path, fn.ImportPath) {
 			lib.addSpecial(*fn, dep.path)
@@ -602,6 +625,9 @@ func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDepende
 			if fn.One != "" {
 				lib.tsOne = append(lib.tsOne, tsOneReturn{key: fn.One, fn: match})
 			}
+			for _, key := range fn.Shapes {
+				lib.tsOne = append(lib.tsOne, tsOneReturn{key: key, fn: match})
+			}
 		}
 	}
 }
@@ -630,7 +656,7 @@ func mergeImportableFunctions(keys map[string]libraryMatch, project goModule, de
 }
 
 func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectContext, file *core.FileContext, info *types.Info, lib *moduleLibrary, projectPath string) []*core.Violation {
-	if lib == nil || len(lib.keys) == 0 && lib.goNear.empty() && len(lib.inline) == 0 && len(lib.inlineExpr) == 0 && (lib.inlineRuns == nil || len(lib.inlineRuns.first) == 0) {
+	if lib == nil || len(lib.keys) == 0 && lib.goNear.empty() && lib.goHidden.empty() && len(lib.inline) == 0 && len(lib.inlineExpr) == 0 && (lib.inlineRuns == nil || len(lib.inlineRuns.first) == 0) {
 		return nil
 	}
 	var out []*core.Violation
@@ -660,6 +686,12 @@ func (r *DuplicateFuncOfLibraryRule) findLibraryDuplicates(ctx *core.GoProjectCo
 		if candidate == nil {
 			if found := r.specialDuplicates(ctx, file, info, fd, lib); len(found) > 0 {
 				out = append(out, found...)
+				continue
+			}
+			if found, ok := r.lostPartDuplicate(file, info, fd, lib); ok {
+				if !file.IsSuppressed(line, r.Name()) {
+					out = append(out, found)
+				}
 				continue
 			}
 			out = append(out, r.partialLibraryDuplicates(ctx, file, info, fd, lib)...)
@@ -1374,7 +1406,11 @@ func addLibraryFunction(entry *libraryCacheEntry, pkg *packages.Package, fd *ast
 			entry.InlineExpr = append(entry.InlineExpr, fn)
 		}
 	}
-	if fd.Name == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil || fd.Name.Name == "init" || fd.Name.Name == "_" || !includeUnexported && !fd.Name.IsExported() || delegates(fd.Body, pkg.TypesInfo, pkg.Types) {
+	if fd.Name == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil || fd.Name.Name == "init" || fd.Name.Name == "_" || delegates(fd.Body, pkg.TypesInfo, pkg.Types) {
+		return
+	}
+	if !includeUnexported && !fd.Name.IsExported() {
+		addHiddenFunction(entry, pkg, fd)
 		return
 	}
 	fn, ok := pkg.TypesInfo.Defs[fd.Name].(*types.Func)
@@ -1391,6 +1427,9 @@ func addLibraryFunction(entry *libraryCacheEntry, pkg *packages.Package, fd *ast
 	if n.nodes >= minimumDuplicateBodyNodes {
 		if body := goNearBody(pkg.TypesInfo, fd, true); len(body.Tokens) >= minGoNearCopyTokens {
 			entry.Near = append(entry.Near, libraryNearFunction{libraryFunction: found, Lang: "go", Body: body})
+			if !includeUnexported {
+				addRelaxedFunctions(entry, pkg, fd, found)
+			}
 		}
 		if body, ok := specLibraryFunction(fd, pkg.TypesInfo, n.nodes); ok && !includeUnexported {
 			entry.Special = append(entry.Special, librarySpecialFunction{libraryFunction: found, Body: body})

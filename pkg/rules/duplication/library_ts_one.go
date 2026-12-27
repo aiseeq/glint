@@ -144,6 +144,9 @@ type tsFileFacts struct {
 	functions map[string]int
 	extended  map[string]int
 	ownDate   bool
+	// ownConversion reports that String or Number is a name the file declares
+	// or imports.
+	ownConversion bool
 }
 
 func (s *tsSource) fileFacts() *tsFileFacts {
@@ -170,6 +173,9 @@ func (s *tsSource) fileFacts() *tsFileFacts {
 			facts.ownDate = facts.ownDate || hasDateDeclaration(tok.text)
 		}
 	}
+	for _, i := range s.decls {
+		facts.ownConversion = facts.ownConversion || tsConversions[s.text(i)]
+	}
 	s.facts = facts
 	return facts
 }
@@ -184,6 +190,14 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 	name, prev, next := s.text(i), s.text(i-1), s.text(i+1)
 	if prev == "." || prev == "?." {
 		return
+	}
+	if name == "import" {
+		for j := i + 1; j < len(s.toks) && s.text(j) != "from" && s.text(j) != ";" && s.text(j) != "("; j++ {
+			facts.ownConversion = facts.ownConversion || tsConversions[s.text(j)]
+		}
+	}
+	if tsConversions[name] && (prev == "function" || prev == "class" || next == "=") {
+		facts.ownConversion = true
 	}
 	switch {
 	case prev == "function":
@@ -229,24 +243,16 @@ func (s *tsSource) oneReturnKey(f tsFunc) string {
 	if !ok {
 		return ""
 	}
-	for i := first + 1; i < end; i++ {
-		tok := s.toks[i]
-		place, isParam := places[tok.text]
-		switch {
-		case tok.kind == tsNumber || tok.kind == tsString:
-		case tok.kind == tsIdent && (s.text(i-1) == "." || s.text(i-1) == "?."):
-		case isParam:
-			parts = append(parts, place)
-			continue
-		case tok.text == "!" && tok.line != s.toks[i-1].line:
-			// A line end makes a! of one function and a; !b of the other.
-			return ""
-		case !tsExpressionTokens[tok.text]:
-			return ""
-		}
-		parts = append(parts, tok.text)
+	names := make(map[string][]string, len(places))
+	for name, place := range places {
+		names[name] = []string{place}
 	}
-	return strings.Join(parts, "\x00")
+	printer := tsExpressionPrinter{src: s, names: names}
+	value, ok := printer.print(first+1, end)
+	if !ok {
+		return ""
+	}
+	return strings.Join(append(parts, value...), "\x00")
 }
 
 // plainDeclaration reports that f is declared at the top level of its file,

@@ -27,6 +27,8 @@ type tsLibrary struct {
 	inlineOne map[string]libraryMatch
 	dates     map[string]bool
 	project   map[string]*core.FileContext
+	// tails tells that one holds the body of some function (tailKey).
+	tails bool
 }
 
 // tsOneReturn is a library function of one return (oneReturnKey).
@@ -37,12 +39,14 @@ type tsOneReturn struct {
 
 func newTSLibrary(near []*nearCandidate, one []tsOneReturn) *tsLibrary {
 	byKey := make(map[string]libraryMatch, len(one))
+	tails := false
 	for _, o := range one {
+		tails = tails || strings.HasPrefix(o.key, "tail\x00")
 		if known, ok := byKey[o.key]; !ok || libraryMatchLess(o.fn, known) {
 			byKey[o.key] = o.fn
 		}
 	}
-	return &tsLibrary{near: newNearIndex(near, minTSNearCopyTokens), one: byKey}
+	return &tsLibrary{near: newNearIndex(near, minTSNearCopyTokens), one: byKey, tails: tails}
 }
 
 func (l *tsLibrary) empty() bool { return l == nil || l.near.empty() && len(l.one) == 0 }
@@ -56,7 +60,10 @@ func (l *tsLibrary) match(src *tsSource, f tsFunc) (libraryMatch, string, bool) 
 		}
 		return candidate.fn, fmt.Sprintf("is a near copy (%d%% alike) of", int(score*100)), true
 	}
-	fn, ok := l.one[src.oneReturnKey(f)]
+	if fn, ok := l.one[src.oneReturnKey(f)]; ok {
+		return fn, "duplicates", true
+	}
+	fn, ok := l.one[src.foldedKey(f)]
 	return fn, "duplicates", ok
 }
 
@@ -287,13 +294,22 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 	src := parseTSSource(ctx.Lines)
 	var out []*core.Violation
 	var covered []tsFunc
-	for _, f := range src.funcs {
+	for _, f := range slices.Concat(src.funcs, src.arrows) {
 		if ctx.IsSuppressed(f.line, r.Name()) {
 			covered = append(covered, f)
 			continue
 		}
 		match, copies, found := lib.match(src, f)
+		line := f.line
 		if !found {
+			var whole bool
+			if match, line, whole, found = lib.tail(src, f); whole {
+				copies, line = "duplicates", f.line
+			} else {
+				copies = "ends with the body of"
+			}
+		}
+		if !found || ctx.IsSuppressed(line, r.Name()) {
 			continue
 		}
 		if key := src.oneReturnKey(f); tsCalendarKey(key) {
@@ -304,8 +320,8 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 			match = root
 		}
 		message := fmt.Sprintf("%s %s function %s of library %s (%s) — import %s from %s instead", src.displayName(f), copies, match.name, match.module, match.importPath, match.name, match.packageName)
-		v := r.CreateViolation(ctx.RelPath, f.line, message)
-		v.WithCode(strings.TrimSpace(ctx.GetLine(f.line)))
+		v := r.CreateViolation(ctx.RelPath, line, message)
+		v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
 		v.WithSuggestion(fmt.Sprintf("Import %s from %s instead of keeping a copy", match.name, match.packageName))
 		out = append(out, v)
 		covered = append(covered, f)
@@ -395,18 +411,18 @@ func libraryTSFunctions(dir string) ([]libraryNearFunction, string, error) {
 	var out []libraryNearFunction
 	for _, rel := range slices.Sorted(maps.Keys(sources)) {
 		src := sources[rel]
-		for _, f := range src.funcs {
+		for _, f := range slices.Concat(src.funcs, src.arrows) {
 			if !f.exported {
 				continue
 			}
 			body := src.tsNearBody(f, true)
-			one := src.oneReturnKey(f)
+			one, shapes := src.oneReturnKey(f), src.libraryShapeKeys(f)
 			dateResult := src.exportedDateFunction(f)
-			if len(body.Tokens) < minTSNearCopyTokens && one == "" && !dateResult {
+			if len(body.Tokens) < minTSNearCopyTokens && one == "" && len(shapes) == 0 && !dateResult {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}
-			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one, DateResult: dateResult, RootNames: root[rel+"\x00"+f.name]})
+			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one, Shapes: shapes, DateResult: dateResult, RootNames: root[rel+"\x00"+f.name]})
 		}
 	}
 	return out, packageName, nil
