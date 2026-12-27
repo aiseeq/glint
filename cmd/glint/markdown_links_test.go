@@ -104,3 +104,25 @@ func TestMarkdownLinksEmptyList(t *testing.T) {
 	require.NoError(t, runMarkdownLinks(cmd, nil))
 	assert.Equal(t, "[]\n", out.String())
 }
+
+// The command is one of glint, reads the documents of every root it is given
+// and fails, without a list, when a document cannot be read.
+func TestMarkdownLinksOfSeveralRoots(t *testing.T) {
+	command, _, err := rootCmd.Find([]string{"md-links"})
+	require.NoError(t, err)
+	require.Same(t, markdownLinksCmd, command)
+
+	first := writeMarkdownTree(t, map[string]string{"a.md": "[one](one.md)\n"})
+	second := writeMarkdownTree(t, map[string]string{"b.md": "[two](two.md)\n"})
+	links := listMarkdownLinks(t, first, first, second)
+	require.Len(t, links, 2)
+	assert.Equal(t, markdownLink{Document: "a.md", Line: 1, Target: "one.md"}, links[0])
+	assert.Equal(t, "two.md", filepath.Base(links[1].Target))
+
+	require.NoError(t, os.Symlink("nowhere", filepath.Join(second, "broken.md")))
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	require.Error(t, runMarkdownLinks(cmd, []string{first, second}))
+	assert.Empty(t, out.String())
+}
