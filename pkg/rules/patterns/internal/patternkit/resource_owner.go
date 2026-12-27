@@ -248,7 +248,7 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 			}
 		default:
 			eachAssigned(n, func(target, value ast.Expr) {
-				if id, ok := target.(*ast.Ident); ok && value != nil && !lost[target.Pos()] {
+				if id, ok := target.(*ast.Ident); ok && value != nil && lost[target.Pos()] == token.NoPos {
 					name(c.Info.ObjectOf(id), value)
 				}
 			})
@@ -340,10 +340,10 @@ func isCommaOK(value ast.Expr) bool {
 }
 
 // lostWrites returns the places where body gives a variable a value it may no
-// longer hold when it is read: another is given further down, and not in
-// another arm of one statement. A value that keeps the one before it, and nil,
-// lose nothing.
-func (c *ResourceLeakCheck) lostWrites(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[token.Pos]bool {
+// longer hold when it is read, each with the place that gives it another:
+// further down, and not in another arm of one statement. A value that keeps
+// the one before it, and nil, lose nothing.
+func (c *ResourceLeakCheck) lostWrites(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[token.Pos]token.Pos {
 	writes := make(map[types.Object][]token.Pos)
 	ast.Inspect(body, func(n ast.Node) bool {
 		eachAssigned(n, func(target, value ast.Expr) {
@@ -355,12 +355,13 @@ func (c *ResourceLeakCheck) lostWrites(body *ast.BlockStmt, keeps func(variable 
 		})
 		return true
 	})
-	lost := make(map[token.Pos]bool)
+	lost := make(map[token.Pos]token.Pos)
 	for _, positions := range writes {
 		for i, first := range positions {
 			for _, second := range positions[i+1:] {
 				if !inOtherArms(body, first, second) {
-					lost[first] = true
+					lost[first] = second
+					break
 				}
 			}
 		}

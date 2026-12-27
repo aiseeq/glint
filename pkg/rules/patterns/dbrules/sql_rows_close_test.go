@@ -2,6 +2,7 @@ package dbrules
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -558,5 +559,50 @@ func query() (*Rows, error) { return &Rows{}, nil }
 	for name := range cases {
 		_, leaks := leaked[name]
 		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}
+
+// Rows of a second query put into the variable of the first need their own close.
+func TestSQLRowsCloseRule_SecondQuery(t *testing.T) {
+	const head = `package sample
+
+import "database/sql"
+
+func load(db *sql.DB, more int) error {
+	rows, err := db.Query("a")
+	if err != nil {
+		return err
+	}
+`
+	const second = "\trows, err = db.Query(\"b\") // second\n\tif err != nil {\n\t\treturn err\n\t}\n"
+	const again = "\tagain, err := db.Query(\"b\") // second\n\tif err != nil {\n\t\treturn err\n\t}\n\trows = again\n"
+	const read = "\tfor rows.Next() {\n\t}\n\treturn rows.Err()\n}\n"
+	leaked := map[string]string{
+		"deferred before":          "\tdefer rows.Close()\n" + second + read,
+		"deferred before, by name": "\tdefer rows.Close()\n" + again + read,
+		"closed before":            "\t_ = rows.Close()\n" + second + read,
+	}
+	closed := map[string]string{
+		"both closed":          "\t_ = rows.Close()\n" + second + "\tdefer rows.Close()\n" + read,
+		"both closed, by name": "\tdefer rows.Close()\n" + again + "\tdefer rows.Close()\n" + read,
+		"by another name":      "\t_ = rows.Close()\n" + again + "\tcur := rows\n\tdefer cur.Close()\n" + read,
+		"deferred literal":     "\tdefer func() { _ = rows.Close() }()\n\t_ = rows.Close()\n" + second + read,
+		"in a loop":            "\tfor range more {\n\t\t_ = rows.Close()\n" + second + "\t}\n\tdefer rows.Close()\n" + read,
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{leaked, closed} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewSQLRowsCloseRule(), nil, cases)
+	for name, files := range cases {
+		if _, leaks := leaked[name]; !leaks {
+			assert.Empty(t, found[name], name)
+			continue
+		}
+		if assert.Len(t, found[name], 1, name) {
+			assert.Contains(t, strings.Split(files["sample.go"], "\n")[found[name][0].Line-1], "// second", name)
+		}
 	}
 }
