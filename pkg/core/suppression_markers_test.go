@@ -29,6 +29,7 @@ var markerFixtures = []markerFixture{
 	{"md comment above", "doc.md", "# Doc\n\n<!-- nolint:my-rule -->\nSee [x](missing.md).\n", []int{3}},
 	{"md slashes are text", "doc.md", "//nolint:my-rule\nSee [x](missing.md).\n", nil},
 	{"md comment in a fence", "doc.md", "```html\n<!-- nolint:my-rule -->\n```\nSee [x](missing.md).\n", nil},
+	{"md comment in indented code", "doc.md", "Text\n\n    <!-- nolint:my-rule -->\n    See [x](missing.md).\n", nil},
 	{"md comment in inline code", "doc.md", "Write `<!-- nolint:my-rule -->` above.\n", nil},
 	{"html comment", "p.html", "<script src=\"x.js\"></script> <!-- //nolint:my-rule -->\n", []int{1}},
 	{"html slashes are text", "p.html", "<p>//nolint:my-rule</p>\n", nil},

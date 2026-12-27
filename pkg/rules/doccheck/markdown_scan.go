@@ -23,21 +23,30 @@ type markdownLine struct {
 
 // scanMarkdown classifies every line of a Markdown document. A comment and a
 // code block hide each other's marks: a fence inside a comment opens no block,
-// and a comment opens on a line of prose only.
+// and a comment opens on a line of prose only. A comment that begins its line is
+// a block of its own; one inside a line of text belongs to the paragraph, which
+// goes on after it.
 func scanMarkdown(lines []string) []markdownLine {
 	result := make([]markdownLine, len(lines))
 	var blocks mdfence.Walker
-	inComment := false
+	inComment, hidden := false, ""
 	for i, line := range lines {
 		outside := line
 		if inComment {
-			outside = ""
+			outside = hidden
 		}
 		if block := blocks.Next(outside); block.Kind != mdfence.TextLine || block.Block > 0 {
 			result[i].code = true
 			continue
 		}
+		wasInComment := inComment
 		result[i].prose, inComment = blankInlineCode(line, inComment)
+		if inComment && !wasInComment {
+			hidden = "text"
+			if strings.HasPrefix(strings.TrimLeft(line, " \t-*+"), "<!--") {
+				hidden = ""
+			}
+		}
 	}
 	return result
 }

@@ -85,13 +85,16 @@ func TestMdBrokenLinkIndentedLines(t *testing.T) {
 		text string
 		want int
 	}{
-		"start of the document": {link, 0},
-		"after a heading":       {"# Title\n" + link, 0},
-		"after a fence":         {"```\nx\n```\n" + link, 0},
-		"after a comment":       {"<!-- a\nb -->\n" + link, 0},
-		"after a blank line":    {"text\n\n" + link, 0},
-		"inside a paragraph":    {"text\n" + link, 1},
-		"after a lazy line":     {"1. Make sure the branch exists, and the\ncommit is signed.\n\n" + link, 1},
+		"start of the document":              {link, 0},
+		"after a heading":                    {"# Title\n" + link, 0},
+		"after a fence":                      {"```\nx\n```\n" + link, 0},
+		"after a comment":                    {"<!-- a\nb -->\n" + link, 0},
+		"after a blank line":                 {"text\n\n" + link, 0},
+		"after a comment inside a paragraph": {"text <!-- a\nb --> more\n" + link, 1},
+		"after a comment inside an item":     {"- text <!-- a\n  b --> more\n" + link, 1},
+		"after a comment that starts a line": {"text\n<!-- a\nb -->\n" + link, 0},
+		"inside a paragraph":                 {"text\n" + link, 1},
+		"after a lazy line":                  {"1. Make sure the branch exists, and the\ncommit is signed.\n\n" + link, 1},
 	} {
 		violations := analyzeMarkdown(t, "README.md", map[string]string{"README.md": tt.text})
 		assert.Len(t, violations, tt.want, name)
