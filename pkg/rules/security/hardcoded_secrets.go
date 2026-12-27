@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/secretmask"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -47,28 +48,7 @@ func NewHardcodedSecretsRule() *HardcodedSecretsRule {
 			"Detects hardcoded passwords, API keys, tokens, and other secrets",
 			core.SeverityCritical,
 		),
-		patterns: []*secretPattern{
-			{
-				name:           "resend_key",
-				regex:          regexp.MustCompile(`\bre_[A-Za-z0-9_-]{20,}\b`),
-				needles:        []string{"re_"},
-				message:        "Resend API key detected",
-				highConfidence: true,
-			},
-			{
-				name:           "google_oauth_secret",
-				regex:          regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{20,}\b`),
-				needles:        []string{"gocspx-"},
-				message:        "Google OAuth client secret detected",
-				highConfidence: true,
-			},
-			{
-				name:           "stripe_key",
-				regex:          regexp.MustCompile(`\bsk_live_[A-Za-z0-9]{20,}\b`),
-				needles:        []string{"sk_live_"},
-				message:        "Stripe live secret key detected",
-				highConfidence: true,
-			},
+		patterns: append(secretKindPatterns(), []*secretPattern{
 			{
 				name:           "pgpassword",
 				regex:          regexp.MustCompile(`\bPGPASSWORD=\S{20,}`),
@@ -100,28 +80,43 @@ func NewHardcodedSecretsRule() *HardcodedSecretsRule {
 				regex:   regexp.MustCompile(`(?i)` + nameAlternation(tokenNames, []string{`bearer`}) + `\s*(?::=|[:=])\s*["'\x60][A-Za-z0-9_\-\.]{20,}["'\x60]`),
 				message: "Hardcoded token detected",
 			},
-			{
-				name:           "aws_key",
-				regex:          regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-				needles:        []string{"akia"},
-				message:        "AWS access key detected",
-				highConfidence: true,
-			},
-			{
-				name:           "private_key",
-				regex:          regexp.MustCompile(`-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`),
-				needles:        []string{"-----begin "},
-				message:        "Private key detected in source code",
-				highConfidence: true,
-			},
-			{
-				name:    "jwt",
-				regex:   regexp.MustCompile(`eyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*`),
-				needles: []string{"eyj"},
-				message: "JWT token detected in source code",
-			},
-		},
+		}...),
 	}
+}
+
+// secretKindPatterns adapts the shared key shapes to the rule's stable context
+// names and messages.
+func secretKindPatterns() []*secretPattern {
+	name := map[string]string{
+		"private-key": "private_key", "aws": "aws_key", "stripe": "stripe_key",
+		"google-oauth": "google_oauth_secret", "resend": "resend_key",
+	}
+	message := map[string]string{
+		"private-key": "Private key detected in source code", "aws": "AWS access key detected",
+		"stripe": "Stripe secret key detected", "google-oauth": "Google OAuth client secret detected",
+		"resend": "Resend API key detected", "jwt": "JWT token detected in source code",
+		"github": "GitHub token detected", "gitlab": "GitLab token detected", "openai": "OpenAI API key detected",
+	}
+	patterns := make([]*secretPattern, 0, len(secretmask.Kinds()))
+	for _, kind := range secretmask.Kinds() {
+		patternName := kind.Name
+		if alias := name[kind.Name]; alias != "" {
+			patternName = alias
+		}
+		needles := make([]string, len(kind.Needles))
+		for i, needle := range kind.Needles {
+			needles[i] = strings.ToLower(needle)
+		}
+		text := message[kind.Name]
+		if text == "" {
+			text = strings.ToUpper(kind.Name[:1]) + kind.Name[1:] + " key detected"
+		}
+		patterns = append(patterns, &secretPattern{
+			name: patternName, regex: kind.Loose, needles: needles, message: text,
+			highConfidence: kind.Name != "jwt",
+		})
+	}
+	return patterns
 }
 
 // truncatedPEMBlock is a whole PEM block on one line with a body too short to be

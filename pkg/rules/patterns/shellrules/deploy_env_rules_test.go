@@ -115,6 +115,16 @@ func TestEnvKeyMissingFromDeployEnvTemplateOnly(t *testing.T) {
 		}))
 }
 
+func TestEnvFileNameExcludesSecretmaskTemplates(t *testing.T) {
+	for name, want := range map[string]bool{
+		".env": true, "backend.env": true, ".env.production": true,
+		".env.dist": false, ".env.production.example": false, "credentials.json.example": false,
+		"backend.env.sample": false,
+	} {
+		assert.Equal(t, want, envFileName(name), name)
+	}
+}
+
 // A deploy that pipes the local env file, or the names of its keys, over ssh
 // into a command on the server's env file checks or copies every key: a
 // missing key stops the rollout, so the template it fills by hand at

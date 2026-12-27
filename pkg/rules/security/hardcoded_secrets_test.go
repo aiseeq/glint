@@ -284,6 +284,77 @@ func TestHardcodedSecretsScansSecuritySensitiveLocations(t *testing.T) {
 	}
 }
 
+func TestHardcodedSecretsStripePrefixes(t *testing.T) {
+	for _, prefix := range []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"} {
+		ctx := core.NewFileContext("/src/config.sh", "/src", []byte("KEY="+prefix+"1234567890abcdefghijkl"), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, prefix) {
+			assert.Equal(t, "Stripe secret key detected", violations[0].Message, prefix)
+		}
+	}
+}
+
+// Text that only starts like a key of a known kind is none.
+func TestHardcodedSecretsIgnoresTextWithKeyPrefix(t *testing.T) {
+	for _, text := range []string{
+		"AKIA prefix", "sk_test_ keys", "rk_live_short", "ghp_ and github_pat_ tokens", "sk-ant-", "sk-proj-demo",
+		"sk-button-primary-hover-state", "xoxb-token", "at 12:30:45 123456789:short", "AIza...", "GOCSPX-", "re_render", "glpat-", "eyJ.eyJ",
+	} {
+		ctx := core.NewFileContext("/src/notes.sh", "/src", []byte("echo "+text), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), text)
+	}
+}
+
+func TestHardcodedSecretsUsesSecretmaskKinds(t *testing.T) {
+	keys := map[string]string{
+		"aws_key":             strings.Join([]string{"AK", "IA", "1234567890ABCDEF"}, ""),
+		"stripe_key":          strings.Join([]string{"sk_test_", "1234567890abcdefghijkl"}, ""),
+		"github":              strings.Join([]string{"ghp_", strings.Repeat("a", 36)}, ""),
+		"anthropic":           strings.Join([]string{"sk-ant-", strings.Repeat("a", 40)}, ""),
+		"openai":              strings.Join([]string{"sk-proj-", strings.Repeat("a", 40)}, ""),
+		"slack":               strings.Join([]string{"xoxb-12345-", strings.Repeat("a", 20)}, ""),
+		"telegram":            "123456789:" + strings.Repeat("a", 35),
+		"google":              strings.Join([]string{"AIza", strings.Repeat("a", 35)}, ""),
+		"google_oauth_secret": strings.Join([]string{"GOCSPX-", strings.Repeat("a", 20)}, ""),
+		"resend_key":          strings.Join([]string{"re_", strings.Repeat("a", 20)}, ""),
+		"jwt":                 strings.Join([]string{"eyJ", strings.Repeat("a", 18), ".eyJ", strings.Repeat("b", 18), ".", strings.Repeat("c", 18)}, ""),
+		"gitlab":              strings.Join([]string{"glpat-", strings.Repeat("a", 20)}, ""),
+	}
+	for pattern, key := range keys {
+		t.Run(pattern, func(t *testing.T) {
+			ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
+			violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+			if assert.Len(t, violations, 1) {
+				assert.Equal(t, pattern, violations[0].Context["pattern"])
+			}
+		})
+	}
+}
+
+func TestHardcodedSecretsRejectsOrdinaryKindPrefixes(t *testing.T) {
+	for _, value := range []string{
+		"ghp_release_notes", "sk-ant-documentation", "sk-proj-documentation",
+		"xoxb-12345-build-42", "123456789:release_notes", "AIzaProjectName",
+		"glpat-release_notes", "sk_test_projectName",
+	} {
+		ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+value), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), value)
+	}
+}
+
+func TestHardcodedSecretsFindsEveryStripePrefix(t *testing.T) {
+	for _, prefix := range []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"} {
+		key := prefix + strings.Repeat("a", 20)
+		ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, prefix) {
+			assert.Equal(t, "stripe_key", violations[0].Context["pattern"])
+		}
+		ctx = core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+prefix+"release_notes"), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), prefix)
+	}
+}
+
 func TestHardcodedSecretsAllowsExplicitPlaceholders(t *testing.T) {
 	rule := NewHardcodedSecretsRule()
 	code := `package config

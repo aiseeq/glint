@@ -24,6 +24,13 @@ func TestHardcodedSecretNeedlesAdmitEveryMatch(t *testing.T) {
 		"aws_key":             `id := "AKIA` + `ABCDEFGHIJKLMNOP"`,
 		"private_key":         `-----BEGIN ` + `RSA PRIVATE KEY-----`,
 		"jwt":                 `t := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"`,
+		"github":              `v := "ghp_` + strings.Repeat("a", 36) + `"`,
+		"anthropic":           `v := "sk-ant-` + strings.Repeat("a", 40) + `"`,
+		"openai":              `v := "sk-proj-` + strings.Repeat("a", 40) + `"`,
+		"slack":               `v := "xoxb-12345-` + strings.Repeat("a", 20) + `"`,
+		"telegram":            `v := "123456789:` + strings.Repeat("a", 35) + `"`,
+		"google":              `v := "AIza` + strings.Repeat("a", 35) + `"`,
+		"gitlab":              `v := "glpat-` + strings.Repeat("a", 20) + `"`,
 	}
 	rule := NewHardcodedSecretsRule()
 	for _, pattern := range rule.patterns {
