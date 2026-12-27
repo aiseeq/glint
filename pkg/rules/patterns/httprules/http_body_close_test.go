@@ -539,3 +539,277 @@ func (c *Client) Ping(req *http.Request) (int, error) {
 	require.Len(t, violations, 1)
 	assert.Equal(t, "openResp", violations[0].Context["variable"])
 }
+
+// A resource put into a field belongs to the owner of the field when Close of
+// the owner closes it.
+func TestHTTPBodyCloseRule_OwnerStruct(t *testing.T) {
+	const head = `package sample
+
+import (
+	"io"
+	"net/http"
+)
+
+var _ io.Closer
+
+`
+	handed := map[string]string{
+		"returned owner that closes it": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"owner without field names": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{resp.Body}, nil
+}
+`,
+		"owner in a variable": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	r := &reader{f: resp.Body}
+	return r, nil
+}
+`,
+		"owner in a declared variable": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	var r = &reader{f: resp.Body}
+	return r, nil
+}
+`,
+		"owner in a named result": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (r *reader, err error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	r = &reader{f: resp.Body}
+	return
+}
+`,
+		"owner closed here": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	r := &reader{f: resp.Body}
+	defer r.Close()
+	return nil, nil
+}
+`,
+		"owner passed to a function that closes it": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func finish(c io.Closer) { _ = c.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	finish(&reader{f: resp.Body})
+	return nil, nil
+}
+`,
+		"owner of an owner": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+type outer struct { in *reader }
+func (o outer) Close() error { return o.in.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return outer{in: &reader{f: resp.Body}}, nil
+}
+`,
+		"closed through a variable": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { f := r.f; r.f = nil; return f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"closed by another method": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.stop() }
+func (r *reader) stop() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"closed by a function": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { finish(r.f); return nil }
+func finish(f io.ReadCloser) { _ = f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"generic owner": `type reader[T any] struct { last T; f io.ReadCloser }
+func (r *reader[T]) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader[int]{f: resp.Body}, nil
+}
+`,
+		"body closed through a variable": `func open() error {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return err }
+	body := resp.Body
+	return body.Close()
+}
+`,
+		"response by another name": `func open() error {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return err }
+	same := resp
+	return same.Body.Close()
+}
+`,
+		"owners one in another": `type reader struct{ io.ReadCloser }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	a := &reader{resp.Body}
+	b := &reader{a}
+	c := &reader{b}
+	d := &reader{c}
+	return d, nil
+}
+`,
+		"response in a field": `type reader struct { resp *http.Response }
+func (r *reader) Close() error { return r.resp.Body.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{resp: resp}, nil
+}
+`,
+		"embedded body": `type reader struct { io.Reader; io.Closer }
+func open() (io.ReadCloser, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{io.LimitReader(resp.Body, 9), resp.Body}, nil
+}
+`,
+		"closed after a type assertion": `type reader struct { f io.Reader }
+func (r *reader) Close() error { if c, ok := r.f.(io.Closer); ok { return c.Close() }; return nil }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+	}
+	leaked := map[string]string{
+		"owner without Close": `type reader struct { f io.ReadCloser }
+func open() (*reader, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"Close that leaves the field open": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return nil }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"Close of another field": `type reader struct { f, g io.ReadCloser }
+func (r *reader) Close() error { return r.g.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"methods that call each other": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.stop() }
+func (r *reader) stop() error { return r.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"owner that goes nowhere": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	_ = &reader{f: resp.Body}
+	return nil, nil
+}
+`,
+		"owner in a variable that goes nowhere": `type reader struct { f io.ReadCloser }
+func (r *reader) Close() error { return r.f.Close() }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	r := &reader{f: resp.Body}
+	_ = r
+	return nil, nil
+}
+`,
+		"list of what nobody closes": `type reader struct { f io.ReadCloser }
+func open() ([]any, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return []any{resp.Body}, nil
+}
+`,
+		"generic owner that leaves the field open": `type reader[T any] struct { last T; f io.ReadCloser }
+func (r *reader[T]) Close() error { return nil }
+func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader[int]{f: resp.Body}, nil
+}
+`,
+		"embedded beside the closer": `type reader struct { io.Reader; io.Closer }
+func open() (io.ReadCloser, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{resp.Body, io.NopCloser(nil)}, nil
+}
+`,
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{handed, leaked} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	cases["owner declared in another file"] = map[string]string{
+		"sample.go": head + `func open() (io.Closer, error) {
+	resp, err := http.Get("http://example.com")
+	if err != nil { return nil, err }
+	return &reader{f: resp.Body}, nil
+}
+`,
+		"reader.go": `package sample
+
+import "io"
+
+type reader struct{ f io.ReadCloser }
+
+func (r *reader) Close() error { return r.f.Close() }
+`,
+	}
+	found := rulestest.RunRuleOnCases(t, NewHTTPBodyCloseRule(), nil, cases)
+	for name := range cases {
+		_, leaks := leaked[name]
+		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}

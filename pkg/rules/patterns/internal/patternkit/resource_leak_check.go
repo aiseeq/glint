@@ -13,7 +13,7 @@ import (
 // expressions carry it; the notion of "handed on" is the same for both.
 //
 // A resource is handed on when it is returned, or passed to a call whose
-// callee takes over. A callee declared in the same file is inspected: when it
+// callee takes over, by itself or in a struct whose Close closes it. A callee declared in the same file is inspected: when it
 // never releases the parameter it received, the resource still leaks, one
 // call away. A callee that cannot be inspected is trusted with it only when
 // the parameter it takes the value as has a Close method.
@@ -114,6 +114,25 @@ func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 // or hand on, including inside the function literals it defers or calls.
 func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]bool {
 	released := make(map[types.Object]bool)
+	release := func(variables []types.Object) {
+		for _, variable := range variables {
+			released[variable] = true
+		}
+	}
+	// owned holds, by variable, the resources of the owners assigned to it.
+	owned := make(map[types.Object][]types.Object)
+	own := func(target *ast.Ident, value ast.Expr) {
+		variable := c.Info.ObjectOf(target)
+		if variable == nil {
+			return
+		}
+		resources := c.handed(value)
+		if variable.Pos() < body.Pos() || variable.Pos() > body.End() {
+			release(resources) // the owner lives on outside this body
+			return
+		}
+		owned[variable] = append(owned[variable], resources...)
+	}
 	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
 			switch node := n.(type) {
@@ -121,22 +140,44 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 				if variable := c.Releases(node); variable != nil {
 					released[variable] = true
 				}
-				for index, arg := range node.Args {
-					variable := c.Carries(ast.Unparen(arg))
-					if variable != nil && c.recipientReleases(node, index) {
-						released[variable] = true
+				if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
+					if owner := VariableOf(c.Info, ast.Unparen(sel.X)); owner != nil {
+						released[owner] = true
 					}
+				}
+				for index, arg := range node.Args {
+					if variables := c.handed(arg); len(variables) > 0 && c.recipientReleases(node, index) {
+						release(variables)
+					}
+				}
+			case *ast.AssignStmt:
+				for i, value := range node.Rhs {
+					if target, ok := node.Lhs[i].(*ast.Ident); ok {
+						own(target, value)
+					}
+				}
+			case *ast.ValueSpec:
+				for i, value := range node.Values {
+					own(node.Names[i], value)
 				}
 			case *ast.ReturnStmt:
 				for _, result := range node.Results {
-					if variable := c.Carries(ast.Unparen(result)); variable != nil {
-						released[variable] = true
-					}
+					release(c.handed(result))
 				}
 			}
 			return true
 		})
 	})
+	for changed := true; changed; { // an owner may be owned in turn
+		changed = false
+		for owner, resources := range owned {
+			if released[owner] {
+				release(resources)
+				delete(owned, owner)
+				changed = true
+			}
+		}
+	}
 	return released
 }
 
