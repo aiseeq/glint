@@ -500,6 +500,8 @@ func TestDeployFileNames(t *testing.T) {
 	for name, want := range map[string]bool{
 		".env.example": true, "backend.env.example": true, ".env.sample": true, ".env.dist": true,
 		".env": false, ".env.prod": false, "env.example.go": false,
+		".env.production.example": true, "SERVICE.env.dist": true, "credentials.json.example": false,
+		".ENV.DIST": true,
 	} {
 		assert.Equal(t, want, isEnvTemplateName(name), name)
 	}

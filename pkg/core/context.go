@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // FileContext contains all information about a file being analyzed
@@ -221,12 +223,7 @@ func (ctx *FileContext) IsEnvTemplate() bool {
 }
 
 func isEnvTemplateName(name string) bool {
-	for _, suffix := range []string{".env.example", ".env.sample", ".env.template", ".env.dist"} {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	return secretmask.IsEnvTemplate(name)
 }
 
 // IsCIConfig reports the pipeline configuration of a CI service:

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/secretmask"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -117,7 +118,7 @@ func (r *EnvKeyMissingFromDeployEnvRule) UseProjectFiles(files []*core.FileConte
 		}
 		switch {
 		case ctx.IsEnvTemplate():
-			readEnvExample(ctx.Lines, example)
+			addEnvExample(ctx.Lines, example)
 		case patternkit.ProductionGoFile(ctx):
 			if importsTesting(ctx.GoAST) {
 				continue // a test helper package: its keys are the tests'
@@ -263,6 +264,20 @@ func (r *EnvKeyMissingFromDeployEnvRule) AnalyzeFile(ctx *core.FileContext) []*c
 			"Write "+f.key+" into the server's env file with the deploy, or give it a default in the code and mark it optional in the env template"))
 	}
 	return out
+}
+
+// addEnvExample adds the keys of one more env template: a key one template needs
+// is needed, whatever another says.
+func addEnvExample(lines []string, example map[string]envExampleKey) {
+	listed := make(map[string]envExampleKey)
+	readEnvExample(lines, listed)
+	for key, ex := range listed {
+		if before, ok := example[key]; ok {
+			ex.required = ex.required && !ex.optional || before.required && !before.optional
+			ex.optional = ex.optional && before.optional
+		}
+		example[key] = ex
+	}
 }
 
 // readEnvExample records the keys of an env template with their comments:
@@ -763,7 +778,7 @@ func resolveScriptPath(target string, paths map[string]string) string {
 // — not the committed template.
 func envFileName(target string) bool {
 	base := path.Base(target)
-	if strings.HasSuffix(base, ".example") || strings.HasSuffix(base, ".sample") || strings.HasSuffix(base, ".template") {
+	if secretmask.IsEnvTemplate(base) {
 		return false
 	}
 	return base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env")

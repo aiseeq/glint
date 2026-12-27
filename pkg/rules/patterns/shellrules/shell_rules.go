@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/secretmask"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -1548,7 +1549,8 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 	knownSecrets := make(map[string]bool)
 	for _, line := range src.Lines {
 		for _, m := range secretBackupAssignment.FindAllStringSubmatch(line.Text, -1) {
-			if secretBackupPathName.MatchString(strings.Trim(m[2], `"'`)) {
+			assignedPath := strings.Trim(m[2], `"'`)
+			if secretBackupPathName.MatchString(assignedPath) && !secretBackupTemplate(assignedPath) {
 				knownSecrets[m[1]] = true
 			}
 		}
@@ -1580,7 +1582,7 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 			}
 			source, dest := strings.Trim(m[1], `"'`), strings.Trim(m[2], `"'`)
 			sv, dv := secretBackupVarRef.FindStringSubmatch(source), secretBackupVarRef.FindStringSubmatch(dest)
-			secret := secretBackupPathName.MatchString(source) && !strings.HasSuffix(strings.ToLower(source), ".example")
+			secret := secretBackupPathName.MatchString(source) && !secretBackupTemplate(source)
 			if !secret && sv != nil {
 				secret = knownSecrets[sv[1]]
 			}
@@ -1599,6 +1601,10 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 		}
 	}
 	return out
+}
+
+func secretBackupTemplate(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".example") || secretmask.IsEnvTemplate(path.Base(name))
 }
 
 var shellExitFailRe = regexp.MustCompile(`\bexit\s+[1-9]`)
