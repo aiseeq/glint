@@ -320,7 +320,7 @@ func NewCacheKeyCoarserThanFetchKeyRule() *patternkit.TypedFuncRule {
 				return true
 			}
 			obj := scope.Info.ObjectOf(key)
-			if finding, ok := coarserStore(scope.Info, loop.Body, obj); ok {
+			if finding, ok := coarserStore(scope.Info, loop, obj); ok {
 				findings = append(findings, finding)
 			}
 			return true
@@ -344,8 +344,12 @@ func isStructKeyedMap(t types.Type) bool {
 }
 
 // coarserStore finds a map stored under a field of the key while a fetch in
-// the loop takes other fields of it.
-func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patternkit.FuncFinding, bool) {
+// the loop takes other fields of it. A map that keeps only what was looked up
+// by a member of the element, the owner of an item for one, holds no result of
+// that fetch.
+func coarserStore(info *types.Info, loop *ast.RangeStmt, key types.Object) (patternkit.FuncFinding, bool) {
+	body := loop.Body
+	lookups := newMemberLookups(info, loop)
 	keyField := func(expr ast.Expr) string {
 		sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 		if !ok || !patternkit.IsIdentOf(info, sel.X, key) {
@@ -356,6 +360,7 @@ func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patt
 	type store struct {
 		first ast.Node
 		field string
+		keyed bool // some stored value may come from the key
 	}
 	stores := make(map[string]*store)
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -363,10 +368,15 @@ func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patt
 		if !ok {
 			return true
 		}
-		for _, lhs := range assign.Lhs {
+		for i, lhs := range assign.Lhs {
 			index, ok := lhs.(*ast.IndexExpr)
 			if field := keyField(indexOf(index, ok)); ok && field != "" {
-				stores[types.ExprString(index.X)] = &store{field: field}
+				name := types.ExprString(index.X)
+				if stores[name] == nil {
+					stores[name] = &store{field: field}
+				}
+				value := assign.Rhs[min(i, len(assign.Rhs)-1)]
+				stores[name].keyed = stores[name].keyed || !lookups.has(value)
 			}
 		}
 		return true
@@ -397,7 +407,7 @@ func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patt
 	})
 	for _, name := range slices.Sorted(maps.Keys(stores)) {
 		s := stores[name]
-		if s.first == nil || !slices.Contains(fetched, s.field) {
+		if s.first == nil || !s.keyed || !slices.Contains(fetched, s.field) {
 			continue
 		}
 		for _, field := range fetched {
