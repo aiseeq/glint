@@ -76,6 +76,28 @@ func TestMdBrokenLinkListFencesAndHTMLComments(t *testing.T) {
 	assert.Equal(t, []any{"missing.md", "missing-too.md", "missing-three.md"}, targets)
 }
 
+// An indented line is code where no paragraph goes on: at the start of the
+// document, after a heading, a closed fence and a closed comment. After the
+// text of a paragraph it is prose, the lazy line of a list item included.
+func TestMdBrokenLinkIndentedLines(t *testing.T) {
+	const link = "    [a](missing.md)\n"
+	for name, tt := range map[string]struct {
+		text string
+		want int
+	}{
+		"start of the document": {link, 0},
+		"after a heading":       {"# Title\n" + link, 0},
+		"after a fence":         {"```\nx\n```\n" + link, 0},
+		"after a comment":       {"<!-- a\nb -->\n" + link, 0},
+		"after a blank line":    {"text\n\n" + link, 0},
+		"inside a paragraph":    {"text\n" + link, 1},
+		"after a lazy line":     {"1. Make sure the branch exists, and the\ncommit is signed.\n\n" + link, 1},
+	} {
+		violations := analyzeMarkdown(t, "README.md", map[string]string{"README.md": tt.text})
+		assert.Len(t, violations, tt.want, name)
+	}
+}
+
 // Code opens no HTML comment: neither a fenced block nor an indented one hides
 // the prose after it.
 func TestMdBrokenLinkCommentMarkInsideCode(t *testing.T) {

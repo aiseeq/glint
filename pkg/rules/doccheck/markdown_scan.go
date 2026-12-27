@@ -21,58 +21,25 @@ type markdownLine struct {
 	prose string
 }
 
-// scanMarkdown classifies every line of a Markdown document.
-//
-// A comment and a code block hide each other's marks: a fence inside a comment
-// opens no block, and a comment opens on a line of prose only. The comments are
-// first read as if no line were code; when a line of code turns out to open
-// one, it is marked literal and the document is read again.
+// scanMarkdown classifies every line of a Markdown document. A comment and a
+// code block hide each other's marks: a fence inside a comment opens no block,
+// and a comment opens on a line of prose only.
 func scanMarkdown(lines []string) []markdownLine {
-	literal := make([]bool, len(lines))
-	for {
-		result, opener := scanMarkdownBlocks(lines, literal)
-		if opener < 0 {
-			return result
-		}
-		literal[opener] = true
-	}
-}
-
-// scanMarkdownBlocks classifies the lines; the literal ones open no comment. It
-// stops at another line of code that opens a comment of several lines and
-// returns its index, -1 without one.
-func scanMarkdownBlocks(lines []string, literal []bool) ([]markdownLine, int) {
 	result := make([]markdownLine, len(lines))
-	outside := make([]string, len(lines)) // the lines that start inside a comment are blank
-	opens := make([]bool, len(lines))
+	var blocks mdfence.Walker
 	inComment := false
 	for i, line := range lines {
-		started := inComment
-		if !started {
-			outside[i] = line
+		outside := line
+		if inComment {
+			outside = ""
 		}
-		if !literal[i] {
-			result[i].prose, inComment = blankInlineCode(line, started)
-			opens[i] = inComment && !started
-		}
-	}
-
-	previousBlank, previousCode := true, false
-	for number, line := range mdfence.Lines(strings.Join(outside, "\n")) {
-		i := number - 1
-		// An indented line that goes on with a paragraph is prose.
-		indented := line.Kind == mdfence.CodeLine && (previousBlank || previousCode)
-		if line.Kind == mdfence.FenceLine || line.Block > 0 || indented {
-			if opens[i] {
-				return nil, i
-			}
-			result[i] = markdownLine{code: true}
-			previousBlank, previousCode = false, true
+		if block := blocks.Next(outside); block.Kind != mdfence.TextLine || block.Block > 0 {
+			result[i].code = true
 			continue
 		}
-		previousBlank, previousCode = strings.TrimSpace(lines[i]) == "", false
+		result[i].prose, inComment = blankInlineCode(line, inComment)
 	}
-	return result, -1
+	return result
 }
 
 // leadingColumns returns the indentation of a line in columns (a tab advances

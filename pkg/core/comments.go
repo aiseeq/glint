@@ -129,28 +129,15 @@ func fileComments(ctx *FileContext) []lineComment {
 	return nil
 }
 
-// markdownProse blanks the code blocks of Markdown lines, fenced and
-// indented: what they hold is quoted, not part of the document. A fence
-// closes on a fence of its character at least as long as the opening one; an
-// indented line is code unless it continues a paragraph.
+// markdownProse blanks the code blocks of Markdown lines, fenced and indented:
+// what they hold is quoted, not part of the document.
 func markdownProse(lines []string) []string {
 	out := make([]string, len(lines))
-	text := strings.Join(lines, "\n")
-	paragraph := false
-	for number, blockLine := range mdfence.Lines(text) {
-		i := number - 1
-		line := lines[i]
-		if blockLine.Kind == mdfence.FenceLine || blockLine.Block > 0 {
-			paragraph = false
-			continue
+	var blocks mdfence.Walker
+	for i, line := range lines {
+		if block := blocks.Next(line); block.Kind == mdfence.TextLine && block.Block == 0 {
+			out[i] = line
 		}
-		blank := strings.TrimSpace(line) == ""
-		if blockLine.Kind == mdfence.CodeLine && !paragraph {
-			continue // indented code
-		}
-		out[i] = line
-		trimmed := strings.TrimLeft(line, " \t")
-		paragraph = !blank && !strings.HasPrefix(trimmed, "#")
 	}
 	return out
 }
