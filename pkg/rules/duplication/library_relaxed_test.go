@@ -55,7 +55,7 @@ func CanRead(admin bool, groups []string, owner string) bool {
 // Sum adds the amounts of the lines of a file.
 func Sum(path string, lines []string, most int) (int, error) {
 	if _, err := os.Stat(path); err != nil {
-		return 0, fmt.Errorf("no lines: %w", err)
+		return 0, fmt.Errorf("no lines in %s", path)
 	}
 	total := 0
 	for i, line := range lines {
@@ -335,7 +335,7 @@ func mayOpen(teams []string, owner string) bool {
 }
 `, ""},
 		"without a check that calls": {sum(""), ""},
-		"plain error in a loop":      {sum("\tif _, err := os.Stat(file); err != nil {\n\t\treturn 0, fmt.Errorf(\"no rows: %w\", err)\n\t}\n"), "of function Sum of library example.com/owner/lib, without the error it returns"},
+		"plain error in a loop":      {sum("\tif _, err := os.Stat(file); err != nil {\n\t\treturn 0, fmt.Errorf(\"no rows in %s\", file)\n\t}\n"), "of function Sum of library example.com/owner/lib, without the error it returns"},
 		"plain errors after else": {`package app
 
 import (

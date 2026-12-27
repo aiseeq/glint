@@ -169,7 +169,7 @@ func (s *inlineExprFunctionScan) reassignedUTC(info *types.Info, obj types.Objec
 // alwaysUTC reports a local that holds nothing but times in UTC.
 func (s *inlineExprFunctionScan) alwaysUTC(info *types.Info, obj types.Object, seen map[types.Object]bool) bool {
 	def, ok := s.localDefs[obj]
-	if !ok || def.part != "" || s.odd[obj] || seen[obj] {
+	if !ok || s.odd[obj] || seen[obj] {
 		return false
 	}
 	seen[obj] = true

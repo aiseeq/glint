@@ -46,7 +46,7 @@ const shapeLibraryTS = "export function payoutDay(when: Date): string {\n" +
 	"}\n\n" +
 	"export function inMoney(text: string): string {\n" +
 	"  const low = text.trim().toLowerCase()\n" +
-	"  return `\\${text} is ${low}`\n" +
+	"  return `${low.replace(/\\s+/g, '-').slice(0, 40)} is \\${text}`\n" +
 	"}\n\n" +
 	"export function lastWord(text: string): string {\n" +
 	"  const at = text.trim()\n" +
@@ -108,7 +108,7 @@ func TestTSCopyWithoutConstants(t *testing.T) {
 		"nothing without a name": {"export const first = (s: string) => s?.trim().toLowerCase().replace(/\\s+/g, '-')\n", "", 0},
 		"the sum in its place":   {"export const twice = (a: number, b: number) => ((a + b) * 2).toFixed(2).padStart(9, ' ')\n", "function doubled of library", 1},
 		"another sum":            {"export const twice = (a: number, b: number) => (a + b * 2).toFixed(2).padStart(9, ' ')\n", "", 0},
-		"a name in the text":     {"export const money = (line: string) => `\\${line} is ${line.trim().toLowerCase()}`\n", "", 0},
+		"a name in the text":     {"export const money = (line: string) => `${line.trim().toLowerCase().replace(/\\s+/g, '-').slice(0, 40)} is \\${line}`\n", "", 0},
 		"a day of an ISO text":   {"export const dayOf = (at: Date) => at.toISOString().slice(0, 10).trim()\n", "", 0},
 		"inside a function":      {"export function outer() {\n  " + day + "  return viewDay\n}\n", "", 0},
 		"constant read late":     {"function viewDay(d: Date) {\n  const y = d.getFullYear()\n  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${y}`\n}\n", "", 0},

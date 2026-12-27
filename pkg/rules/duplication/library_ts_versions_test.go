@@ -41,12 +41,13 @@ func TestDuplicateFuncOfLibraryTypeScriptOfTwoVersions(t *testing.T) {
 		want         int
 		warning      string
 	}{
-		"the same functions":              {server: oneReturnDay + clock, tool: oneReturnDay + clock + added, want: 2},
-		"a type left out in one version":  {server: oneReturnDay + clock, tool: "export function payoutDay(value: Date) {\n  return value.toISOString().slice(0, 10)\n}\n" + clock, want: 2},
-		"another body in one version":     {server: oneReturnDay + clock, tool: other + clock, warning: "payoutDay: not the same in " + versions},
-		"no such function in one version": {server: oneReturnDay + clock, tool: clock, warning: "payoutDay: not the same in " + versions},
-		"another result in one version":   {server: oneReturnDay + clock, tool: oneReturnDay + "export function get(): any { return {} }\n", want: 1, warning: "get: not the same in " + versions},
-		"nothing to compare with":         {server: added, tool: added + "export const more = 1\n"},
+		"the same functions":                   {server: oneReturnDay + clock, tool: oneReturnDay + clock + added, want: 2},
+		"a type left out in one version":       {server: oneReturnDay + clock, tool: "export function payoutDay(value: Date) {\n  return value.toISOString().slice(0, 10)\n}\n" + clock, want: 2},
+		"another body in one version":          {server: oneReturnDay + clock, tool: other + clock, warning: "payoutDay: not the same in " + versions},
+		"no such function in one version":      {server: oneReturnDay + clock, tool: clock, warning: "payoutDay: not the same in " + versions},
+		"another result in one version":        {server: oneReturnDay + clock, tool: oneReturnDay + "export function get(): any { return {} }\n", want: 1, warning: "get: not the same in " + versions},
+		"nothing to compare with":              {server: added, tool: added + "export const more = 1\n"},
+		"a date only in one, no day in either": {server: clock, tool: added},
 		"two libraries of one name": {
 			server: oneReturnDay + clock, tool: other + clock, toolLib: "example.com/owner/other@v1.0.0",
 			warning: "payoutDay: not the same in example.com/owner/lib v1.0.0 and example.com/owner/other v1.0.0",
