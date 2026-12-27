@@ -113,7 +113,7 @@ said "grep DSN $ENV_FILE | sed 's/x/y/'"
 // A command inside the script of bash -c stands where the script does,
 // whatever options come before it.
 func TestShellCommandsOffsetInScript(t *testing.T) {
-	for _, line := range []string{"bash -c 'kill 0'", "bash -o pipefail -c 'kill 0'", "sudo sh -e -c 'kill 0'"} {
+	for _, line := range []string{"bash -c 'kill 7'", "bash -o pipefail -c 'kill 7'", "sudo sh -e -c 'kill 7'"} {
 		commands := shellCommands(line)
 		require.Len(t, commands, 1, line)
 		assert.Equal(t, strings.Index(line, "'"), commands[0].offset, line)
