@@ -59,7 +59,7 @@ func (p *tsExpressionPrinter) print(start, end int) ([]string, bool) {
 			continue
 		case tok.kind == tsIdent && (s.text(i-1) == "." || s.text(i-1) == "?."):
 		case known:
-			if len(value) > 1 && (i > start && !strings.Contains("(,[", s.text(i-1)) || i+1 < end && !strings.Contains("),]", s.text(i+1))) {
+			if !tsChain(value) && (i > start && !strings.Contains("(,[", s.text(i-1)) || i+1 < end && !strings.Contains("),]", s.text(i+1))) {
 				value = slices.Concat([]string{"("}, value, []string{")"})
 			}
 			out = append(out, value...)
@@ -78,6 +78,25 @@ func (p *tsExpressionPrinter) print(start, end int) ([]string, bool) {
 		out = append(out, tok.text)
 	}
 	return out, true
+}
+
+// tsChain reports a value that needs no brackets in another expression: a name
+// with the properties, the calls and the indexes after it. After ?. the
+// brackets end what is left out.
+func tsChain(value []string) bool {
+	depth := 0
+	for i, tok := range value {
+		switch {
+		case tok == "(" || tok == "[":
+			depth++
+		case tok == ")" || tok == "]":
+			depth--
+		case depth > 0 || tok == "." || i > 0 && value[i-1] == ".":
+		case i > 0 || !strings.HasPrefix(tok, "$") && !tsConversions[tok]:
+			return false
+		}
+	}
+	return true
 }
 
 // template prints the text of a template and the expressions in it.
@@ -245,7 +264,7 @@ func (s *tsSource) tailKey(steps []tsStep) string {
 	var out []string
 	for _, step := range steps {
 		value, ok := printer.print(step.start, step.end)
-		if !ok || read[step.name] != "" || own[step.name] != nil {
+		if !ok || own[step.name] != nil {
 			return ""
 		}
 		out = append(append(out, "="), value...)
@@ -308,7 +327,7 @@ func (s *tsSource) libraryShapeKeys(f tsFunc) []string {
 // tail finds the library function whose body f ends with, and the line where
 // it starts; whole reports that f does nothing else.
 func (l *tsLibrary) tail(s *tsSource, f tsFunc) (match libraryMatch, line int, whole, found bool) {
-	if !l.tails || f.bodyClose < 0 || s.fileFacts().ownConversion {
+	if facts := s.fileFacts(); !l.tails || f.bodyClose < 0 || facts.ownConversion || facts.ownDate {
 		return libraryMatch{}, 0, false, false
 	}
 	first := f.bodyOpen + 1

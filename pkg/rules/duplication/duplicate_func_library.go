@@ -67,7 +67,7 @@ func NewDuplicateFuncOfLibraryRule() *DuplicateFuncOfLibraryRule {
 		loadLibraryKeys: loadLibraryFunctionKeys,
 		BaseRule: rules.NewBaseRule(
 			"duplicate-func-of-library", "duplication",
-			"Compares function bodies with exported functions from required libraries and git HEADs of same-owner peer modules in peer_roots; function names do not matter",
+			"Compares function bodies with functions from required libraries, long unexported ones among them, and git HEADs of same-owner peer modules in peer_roots; a copy that lost a check or an error is found as well, function names do not matter",
 			core.SeverityMedium,
 		).DeclareSettings(
 			rules.NewSettingSpec("library_modules", "string list", []string{}, "Module path prefixes treated as libraries.", []string{"example.com/shared"}),
@@ -140,6 +140,8 @@ type libraryNearFunction struct {
 	Lang string   `json:"lang"`
 	File string   `json:"file,omitempty"`
 	Body nearBody `json:"body"`
+	// Lost is what a copy of a relaxed form lacks (lostPart).
+	Lost string `json:"lost,omitempty"`
 	// One is the key of a TypeScript function of one return (oneReturnKey).
 	One string `json:"one,omitempty"`
 	// Shapes are the keys of its copies in another writing (libraryShapeKeys).
@@ -166,8 +168,12 @@ type libraryMatch struct {
 	peer                                  bool
 	types                                 []string
 	// source tells apart the copies of a TypeScript package the project gets:
-	// the digest of the library's files.
+	// the module and the digest of the library's files or its version.
 	source string
+	// lost is what the copy lacks of the function (lostPart).
+	lost string
+	// oneReturn tells a TypeScript function of one return (oneReturnKey).
+	oneReturn bool
 }
 
 // moduleLibrary is what the libraries of one project module offer: the exact
@@ -185,6 +191,8 @@ type moduleLibrary struct {
 	tsInlineOne         []tsOneReturn
 	tsDate              []libraryMatch
 	tsPackages          []libraryMatch
+	// tsNames are the functions of the packages, compared or not.
+	tsNames             []libraryMatch
 	inline              []inlineCandidate
 	inlineRunCandidates []inlineRunCandidate
 	inlineRuns          *inlineRunIndex
@@ -558,13 +566,14 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 		}
 	}
 	mergeImportableFunctions(lib.keys, project, dep, entry)
+	source := dep.path + " " + digest
 	if entry.TSPackage != "" {
-		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: strings.TrimSpace(dep.path + " " + dep.version), source: digest})
+		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: strings.TrimSpace(dep.path + " " + dep.version), source: source})
 	}
-	mergeNearFunctions(lib, project, dep, entry, digest)
+	mergeNearFunctions(lib, project, dep, entry, source)
 	for i := range entry.Relaxed {
 		if fn := &entry.Relaxed[i]; packageImportableFrom(project.path, fn.ImportPath) {
-			lib.relaxedCandidates = append(lib.relaxedCandidates, newNearCandidate(libraryMatch{name: fn.Name, module: dep.path, packageName: fn.Package, importPath: fn.ImportPath}, fn.Body))
+			lib.relaxedCandidates = append(lib.relaxedCandidates, newNearCandidate(libraryMatch{name: fn.Name, module: dep.path, packageName: fn.Package, importPath: fn.ImportPath, lost: fn.Lost}, fn.Body))
 		}
 	}
 	for i := range entry.Hidden {
@@ -609,9 +618,11 @@ func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDepende
 				lib.goCandidates = append(lib.goCandidates, newNearCandidate(match, fn.Body))
 			}
 		case "ts":
+			match.source, match.oneReturn = source, fn.One != ""
+			lib.tsNames = append(lib.tsNames, match)
 			for _, name := range fn.RootNames {
 				rootMatch := match
-				rootMatch.name, rootMatch.source = name, source
+				rootMatch.name = name
 				if fn.DateResult {
 					lib.tsDate = append(lib.tsDate, rootMatch)
 				}
@@ -971,11 +982,19 @@ func (r *DuplicateFuncOfLibraryRule) libraryViolation(file *core.FileContext, fd
 	packageName := importedName(file, match)
 	message := fmt.Sprintf("Function %s duplicates function %s of library %s — call %s.%s instead", fd.Name.Name, match.name, match.module, packageName, match.name)
 	if !exact {
-		message = fmt.Sprintf("Function %s is a near copy (%d%% alike) of function %s of library %s — call %s.%s instead", funcDisplayName(fd), int(score*100), match.name, match.module, packageName, match.name)
+		library := match.module
+		if match.lost != "" {
+			library += ", " + match.lost
+		}
+		message = fmt.Sprintf("Function %s is a near copy (%d%% alike) of function %s of library %s — call %s.%s instead", funcDisplayName(fd), int(score*100), match.name, library, packageName, match.name)
 	}
 	v := r.CreateViolation(file.RelPath, line, message)
 	v.WithCode(strings.TrimSpace(file.GetLine(line)))
-	v.WithSuggestion(fmt.Sprintf("Call %s.%s instead of keeping a copy", packageName, match.name))
+	suggestion := fmt.Sprintf("Call %s.%s instead of keeping a copy", packageName, match.name)
+	if match.lost != "" {
+		suggestion += "; the function will then do what the copy leaves out, so look at its callers"
+	}
+	v.WithSuggestion(suggestion)
 	return v
 }
 

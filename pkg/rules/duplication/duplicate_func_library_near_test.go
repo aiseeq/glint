@@ -200,9 +200,14 @@ func nearLibraryFilesFindings(t *testing.T, libFiles map[string]string, source s
 // looks at each package apart.
 func nearLibraryCases(t *testing.T, libSource string, sources map[string]string) map[string][]*core.Violation {
 	t.Helper()
+	return nearLibraryFilesCases(t, map[string]string{"lib.go": libSource}, sources)
+}
+
+func nearLibraryFilesCases(t *testing.T, library, sources map[string]string) map[string][]*core.Violation {
+	t.Helper()
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := t.TempDir()
-	writeLibraryTestModule(t, filepath.Join(root, "library"), "example.com/owner/lib", map[string]string{"lib.go": libSource})
+	writeLibraryTestModule(t, filepath.Join(root, "library"), "example.com/owner/lib", library)
 	consumer := filepath.Join(root, "consumer")
 	files := map[string]string{"go.mod": "module example.com/owner/app\n\ngo 1.24\n\nrequire example.com/owner/lib v1.0.0\nreplace example.com/owner/lib => ../library\n"}
 	names := slices.Sorted(maps.Keys(sources))
@@ -231,11 +236,16 @@ type nearCase struct{ source, subject string }
 
 func checkNearCases(t *testing.T, libSource string, cases map[string]nearCase) {
 	t.Helper()
+	checkNearFilesCases(t, map[string]string{"lib.go": libSource}, cases)
+}
+
+func checkNearFilesCases(t *testing.T, library map[string]string, cases map[string]nearCase) {
+	t.Helper()
 	sources := map[string]string{}
 	for name, tc := range cases {
 		sources[name] = tc.source
 	}
-	found := nearLibraryCases(t, libSource, sources)
+	found := nearLibraryFilesCases(t, library, sources)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			violations := found[name]

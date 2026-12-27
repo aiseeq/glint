@@ -196,7 +196,7 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 			facts.ownConversion = facts.ownConversion || tsConversions[s.text(j)]
 		}
 	}
-	if tsConversions[name] && (prev == "function" || prev == "class" || next == "=") {
+	if tsConversions[name] && (prev == "function" || prev == "class" || prev == "enum" || prev == "namespace" || prev == "module" || next == "=") {
 		facts.ownConversion = true
 	}
 	switch {
@@ -347,8 +347,12 @@ func (s *tsSource) dateFunctionResult(f tsFunc) bool {
 func (l *tsLibrary) calendarExport() (libraryMatch, bool) {
 	var best libraryMatch
 	found := false
-	for key, fn := range l.inlineOne {
-		if fn.peer || !tsCalendarKey(key) {
+	for key := range l.inlineOne {
+		if !tsCalendarKey(key) {
+			continue
+		}
+		fn := l.inlineOne[key]
+		if fn.peer {
 			continue
 		}
 		if !found || libraryMatchLess(fn, best) {

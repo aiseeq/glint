@@ -26,17 +26,31 @@ const minHiddenCopyTokens = 2 * minGoNearCopyTokens
 // plain text where it returns an error of its package. The text of an error a
 // function makes says nothing of what the function does.
 func addRelaxedFunctions(entry *libraryCacheEntry, pkg *packages.Package, fd *ast.FuncDecl, found libraryFunction) {
-	for skipped := range leadingChecks(fd.Body.List) + 1 {
+	for skipped := range leadingChecks(pkg.TypesInfo, fd.Body.List) + 1 {
 		for _, plain := range []bool{false, true} {
 			body, changed := relaxedBody(pkg.TypesInfo, fd.Body.List[skipped:], plain)
 			if plain && !changed {
 				continue
 			}
 			if form := goNearBody(pkg.TypesInfo, withBody(fd, body), true); len(form.Tokens) >= minGoNearCopyTokens {
-				entry.Relaxed = append(entry.Relaxed, libraryNearFunction{libraryFunction: found, Lang: "go", Body: form})
+				entry.Relaxed = append(entry.Relaxed, libraryNearFunction{libraryFunction: found, Lang: "go", Body: form, Lost: lostPart(skipped > 0, plain)})
 			}
 		}
 	}
+}
+
+// lostPart says what a copy of a relaxed form does otherwise than the library
+// function: calling the function instead changes that.
+func lostPart(check, plain bool) string {
+	switch {
+	case check && plain:
+		return "without the check it starts with and the error it returns"
+	case check:
+		return "without the check it starts with"
+	case plain:
+		return "without the error it returns"
+	}
+	return "with other texts of its errors"
 }
 
 // addHiddenFunction adds a function or method the library does not export.
@@ -53,20 +67,38 @@ func withBody(fd *ast.FuncDecl, body *ast.BlockStmt) *ast.FuncDecl {
 	return &out
 }
 
-// leadingChecks counts the statements a body starts with that only return.
-func leadingChecks(list []ast.Stmt) int {
+// leadingChecks counts the statements a body starts with that refuse an
+// argument: they return an error made there and do nothing else. A check that
+// returns an answer decides what the function does, so a function without it is
+// another one.
+func leadingChecks(info *types.Info, list []ast.Stmt) int {
 	count := 0
 	for _, stmt := range list {
 		check, ok := stmt.(*ast.IfStmt)
-		if !ok || check.Else != nil || len(check.Body.List) != 1 {
+		if !ok || check.Init != nil || check.Else != nil || len(check.Body.List) != 1 {
 			break
 		}
-		if _, ok := check.Body.List[0].(*ast.ReturnStmt); !ok {
+		ret, ok := check.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) == 0 || !makesError(info, ret.Results[len(ret.Results)-1]) {
 			break
 		}
 		count++
 	}
 	return count
+}
+
+// makesError reports an error made of a text or of an error of a package, not
+// one a call returned.
+func makesError(info *types.Info, expr ast.Expr) bool {
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.FullName() == "errors.New" {
+				return true
+			}
+		}
+	}
+	text, _ := relaxedError(info, expr, true)
+	return text != expr
 }
 
 // relaxedBody returns the statements with the text of every error they make
@@ -75,15 +107,16 @@ func leadingChecks(list []ast.Stmt) int {
 // are shared with other rules, so those on the way to an error are copied.
 func relaxedBody(info *types.Info, list []ast.Stmt, plain bool) (body *ast.BlockStmt, changed bool) {
 	var block func(*ast.BlockStmt) *ast.BlockStmt
-	relax := func(stmt ast.Stmt) ast.Stmt {
+	var relax func(ast.Stmt) ast.Stmt
+	relax = func(stmt ast.Stmt) ast.Stmt {
 		switch x := stmt.(type) {
 		case *ast.BlockStmt:
 			return block(x)
 		case *ast.IfStmt:
 			out := *x
 			out.Body = block(x.Body)
-			if other, ok := x.Else.(*ast.BlockStmt); ok {
-				out.Else = block(other)
+			if x.Else != nil {
+				out.Else = relax(x.Else)
 			}
 			return &out
 		case *ast.ForStmt:
@@ -183,7 +216,7 @@ func (r *DuplicateFuncOfLibraryRule) lostPartDuplicate(file *core.FileContext, i
 	line := file.LineFor(fd)
 	v := r.CreateViolation(file.RelPath, line, fmt.Sprintf("Function %s is a near copy (%d%% alike) of %s of library %s, which it does not export — export one function there and call it from both", funcDisplayName(fd), int(score*100), match.fn.name, match.fn.module))
 	v.WithCode(strings.TrimSpace(file.GetLine(line)))
-	v.WithSuggestion(fmt.Sprintf("Export the common part of %s from package %s and call it instead of keeping a copy", match.fn.name, match.fn.packageName))
+	v.WithSuggestion(fmt.Sprintf("Call what package %s exports over %s, or export the common part there, instead of keeping a copy", match.fn.packageName, match.fn.name))
 	return v, true
 }
 
