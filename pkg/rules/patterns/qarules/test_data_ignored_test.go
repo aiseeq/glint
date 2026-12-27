@@ -1,12 +1,10 @@
 package qarules
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // Repro from a real project: a test read recordings from testdata that
