@@ -3,8 +3,8 @@ package patternkit
 import (
 	"go/ast"
 	"go/types"
-
-	"golang.org/x/tools/go/types/typeutil"
+	"iter"
+	"slices"
 )
 
 // ResourceLeakCheck finds resources a function opens and neither releases nor
@@ -13,10 +13,11 @@ import (
 // expressions carry it; the notion of "handed on" is the same for both.
 //
 // A resource is handed on when it is returned, or passed to a call whose
-// callee takes over, by itself or in a struct whose Close closes it. A callee declared in the same file is inspected: when it
-// never releases the parameter it received, the resource still leaks, one
-// call away. A callee that cannot be inspected is trusted with it only when
-// the parameter it takes the value as has a Close method.
+// callee takes over, by itself or in a struct whose Close closes it. A callee
+// declared in the same file is inspected: when it never releases the parameter
+// it received, the resource still leaks, one call away. A callee that cannot
+// be inspected is trusted with it only when the parameter it takes the value
+// as has a Close method.
 type ResourceLeakCheck struct {
 	File *ast.File
 	Info *types.Info
@@ -29,7 +30,8 @@ type ResourceLeakCheck struct {
 	// to a call or returned, or nil.
 	Carries func(expr ast.Expr) types.Object
 
-	decls map[types.Object]*ast.FuncDecl
+	decls        map[types.Object]*ast.FuncDecl
+	closedFields map[*types.Var]bool
 }
 
 // openedResource is one variable a function body assigned a resource to.
@@ -44,20 +46,47 @@ type openedResource struct {
 // neither released nor handed on, in source order.
 func (c *ResourceLeakCheck) Leaks() []openedResource {
 	var leaked []openedResource
-	ast.Inspect(c.File, func(n ast.Node) bool {
-		var body *ast.BlockStmt
-		switch fn := n.(type) {
-		case *ast.FuncDecl:
-			body = fn.Body
-		case *ast.FuncLit:
-			body = fn.Body
-		}
-		if body != nil {
-			leaked = append(leaked, c.leaksIn(body)...)
-		}
-		return true
-	})
+	for fn := range c.functions() {
+		leaked = append(leaked, c.leaksIn(fn.Body)...)
+	}
 	return leaked
+}
+
+// function is a function of the file with a body: a declared one, whose
+// receiver is nil when it is no method, or a literal.
+type function struct {
+	Recv, Params, Results *ast.FieldList
+	Body                  *ast.BlockStmt
+}
+
+// functions yields the functions of the file in source order, one with
+// literals inside before them.
+func (c *ResourceLeakCheck) functions() iter.Seq[function] {
+	return func(yield func(function) bool) {
+		more := true
+		ast.Inspect(c.File, func(n ast.Node) bool {
+			switch fn := n.(type) {
+			case *ast.FuncDecl:
+				if fn.Body != nil {
+					more = more && yield(function{fn.Recv, fn.Type.Params, fn.Type.Results, fn.Body})
+				}
+			case *ast.FuncLit:
+				more = more && yield(function{nil, fn.Type.Params, fn.Type.Results, fn.Body})
+			}
+			return more
+		})
+	}
+}
+
+func fieldNames(list *ast.FieldList) []*ast.Ident {
+	if list == nil {
+		return nil
+	}
+	var names []*ast.Ident
+	for _, field := range list.List {
+		names = append(names, field.Names...)
+	}
+	return names
 }
 
 // leaksIn checks the resources one function body opens on its own reachable
@@ -119,22 +148,23 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 			released[variable] = true
 		}
 	}
+	rewritten := c.rewritten(body, c.keeps)
 	// owned holds, by variable, the resources of the owners assigned to it.
 	owned := make(map[types.Object][]types.Object)
-	own := func(target *ast.Ident, value ast.Expr) {
-		variable := c.Info.ObjectOf(target)
-		if variable == nil {
-			return
+	own := func(target, value ast.Expr) {
+		variable, resources := c.receives(target, value)
+		_, isName := ast.Unparen(target).(*ast.Ident)
+		switch {
+		case len(resources) == 0:
+		case variable == nil || c.outlives(variable, !isName, body):
+			release(resources)
+		case !rewritten[variable]:
+			owned[variable] = append(owned[variable], resources...)
 		}
-		resources := c.handed(value)
-		if variable.Pos() < body.Pos() || variable.Pos() > body.End() {
-			release(resources) // the owner lives on outside this body
-			return
-		}
-		owned[variable] = append(owned[variable], resources...)
 	}
 	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
+			eachAssigned(n, own)
 			switch node := n.(type) {
 			case *ast.CallExpr:
 				if variable := c.Releases(node); variable != nil {
@@ -149,16 +179,6 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 					if variables := c.handed(arg); len(variables) > 0 && c.recipientReleases(node, index) {
 						release(variables)
 					}
-				}
-			case *ast.AssignStmt:
-				for i, value := range node.Rhs {
-					if target, ok := node.Lhs[i].(*ast.Ident); ok {
-						own(target, value)
-					}
-				}
-			case *ast.ValueSpec:
-				for i, value := range node.Values {
-					own(node.Names[i], value)
 				}
 			case *ast.ReturnStmt:
 				for _, result := range node.Results {
@@ -181,48 +201,126 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 	return released
 }
 
-// recipientReleases reports whether the callee takes over the argIndex-th
-// argument of call. A callee declared in this file is inspected: it takes over
-// what it closes. Any other callee is trusted only when the parameter it
-// receives the value as can be closed at all — a function taking an io.Reader
-// or `any` reads or prints the resource, it does not own it.
-func (c *ResourceLeakCheck) recipientReleases(call *ast.CallExpr, argIndex int) bool {
-	if callee := typeutil.StaticCallee(c.Info, call); callee != nil {
-		if decl := c.declaration(callee.Origin()); decl != nil && decl.Body != nil && !isVariadicAt(decl.Type, argIndex) {
-			return c.declarationReleases(decl, argIndex)
+// receives returns the resources an assignment puts into a variable, or into a
+// field of one that closes it. No variable is returned for a field some
+// statement of the file closes: the variable has no Close to be called.
+func (c *ResourceLeakCheck) receives(target, value ast.Expr) (types.Object, []types.Object) {
+	if value == nil {
+		return nil, nil
+	}
+	target = ast.Unparen(target)
+	if _, ok := target.(*ast.Ident); ok {
+		variable := VariableOf(c.Info, target)
+		if variable == nil {
+			return nil, nil
+		}
+		return variable, c.handed(value)
+	}
+	root, path := c.fieldOf(target)
+	if root == nil {
+		return nil, nil
+	}
+	var owned, closed []types.Object
+	for _, resource := range c.held(value) {
+		switch {
+		case c.typeCloses(root.Type(), append(path[:len(path):len(path)], resource.path...)):
+			owned = append(owned, resource.variable)
+		case len(resource.path) == 0 && c.closesField(path[len(path)-1]):
+			closed = append(closed, resource.variable)
 		}
 	}
-	return HasCloseMethod(ParameterType(c.Info, call, argIndex))
+	if len(owned) > 0 {
+		return root, owned
+	}
+	return nil, closed
 }
 
-// declarationReleases reports whether the function closes its argIndex-th
-// parameter. An unnamed or blank parameter cannot be closed.
-func (c *ResourceLeakCheck) declarationReleases(decl *ast.FuncDecl, argIndex int) bool {
-	param := ParamIdentAt(decl.Type, argIndex)
-	if param == nil {
+// fieldOf returns the variable a chain of fields starts from, and the fields.
+func (c *ResourceLeakCheck) fieldOf(expr ast.Expr) (types.Object, []*types.Var) {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return VariableOf(c.Info, x), nil
+	case *ast.StarExpr:
+		return c.fieldOf(x.X)
+	case *ast.SelectorExpr:
+		if selection := c.Info.Selections[x]; selection != nil && selection.Kind() == types.FieldVal {
+			root, path := c.fieldOf(x.X)
+			return root, append(path, selectedFields(selection)...)
+		}
+	}
+	return nil, nil
+}
+
+// closesField reports whether a statement of the file closes what a field holds.
+func (c *ResourceLeakCheck) closesField(field *types.Var) bool {
+	if c.closedFields == nil {
+		c.closedFields = make(map[*types.Var]bool)
+		ast.Inspect(c.File, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
+				_, path := c.fieldOf(sel.X)
+				for _, read := range path {
+					c.closedFields[read] = true
+				}
+			}
+			return true
+		})
+	}
+	return c.closedFields[field]
+}
+
+// outlives reports whether what body puts into a variable, or into a field of
+// it, is closed after body is done. A variable of the package and a result
+// with a name go on, and so does what a pointer among the parameters leads to;
+// a variable of the function around a literal is for that function to close.
+func (c *ResourceLeakCheck) outlives(variable types.Object, inField bool, body *ast.BlockStmt) bool {
+	if variable.Parent() == variable.Pkg().Scope() {
+		return true
+	}
+	if body.Pos() <= variable.Pos() && variable.Pos() < body.End() {
 		return false
 	}
-	variable := c.Info.Defs[param]
-	if variable == nil {
+	var around *ast.BlockStmt
+	for fn := range c.functions() {
+		for _, result := range fieldNames(fn.Results) {
+			if c.Info.Defs[result] == variable {
+				return true
+			}
+		}
+		for _, param := range slices.Concat(fieldNames(fn.Recv), fieldNames(fn.Params)) {
+			if c.Info.Defs[param] == variable {
+				_, isPointer := variable.Type().Underlying().(*types.Pointer)
+				return inField && isPointer
+			}
+		}
+		// The functions come from the outside in.
+		if fn.Body.Pos() <= variable.Pos() && variable.Pos() < fn.Body.End() {
+			around = fn.Body
+		}
+	}
+	return around != nil && c.releasedIn(around)[variable]
+}
+
+// keeps reports a value that takes over what the variable held before.
+func (c *ResourceLeakCheck) keeps(variable types.Object, value ast.Expr) bool {
+	if slices.Contains(c.handed(value), variable) {
+		return true
+	}
+	call, ok := ast.Unparen(value).(*ast.CallExpr)
+	if !ok {
 		return false
 	}
-	closes := false
-	ast.Inspect(decl.Body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return !closes
+	for i, arg := range call.Args {
+		if slices.Contains(c.handed(arg), variable) && c.recipientReleases(call, i) {
+			return true
 		}
-		if c.Releases(call) == variable {
-			closes = true
-		}
-		// A parameter typed as the closer itself: body io.Closer, body.Close().
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" &&
-			VariableOf(c.Info, ast.Unparen(sel.X)) == variable {
-			closes = true
-		}
-		return !closes
-	})
-	return closes
+	}
+	return false
+}
+
+// recipientReleases reports whether the callee takes over the argIndex-th
+// argument of call.
+func (c *ResourceLeakCheck) recipientReleases(call *ast.CallExpr, argIndex int) bool {
+	return c.argumentCloses(call, argIndex, nil, make(map[closing]bool))
 }
 
 // ParameterType returns the type of the parameter the argIndex-th argument of

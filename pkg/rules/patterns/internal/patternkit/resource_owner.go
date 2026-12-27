@@ -4,19 +4,31 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// handed returns the variables whose resources go where expr goes: the one
-// expr carries, and those a struct literal takes into fields its Close closes.
-func (c *ResourceLeakCheck) handed(expr ast.Expr) []types.Object {
+// heldResource is a resource a value holds: the variable it was opened in, and
+// the fields that lead to it from the value. No fields are left once the value
+// is the resource, or closes it by its own Close.
+type heldResource struct {
+	variable types.Object
+	path     []*types.Var
+}
+
+// listElement stands in a path for an element of a slice, an array or a map.
+var listElement = types.NewField(token.NoPos, nil, "element", types.Typ[types.Invalid], false)
+
+// held returns the resources expr holds: the one it carries, and those its
+// literals take into their fields and elements.
+func (c *ResourceLeakCheck) held(expr ast.Expr) []heldResource {
 	expr = ast.Unparen(expr)
 	if variable := c.Carries(expr); variable != nil {
-		return []types.Object{variable}
+		return []heldResource{{variable: variable}}
 	}
-	if address, ok := expr.(*ast.UnaryExpr); ok && address.Op == token.AND {
-		expr = ast.Unparen(address.X)
+	if inner := c.sameValue(expr); inner != nil {
+		return c.held(inner)
 	}
 	literal, ok := expr.(*ast.CompositeLit)
 	if !ok {
@@ -26,113 +38,358 @@ func (c *ResourceLeakCheck) handed(expr ast.Expr) []types.Object {
 	if owner == nil {
 		return nil
 	}
-	fields, ok := owner.Underlying().(*types.Struct)
-	if !ok {
-		return nil
-	}
-	var variables []types.Object
+	fields, isStruct := owner.Underlying().(*types.Struct)
+	var resources []heldResource
 	for i, element := range literal.Elts {
-		field, value := i, element
-		if pair, ok := element.(*ast.KeyValueExpr); ok {
-			field, value = fieldIndex(fields, c.Info.ObjectOf(pair.Key.(*ast.Ident))), pair.Value
+		field := listElement
+		pair, named := element.(*ast.KeyValueExpr)
+		if named {
+			element = pair.Value
 		}
-		if owned := c.handed(value); len(owned) > 0 && c.ownerCloses(owner, field) {
-			variables = append(variables, owned...)
+		switch {
+		case isStruct && named:
+			key, isName := pair.Key.(*ast.Ident)
+			if !isName {
+				continue
+			}
+			if field, isName = c.Info.ObjectOf(key).(*types.Var); !isName {
+				continue
+			}
+		case isStruct:
+			field = fields.Field(i)
+		}
+		for _, resource := range c.held(element) {
+			resource.path = append([]*types.Var{field.Origin()}, resource.path...)
+			if c.typeCloses(owner, resource.path) {
+				resource.path = nil
+			}
+			resources = append(resources, resource)
+		}
+	}
+	return resources
+}
+
+// sameValue returns the operand of an expression that is its operand in
+// another type: an address, what a pointer points to, a conversion, a type
+// assertion.
+func (c *ResourceLeakCheck) sameValue(expr ast.Expr) ast.Expr {
+	switch x := expr.(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return x.X
+		}
+	case *ast.StarExpr:
+		return x.X
+	case *ast.TypeAssertExpr:
+		return x.X
+	case *ast.CallExpr:
+		if len(x.Args) == 1 && c.Info.Types[x.Fun].IsType() {
+			return x.Args[0]
+		}
+	}
+	return nil
+}
+
+// handed returns the variables whose resources go where expr goes, to be
+// closed as expr is.
+func (c *ResourceLeakCheck) handed(expr ast.Expr) []types.Object {
+	var variables []types.Object
+	for _, resource := range c.held(expr) {
+		if len(resource.path) == 0 {
+			variables = append(variables, resource.variable)
 		}
 	}
 	return variables
 }
 
-func fieldIndex(fields *types.Struct, field types.Object) int {
-	for i := range fields.NumFields() {
-		if fields.Field(i) == field {
-			return i
-		}
-	}
-	return -1
-}
-
-// ownerCloses reports whether Close of a struct type closes the field. A Close
-// declared in another file cannot be inspected and is trusted, as a callee is.
-func (c *ResourceLeakCheck) ownerCloses(owner types.Type, field int) bool {
-	object, path, _ := types.LookupFieldOrMethod(owner, true, nil, "Close")
+// typeCloses reports whether Close of a type closes what the fields of path
+// lead to. A Close declared in another file cannot be inspected and is
+// trusted, as a callee is.
+func (c *ResourceLeakCheck) typeCloses(owner types.Type, path []*types.Var) bool {
+	object, index, _ := types.LookupFieldOrMethod(owner, true, nil, "Close")
 	method, ok := object.(*types.Func)
 	if !ok {
 		return false
 	}
-	if len(path) > 1 { // Close of an embedded field
-		return path[0] == field
-	}
-	decl := c.declaration(method.Origin())
-	return decl == nil || c.methodCloses(decl, field, make(map[*ast.FuncDecl]bool))
+	embedded := fieldsAt(owner, index[:len(index)-1])
+	return hasPrefix(path, embedded) && c.methodCloses(method, path[len(embedded):], make(map[closing]bool))
 }
 
-// methodCloses reports whether a method closes a field of its receiver, by
-// itself or through another method or a function it hands the field to.
-func (c *ResourceLeakCheck) methodCloses(decl *ast.FuncDecl, field int, visited map[*ast.FuncDecl]bool) bool {
-	if visited[decl] || decl.Body == nil || len(decl.Recv.List[0].Names) == 0 {
-		return false
+// closing is a question bodyCloses is answering: the variable, and how many
+// fields are left to the resource. The fields are always the last ones of the
+// path the question began with.
+type closing struct {
+	root types.Object
+	left int
+}
+
+// methodCloses reports whether a method closes what path leads to from its
+// receiver. Of the methods of other files only Close is trusted to.
+func (c *ResourceLeakCheck) methodCloses(method *types.Func, path []*types.Var, visited map[closing]bool) bool {
+	decl := c.declaration(method.Origin())
+	if decl == nil || decl.Body == nil {
+		return method.Name() == "Close"
 	}
-	visited[decl] = true
-	receiver := c.Info.Defs[decl.Recv.List[0].Names[0]]
-	if receiver == nil {
-		return false
+	if names := decl.Recv.List[0].Names; len(names) > 0 {
+		return c.bodyCloses(decl.Body, c.Info.Defs[names[0]], path, visited)
 	}
-	aliases := make(map[types.Object]bool)
-	// holds reports an expression that reads the field or something in it.
-	holds := func(expr ast.Expr) bool {
-		for {
-			switch x := ast.Unparen(expr).(type) {
-			case *ast.TypeAssertExpr:
-				expr = x.X
-			case *ast.SelectorExpr:
-				selection := c.Info.Selections[x]
-				if selection != nil && VariableOf(c.Info, ast.Unparen(x.X)) == receiver {
-					return selection.Index()[0] == field && (selection.Kind() == types.FieldVal || len(selection.Index()) > 1)
-				}
-				expr = x.X
-			case *ast.Ident:
-				return aliases[c.Info.ObjectOf(x)]
-			default:
-				return false
-			}
+	return false
+}
+
+// argumentCloses reports whether the callee closes what path leads to from the
+// argIndex-th argument of call. A callee declared in this file is inspected.
+// Any other callee is trusted only when the parameter it receives the value as
+// can be closed at all — a function taking an io.Reader or `any` reads or
+// prints the resource, it does not own it.
+func (c *ResourceLeakCheck) argumentCloses(call *ast.CallExpr, argIndex int, path []*types.Var, visited map[closing]bool) bool {
+	if callee := typeutil.StaticCallee(c.Info, call); callee != nil {
+		if decl := c.declaration(callee.Origin()); decl != nil && decl.Body != nil && !isVariadicAt(decl.Type, argIndex) {
+			param := ParamIdentAt(decl.Type, argIndex)
+			return param != nil && c.bodyCloses(decl.Body, c.Info.Defs[param], path, visited)
 		}
 	}
+	return HasCloseMethod(ParameterType(c.Info, call, argIndex))
+}
+
+// bodyCloses reports whether the body of a function closes what path leads to
+// from root, its receiver or parameter: by itself, through another method, or
+// in a function it hands the value to.
+func (c *ResourceLeakCheck) bodyCloses(body *ast.BlockStmt, root types.Object, path []*types.Var, visited map[closing]bool) bool {
+	question := closing{root: root, left: len(path)}
+	if root == nil || visited[question] {
+		return false
+	}
+	visited[question] = true
+	fields := c.fieldAliases(body, root)
 	closes := false
-	ast.Inspect(decl.Body, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.AssignStmt:
-			for i, value := range x.Rhs {
-				if id, ok := x.Lhs[i].(*ast.Ident); ok && holds(value) {
-					aliases[c.Info.ObjectOf(id)] = true
+	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr: // a method, called here or handed on
+				selection := c.Info.Selections[x]
+				if selection == nil {
+					return !closes
+				}
+				method, ok := selection.Obj().(*types.Func)
+				if !ok {
+					return !closes
+				}
+				for _, read := range fields.of(x) {
+					switch {
+					case hasPrefix(path, read):
+						closes = closes || c.methodCloses(method, path[len(read):], visited)
+					case insideOf(read, path):
+						closes = closes || method.Name() == "Close"
+					}
+				}
+			case *ast.CallExpr:
+				for i, arg := range x.Args {
+					for _, read := range fields.of(arg) {
+						switch {
+						case hasPrefix(path, read):
+							closes = closes || c.argumentCloses(x, i, path[len(read):], visited)
+						case insideOf(read, path):
+							closes = closes || c.argumentCloses(x, i, nil, visited)
+						}
+					}
 				}
 			}
-		case *ast.CallExpr:
-			closes = closes || c.callCloses(x, receiver, field, holds, visited)
-		}
-		return !closes
+			return !closes
+		})
 	})
 	return closes
 }
 
-// callCloses reports a call in a method of the owner that closes the field.
-func (c *ResourceLeakCheck) callCloses(call *ast.CallExpr, receiver types.Object, field int, holds func(ast.Expr) bool, visited map[*ast.FuncDecl]bool) bool {
-	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-		if sel.Sel.Name == "Close" && holds(sel) {
-			return true
+// insideOf reports a field of the resource itself, as Body is of a response.
+func insideOf(read, path []*types.Var) bool {
+	return len(read) == len(path)+1 && hasPrefix(read, path)
+}
+
+func hasPrefix(path, prefix []*types.Var) bool {
+	return len(path) >= len(prefix) && slices.Equal(path[:len(prefix)], prefix)
+}
+
+// fieldAliases knows the variables of a function body that stand for its root
+// or for fields of it, each by the fields that lead there.
+type fieldAliases struct {
+	check *ResourceLeakCheck
+	paths map[types.Object][][]*types.Var
+}
+
+func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object) fieldAliases {
+	fields := fieldAliases{check: c, paths: map[types.Object][][]*types.Var{root: {nil}}}
+	rewritten := c.rewritten(body, func(types.Object, ast.Expr) bool { return false })
+	name := func(variable types.Object, values ...ast.Expr) {
+		if variable == nil || variable == root || rewritten[variable] {
+			return
 		}
-		if VariableOf(c.Info, ast.Unparen(sel.X)) == receiver {
-			if callee := typeutil.StaticCallee(c.Info, call); callee != nil {
-				if decl := c.declaration(callee.Origin()); decl != nil && decl.Recv != nil && c.methodCloses(decl, field, visited) {
-					return true
+		for _, value := range values {
+			fields.paths[variable] = append(fields.paths[variable], fields.of(value)...)
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.TypeSwitchStmt:
+			if assign, ok := x.Assign.(*ast.AssignStmt); ok {
+				for _, clause := range x.Body.List {
+					name(c.Info.Implicits[clause], assign.Rhs[0])
+				}
+			}
+		case *ast.RangeStmt:
+			id, ok := x.Value.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			variable := c.Info.ObjectOf(id)
+			if list, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
+				name(variable, list.Elts...)
+				return true
+			}
+			for _, path := range fields.of(x.X) {
+				fields.paths[variable] = append(fields.paths[variable], slices.Concat(path, []*types.Var{listElement}))
+			}
+		default:
+			eachAssigned(n, func(target, value ast.Expr) {
+				if id, ok := target.(*ast.Ident); ok && value != nil {
+					name(c.Info.ObjectOf(id), value)
+				}
+			})
+		}
+		return true
+	})
+	return fields
+}
+
+// of returns the fields expr reads, one list for each value it may be. For a
+// method they are those of its receiver.
+func (f fieldAliases) of(expr ast.Expr) [][]*types.Var {
+	expr = ast.Unparen(expr)
+	if id, ok := expr.(*ast.Ident); ok {
+		return f.paths[f.check.Info.ObjectOf(id)]
+	}
+	if inner := f.check.sameValue(expr); inner != nil {
+		return f.of(inner)
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || f.check.Info.Selections[sel] == nil {
+		return nil
+	}
+	own := selectedFields(f.check.Info.Selections[sel])
+	var paths [][]*types.Var
+	for _, path := range f.of(sel.X) {
+		paths = append(paths, slices.Concat(path, own))
+	}
+	return paths
+}
+
+// selectedFields returns the fields a selection goes through, embedded ones
+// among them. A method is no field.
+func selectedFields(selection *types.Selection) []*types.Var {
+	index := selection.Index()
+	if selection.Kind() != types.FieldVal {
+		index = index[:len(index)-1]
+	}
+	return fieldsAt(selection.Recv(), index)
+}
+
+func fieldsAt(owner types.Type, index []int) []*types.Var {
+	var fields []*types.Var
+	for _, i := range index {
+		if pointer, ok := owner.Underlying().(*types.Pointer); ok {
+			owner = pointer.Elem()
+		}
+		structure, ok := owner.Underlying().(*types.Struct)
+		if !ok {
+			return fields
+		}
+		fields = append(fields, structure.Field(i).Origin())
+		owner = structure.Field(i).Type()
+	}
+	return fields
+}
+
+// eachAssigned hands over every target of an assignment or a declaration with
+// the value it gets; the value is nil when it is one of several a call returns.
+func eachAssigned(n ast.Node, visit func(target, value ast.Expr)) {
+	pairs := func(targets, values []ast.Expr) {
+		for i, target := range targets {
+			switch {
+			case len(values) == len(targets):
+				visit(target, values[i])
+			case len(values) == 1 && i == 0 && isCommaOK(values[0]):
+				visit(target, values[0])
+			case len(values) > 0:
+				visit(target, nil)
+			}
+		}
+	}
+	switch x := n.(type) {
+	case *ast.AssignStmt:
+		pairs(x.Lhs, x.Rhs)
+	case *ast.ValueSpec:
+		targets := make([]ast.Expr, len(x.Names))
+		for i, name := range x.Names {
+			targets[i] = name
+		}
+		pairs(targets, x.Values)
+	}
+}
+
+// isCommaOK reports closer, ok := value.(io.Closer).
+func isCommaOK(value ast.Expr) bool {
+	_, ok := ast.Unparen(value).(*ast.TypeAssertExpr)
+	return ok
+}
+
+// rewritten returns the variables that may hold another value by the time they
+// are read: body gives them two, and not in different arms of one statement.
+// A value that keeps the one before it, and nil, are not counted.
+func (c *ResourceLeakCheck) rewritten(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[types.Object]bool {
+	writes := make(map[types.Object][]token.Pos)
+	ast.Inspect(body, func(n ast.Node) bool {
+		eachAssigned(n, func(target, value ast.Expr) {
+			variable := VariableOf(c.Info, ast.Unparen(target))
+			if variable == nil || value != nil && (c.Info.Types[value].IsNil() || keeps(variable, value)) {
+				return
+			}
+			writes[variable] = append(writes[variable], target.Pos())
+		})
+		return true
+	})
+	rewritten := make(map[types.Object]bool)
+	for variable, positions := range writes {
+		for i, first := range positions {
+			for _, second := range positions[i+1:] {
+				if !inOtherArms(body, first, second) {
+					rewritten[variable] = true
 				}
 			}
 		}
 	}
-	for i, arg := range call.Args {
-		if holds(arg) && c.recipientReleases(call, i) {
-			return true
+	return rewritten
+}
+
+// inOtherArms reports two positions in different arms of one if, switch or
+// select: no pass through the statement reaches both.
+func inOtherArms(body *ast.BlockStmt, first, second token.Pos) bool {
+	within := func(n ast.Node, pos token.Pos) bool { return n.Pos() <= pos && pos < n.End() }
+	apart := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil || apart || !within(n, first) || !within(n, second) {
+			return false
 		}
-	}
-	return false
+		switch x := n.(type) {
+		case *ast.IfStmt:
+			apart = x.Else != nil && within(x.Body, first) && within(x.Else, second)
+		case *ast.BlockStmt:
+			for _, stmt := range x.List {
+				switch stmt.(type) {
+				case *ast.CaseClause, *ast.CommClause:
+					apart = apart || within(stmt, first) && !within(stmt, second)
+				}
+			}
+		}
+		return !apart
+	})
+	return apart
 }
