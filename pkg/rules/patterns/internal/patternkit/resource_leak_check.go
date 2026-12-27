@@ -2,6 +2,7 @@ package patternkit
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"iter"
 	"slices"
@@ -32,7 +33,7 @@ type ResourceLeakCheck struct {
 
 	decls        map[types.Object]*ast.FuncDecl
 	closedFields map[*types.Var]bool
-	releases     map[*ast.BlockStmt]map[types.Object]bool
+	releases     map[*ast.BlockStmt]map[types.Object][]token.Pos
 }
 
 // openedResource is one variable a function body assigned a resource to.
@@ -94,7 +95,6 @@ func fieldNames(list *ast.FieldList) []*ast.Ident {
 // statements; function literals nested in it are checked on their own.
 func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 	var opened []openedResource
-	seen := make(map[types.Object]bool)
 	record := func(target ast.Expr, value ast.Expr, at ast.Node) {
 		ident, ok := target.(*ast.Ident)
 		if !ok || ident.Name == "_" || !c.Opens(value) {
@@ -103,10 +103,9 @@ func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 		variable := c.Info.ObjectOf(ident)
 		// A variable declared outside this body is released or handed on
 		// where it lives, which this body does not show.
-		if variable == nil || seen[variable] || variable.Pos() < body.Pos() || variable.Pos() > body.End() {
+		if variable == nil || variable.Pos() < body.Pos() || variable.Pos() > body.End() {
 			return
 		}
-		seen[variable] = true
 		opened = append(opened, openedResource{variable: variable, Name: ident.Name, At: at})
 	}
 	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
@@ -130,10 +129,9 @@ func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 		return nil
 	}
 
-	released := c.releasedIn(body)
 	var leaked []openedResource
 	for _, resource := range opened {
-		if !released[resource.variable] {
+		if !c.closedAfter(body, resource.variable, resource.At.Pos()) {
 			leaked = append(leaked, resource)
 		}
 	}
@@ -141,56 +139,73 @@ func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 }
 
 // releasedIn returns the variables the reachable statements of body release
-// or hand on, including inside the function literals it defers or calls.
-func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]bool {
+// or hand on, including inside the function literals it defers or calls, each
+// with the places that do.
+func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object][]token.Pos {
 	if released, known := c.releases[body]; known {
 		return released // a literal asks about every function around it
 	}
-	released := make(map[types.Object]bool)
+	released := make(map[types.Object][]token.Pos)
 	if c.releases == nil {
-		c.releases = make(map[*ast.BlockStmt]map[types.Object]bool)
+		c.releases = make(map[*ast.BlockStmt]map[types.Object][]token.Pos)
 	}
 	c.releases[body] = released
-	release := func(variables []types.Object) {
+	release := func(at token.Pos, variables ...types.Object) {
 		for _, variable := range variables {
-			released[variable] = true
+			released[variable] = append(released[variable], at)
 		}
 	}
+	type write struct {
+		at        token.Pos
+		resources []types.Object
+		itself    bool      // the resource, not an owner of it
+		lostAt    token.Pos // where the variable gets another value, if it does
+	}
 	lost := c.lostWrites(body, c.keeps)
+	deferred := make(map[*ast.CallExpr]bool)
 	// owned holds, by variable, the resources of the owners assigned to it.
-	owned := make(map[types.Object][]types.Object)
+	owned := make(map[types.Object][]write)
 	own := func(target, value ast.Expr) {
 		variable, resources := c.receives(target, value)
 		_, isName := ast.Unparen(target).(*ast.Ident)
 		switch {
 		case len(resources) == 0:
 		case variable == nil || c.outlives(variable, !isName, body):
-			release(resources)
-		case !lost[target.Pos()]:
-			owned[variable] = append(owned[variable], resources...)
+			release(target.Pos(), resources...)
+		default:
+			owned[variable] = append(owned[variable], write{
+				at: target.Pos(), resources: resources, lostAt: lost[target.Pos()],
+				itself: isName && c.Carries(ast.Unparen(value)) != nil,
+			})
 		}
 	}
 	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
 			eachAssigned(n, own)
 			switch node := n.(type) {
+			case *ast.DeferStmt:
+				deferred[node.Call] = true
 			case *ast.CallExpr:
 				if variable := c.Releases(node); variable != nil {
-					released[variable] = true
+					release(node.Pos(), variable)
 				}
 				if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
 					if owner := VariableOf(c.Info, ast.Unparen(sel.X)); owner != nil {
-						released[owner] = true
+						release(node.Pos(), owner)
 					}
 				}
 				for index, arg := range node.Args {
 					if variables := c.handed(arg); len(variables) > 0 && c.recipientReleases(node, index) {
-						release(variables)
+						at := node.Pos()
+						if address, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && address.Op == token.AND && deferred[node] {
+							at = body.End() // the call sees the last value of the variable
+						}
+						release(at, variables...)
 					}
 				}
 			case *ast.ReturnStmt:
 				for _, result := range node.Results {
-					release(c.handed(result))
+					release(node.Pos(), c.handed(result)...)
 				}
 			}
 			return true
@@ -198,9 +213,17 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 	})
 	for changed := true; changed; { // an owner may be owned in turn
 		changed = false
-		for owner, resources := range owned {
-			if released[owner] {
-				release(resources)
+		for owner, writes := range owned {
+			if len(released[owner]) > 0 {
+				for _, w := range writes {
+					counts := !w.itself || c.closedAfter(body, owner, w.at)
+					if w.lostAt.IsValid() {
+						counts = c.closedBetween(body, owner, w.at, w.lostAt)
+					}
+					if counts {
+						release(w.at, w.resources...)
+					}
+				}
 				delete(owned, owner)
 				changed = true
 			}
@@ -309,7 +332,7 @@ func (c *ResourceLeakCheck) outlives(variable types.Object, inField bool, body *
 			around = fn.Body
 		}
 	}
-	return around != nil && c.releasedIn(around)[variable]
+	return around != nil && len(c.releasedIn(around)[variable]) > 0
 }
 
 // keeps reports a value that takes over what the variable held before.
@@ -439,4 +462,40 @@ func VariableOf(info *types.Info, expr ast.Expr) types.Object {
 		return nil
 	}
 	return variable
+}
+
+// closedAfter reports whether a variable is closed or handed on after a write
+// of it: further down, in a loop around both, or in a literal.
+func (c *ResourceLeakCheck) closedAfter(body *ast.BlockStmt, variable types.Object, at token.Pos) bool {
+	places := c.releasedIn(body)[variable]
+	if slices.ContainsFunc(places, func(place token.Pos) bool { return place >= at }) {
+		return true
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		loop := false
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			loop = n.Pos() <= at && at < n.End()
+		case *ast.FuncLit:
+			loop = true
+		}
+		found = found || loop && slices.ContainsFunc(places, func(place token.Pos) bool { return n.Pos() <= place && place < n.End() })
+		return !found
+	})
+	return found
+}
+
+// closedBetween reports whether a variable is closed or handed on between two
+// writes of it. A literal there runs later and sees the second one.
+func (c *ResourceLeakCheck) closedBetween(body *ast.BlockStmt, variable types.Object, first, second token.Pos) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok || found {
+			return false
+		}
+		found = n != nil && first < n.Pos() && n.Pos() < second && slices.Contains(c.releasedIn(body)[variable], n.Pos())
+		return !found
+	})
+	return found
 }

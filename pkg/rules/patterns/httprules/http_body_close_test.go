@@ -1,6 +1,7 @@
 package httprules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -932,5 +933,77 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 	for name := range cases {
 		_, leaks := leaked[name]
 		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}
+
+// A close that ran, or whose defer took its argument, before the variable got
+// a second response closes the first one only.
+func TestHTTPBodyCloseRule_SecondResponse(t *testing.T) {
+	const head = `package sample
+
+import (
+	"io"
+	"net/http"
+)
+
+func fin(c *io.Closer) { _ = (*c).Close() }
+
+func fetch(limit int) (*http.Response, error) {
+	resp, err := http.Get("a")
+	if err != nil {
+		return nil, err
+	}
+`
+	const second = "\tresp, err = http.Get(\"b\") // second\n\tif err != nil {\n\t\treturn nil, err\n\t}\n"
+	const again = "\tagain, err := http.Get(\"b\") // second\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tresp = again\n"
+	const status = "\tprintln(resp.StatusCode)\n\treturn nil, nil\n}\n"
+	const first = "resp, err := http.Get(\"a\")"
+	lost := map[string]string{
+		"name closed before it":             "\tb := io.NopCloser(nil)\n\t_ = b.Close()\n\tb = resp.Body\n\tb = http.NoBody\n\tprintln(b)\n" + status,
+		"name replaced, then closed":        "\tb := resp.Body\n\tb = http.NoBody\n\t_ = b.Close()\n" + status,
+		"name replaced before a defer runs": "\tb := resp.Body\n\tdefer func() { _ = b.Close() }()\n\tb = http.NoBody\n" + status,
+	}
+	leaked := map[string]string{
+		"deferred before":             "\tdefer resp.Body.Close()\n" + second + status,
+		"deferred before, by name":    "\tdefer resp.Body.Close()\n" + again + status,
+		"closed before":               "\t_ = resp.Body.Close()\n" + second + status,
+		"closed before, by name":      "\t_ = resp.Body.Close()\n" + again + status,
+		"in a branch":                 "\tdefer resp.Body.Close()\n\tif resp.StatusCode == 401 {\n" + second + "\t}\n" + status,
+		"address handed before":       "\tvar c io.Closer = resp.Body\n\tfin(&c)\n" + second + "\tc = resp.Body\n" + status,
+		"returned before in a branch": "\tif limit == 0 {\n\t\treturn resp, nil\n\t}\n\t_ = resp.Body.Close()\n" + second + status,
+	}
+	closed := map[string]string{
+		"name closed, then reused":  "\tb := resp.Body\n\t_ = b.Close()\n\tb = http.NoBody\n\treturn &http.Response{Body: b}, nil\n}\n",
+		"name closed in the branch": "\tb := resp.Body\n\tif limit > 0 {\n\t\t_ = b.Close()\n\t\tb = http.NoBody\n\t}\n\treturn &http.Response{Body: b}, nil\n}\n",
+		"both closed":               "\t_ = resp.Body.Close()\n" + second + "\tdefer resp.Body.Close()\n" + status,
+		"both closed, by name":      "\t_ = resp.Body.Close()\n" + again + "\tdefer resp.Body.Close()\n" + status,
+		"second returned":           "\t_ = resp.Body.Close()\n" + second + "\treturn resp, nil\n}\n",
+		"deferred literal":          "\tdefer func() { _ = resp.Body.Close() }()\n\t_ = resp.Body.Close()\n" + second + status,
+		"closed at the loop's top":  "\tfor limit > 0 {\n\t\t_ = resp.Body.Close()\n" + second + "\t}\n\treturn resp, nil\n}\n",
+		"closed on the next turn":   "\tfor i := range limit {\n\t\tif i > 0 {\n\t\t\t_ = resp.Body.Close()\n\t\t}\n" + second + "\t}\n" + status,
+		"deferred by address":       "\tvar c io.Closer\n\tdefer fin(&c)\n\tc = resp.Body\n" + status,
+		"replaced after the close":  "\t_ = resp.Body.Close()\n\tresp = nil\n\treturn resp, nil\n}\n",
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{lost, leaked, closed} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewHTTPBodyCloseRule(), nil, cases)
+	for name, files := range cases {
+		opening := ""
+		if _, leaks := leaked[name]; leaks {
+			opening = "// second"
+		} else if _, leaks := lost[name]; leaks {
+			opening = first
+		}
+		if opening == "" {
+			assert.Empty(t, found[name], name)
+			continue
+		}
+		if assert.Len(t, found[name], 1, name) {
+			assert.Contains(t, strings.Split(files["sample.go"], "\n")[found[name][0].Line-1], opening, name)
+		}
 	}
 }
