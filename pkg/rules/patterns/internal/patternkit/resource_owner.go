@@ -220,7 +220,7 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 	fields := fieldAliases{check: c, paths: map[types.Object][][]*types.Var{root: {nil}}}
 	rewritten := c.rewritten(body, func(types.Object, ast.Expr) bool { return false })
 	name := func(variable types.Object, values ...ast.Expr) {
-		if variable == nil || variable == root || rewritten[variable] {
+		if variable == nil || rewritten[variable] {
 			return
 		}
 		for _, value := range values {
