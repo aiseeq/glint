@@ -228,7 +228,7 @@ func TestCheckTakesInstructionFilesOutsideAProject(t *testing.T) {
 	}
 
 	repo := t.TempDir()
-	writeModuleFile(t, repo, ".git/HEAD", "ref: refs/heads/main\n")
+	writeGitDir(t, filepath.Join(repo, ".git"))
 	writeModuleFile(t, repo, ".gitignore", "CLAUDE.local.md\n")
 	writeModuleFile(t, repo, "CLAUDE.local.md", big)
 	if got := instructionSizeFiles(t, filepath.Join(repo, "CLAUDE.local.md")); strings.Join(got, ",") != "CLAUDE.local.md" {

@@ -337,18 +337,16 @@ func permanentTestRoot(t *testing.T) string {
 			t.Error(err)
 		}
 	})
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{"objects", "refs"} {
-		if err := os.Mkdir(filepath.Join(root, ".git", dir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(root, ".git"))
 	return root
+}
+
+// writeGitDir makes dir the least git takes for a repository.
+func writeGitDir(t *testing.T, dir string) {
+	t.Helper()
+	for name, content := range map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/.keep": "", "refs/.keep": ""} {
+		writeModuleFile(t, dir, name, content)
+	}
 }
 
 func TestStatsWindowReportsCoverageHoleAndFindings(t *testing.T) {

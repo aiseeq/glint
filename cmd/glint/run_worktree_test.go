@@ -131,27 +131,14 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	if err := os.MkdirAll(submodule, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(gitdir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gitdir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(gitdir, "objects"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(gitdir, "refs"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, gitdir)
 	if err := os.WriteFile(filepath.Join(submodule, ".git"), []byte("gitdir: ../.git/modules/module\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	data := map[string]*dailyRecord{}
 	temporaryClone := t.TempDir()
-	if err := os.Mkdir(filepath.Join(temporaryClone, ".git"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(temporaryClone, ".git"))
 	for _, root := range []string{submodule, temporaryClone} {
 		if err := addEntry(data, runJournalEntry{Time: now.Format(time.RFC3339), Root: root, Findings: map[string]int{"example": 1}}, map[string]string{}, nil); err != nil {
 			t.Fatal(err)
@@ -247,9 +234,7 @@ func TestCloneInTheUserCacheIsNoProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(cache, "bench", "clone")
-	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(clone, ".git"))
 	if got, err := permanentProject(clone); err != nil || got != "" {
 		t.Fatalf("the clone counts as the project %q, error %v", got, err)
 	}

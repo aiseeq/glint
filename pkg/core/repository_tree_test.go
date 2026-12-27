@@ -96,6 +96,8 @@ func TestRepositoryTreeSkipsIgnoredDirectoryBeforeLookingForRepository(t *testin
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
 		".git/HEAD":           "ref: refs/heads/main\n",
+		".git/objects/.keep":  "",
+		".git/refs/.keep":     "",
 		".gitignore":          "/pgdata/\n",
 		"main.go":             "package main\n",
 		"pgdata/x.go":         "package x\n",
@@ -119,6 +121,8 @@ func TestRepositoryTreeEntersIgnoredDirectoryWithoutRespectGitignore(t *testing.
 	root := t.TempDir()
 	tree := map[string]string{
 		".git/HEAD":                 "ref: refs/heads/main\n",
+		".git/objects/.keep":        "",
+		".git/refs/.keep":           "",
 		".gitignore":                "/gen/\n",
 		"gen/.gitignore":            "*\n",
 		"gen/migrations/1.sql":      "x\n",
@@ -143,8 +147,10 @@ func TestRepositoryTreeEntersIgnoredDirectoryWithoutRespectGitignore(t *testing.
 func TestRepositoryTreeMatchesWalkerForTrackedBuildDirectory(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":     "ref: refs/heads/main\n",
-		"build/main.go": "package build\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"build/main.go":      "package build\n",
 	})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "build/main.go"}} {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
@@ -168,8 +174,10 @@ func TestRepositoryTreeReportsUnreadableDirectory(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":      "ref: refs/heads/main\n",
-		"locked/inner/x": "x\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"locked/inner/x":     "x\n",
 	})
 	locked := filepath.Join(root, "locked")
 	require.NoError(t, os.Chmod(locked, 0o600))

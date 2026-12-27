@@ -473,10 +473,6 @@ func (g *gitignoreIndex) addGitExclude() error {
 		return nil
 	}
 	if err != nil {
-		// A .git directory without the parts of a repository is none for git.
-		if info, statErr := os.Stat(filepath.Join(g.root, ".git")); statErr == nil && info.IsDir() && !errors.Is(err, fs.ErrPermission) {
-			return nil
-		}
 		return fmt.Errorf("read gitdir metadata: %w", err)
 	}
 	excludePath := filepath.Join(repo.CommonDir, "info", "exclude")
