@@ -462,6 +462,9 @@ var (
 	// pemBody is a private key written on one line, to its end or to the end of
 	// the line.
 	pemBody = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
+	// userinfoToMask is the password of a URL to its last @: one inside the
+	// password does not end it.
+	userinfoToMask = regexp.MustCompile(`(://[^\s:/@"'\x60]*:)[^\s/"'\x60]+@`)
 	// defaultTagValue is the default value in a struct tag.
 	defaultTagValue = regexp.MustCompile(`default:"(?:[^"\\]|\\.)*"`)
 	// sharedMaskNote is what secretmask writes in place of a value.
@@ -472,17 +475,50 @@ var (
 // not about too: the line goes to terminals and logs.
 func (r *HardcodedSecretsRule) maskSecretMatches(line string) string {
 	line = pemBody.ReplaceAllString(line, "[REDACTED]")
-	for _, m := range urlUserinfoPassword.FindAllStringSubmatch(line, -1) {
-		line = strings.ReplaceAll(line, ":"+m[1]+"@", ":[REDACTED]@")
-	}
+	line = userinfoToMask.ReplaceAllString(line, "$1[REDACTED]@")
 	for _, pattern := range r.patterns {
 		// A pattern takes the character on each side of the key, so of two keys
 		// with one character between them a pass sees the first alone.
 		for masked := ""; masked != line; {
 			masked = line
-			line = pattern.regex.ReplaceAllString(line, "[REDACTED]")
+			line = maskWholeValues(pattern.regex, line)
 		}
 	}
 	line, _ = secretmask.Mask(line)
 	return sharedMaskNote.ReplaceAllString(line, "[REDACTED]")
+}
+
+// maskWholeValues hides the matches of a pattern. A pattern ends a value at any
+// quote; the value goes on to the quote that opened it.
+func maskWholeValues(pattern *regexp.Regexp, line string) string {
+	var out strings.Builder
+	end := 0
+	for _, loc := range pattern.FindAllStringIndex(line, -1) {
+		if loc[0] < end {
+			continue // inside a value already hidden
+		}
+		out.WriteString(line[end:loc[0]])
+		out.WriteString("[REDACTED]")
+		end = loc[1]
+		if start, _ := matchedValue(line[loc[0]:loc[1]]); start > 0 {
+			end = max(end, closingQuote(line, loc[0]+start))
+		}
+	}
+	out.WriteString(line[end:])
+	return out.String()
+}
+
+// closingQuote returns the offset after the quote that closes the value
+// starting at start, right after its opening quote; 0 without one.
+func closingQuote(line string, start int) int {
+	quote := line[start-1]
+	for i := start; i < len(line); i++ {
+		switch {
+		case line[i] == '\\' && quote != '`':
+			i++
+		case line[i] == quote:
+			return i + 1
+		}
+	}
+	return 0
 }
