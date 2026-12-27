@@ -313,12 +313,13 @@ type blockNormalizer struct {
 	// fieldNames keeps a field path from a value from outside the statement
 	// as the placeholder and the field names: a copy touches the same fields.
 	fieldNames bool
-	// failureCalls prints a call that reports to the test, t.Fatalf("...", err),
-	// without its arguments: copies of a helper word the failure differently.
-	failureCalls bool
-	b            strings.Builder
-	nodes        int
-	stmts        int
+	// testVars are the parameters of a type of package testing. A call that
+	// reports through one, t.Fatalf("...", err), is printed without its
+	// arguments: copies of a helper word the failure differently.
+	testVars map[types.Object]bool
+	b        strings.Builder
+	nodes    int
+	stmts    int
 }
 
 func newBlockNormalizer(info *types.Info, stmt ast.Stmt) *blockNormalizer {
@@ -383,17 +384,14 @@ func (n *blockNormalizer) walk(root ast.Node) {
 }
 
 // failureCall returns the method of testing.TB a call reports through, Fatal
-// for Fatalf too, or "" when it is another call or failureCalls is off.
+// for Fatalf too, or "" when it is another call.
 func (n *blockNormalizer) failureCall(call *ast.CallExpr) string {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !n.failureCalls || !ok || len(call.Args) == 0 {
-		return "" // err.Error() reports nothing
-	}
-	id, ok := sel.X.(*ast.Ident)
 	if !ok {
 		return ""
 	}
-	if _, variable := n.info.ObjectOf(id).(*types.Var); !variable {
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || !n.testVars[n.info.ObjectOf(id)] {
 		return ""
 	}
 	method := strings.TrimSuffix(sel.Sel.Name, "f")
@@ -453,18 +451,16 @@ func (n *blockNormalizer) ident(id *ast.Ident) string {
 		if obj.IsField() {
 			return id.Name
 		}
-		if obj.Pos() >= n.lo && obj.Pos() < n.hi || n.redeclared[obj] {
-			num, ok := n.locals[obj]
-			if !ok {
-				num = len(n.locals) + n.localOffset
-				n.locals[obj] = num
-			}
-			return "$L" + strconv.Itoa(num)
+		if n.within(obj) || n.redeclared[obj] {
+			return n.local(obj)
 		}
 		return n.freeName(obj)
 	case *types.Const:
 		if obj.Pkg() == nil {
 			return id.Name // true, false, iota
+		}
+		if n.within(obj) {
+			return n.local(obj)
 		}
 		return n.freeName(obj)
 	case *types.TypeName:
@@ -473,6 +469,21 @@ func (n *blockNormalizer) ident(id *ast.Ident) string {
 		return "label"
 	}
 	return id.Name
+}
+
+// within reports an object declared inside the statement.
+func (n *blockNormalizer) within(obj types.Object) bool {
+	return obj.Pos() >= n.lo && obj.Pos() < n.hi
+}
+
+// local prints a variable or a constant of the statement by its number.
+func (n *blockNormalizer) local(obj types.Object) string {
+	num, ok := n.locals[obj]
+	if !ok {
+		num = len(n.locals) + n.localOffset
+		n.locals[obj] = num
+	}
+	return "$L" + strconv.Itoa(num)
 }
 
 // selector prints a selector as one atom when it names a member of another

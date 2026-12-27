@@ -19,7 +19,7 @@ const nestedRepoInit = "CREATE TABLE accounts (id UUID PRIMARY KEY, email TEXT N
 // walk them, so they are not the project's schema either.
 func TestLoadLeavesOutMigrationsOfNestedRepositories(t *testing.T) {
 	root := t.TempDir()
-	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		".git/HEAD":                          "ref: refs/heads/main\n",
 		"storage/migrations/001_init.up.sql": nestedRepoInit,
 		".claude/worktrees/agent-1/.git":     "gitdir: /elsewhere/.git/worktrees/agent-1\n",
@@ -47,7 +47,7 @@ func TestLoadLeavesOutMigrationsOfNestedRepositories(t *testing.T) {
 
 func TestMigrationDirsRespectSkipDirs(t *testing.T) {
 	root := t.TempDir()
-	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		"app/migrations/001_init.up.sql":       "CREATE TABLE kept (id INT);\n",
 		"generated/migrations/001_init.up.sql": "CREATE TABLE hidden (id INT);\n",
 	})
@@ -61,7 +61,7 @@ func TestMigrationDirsRespectSkipDirs(t *testing.T) {
 
 func TestLoadKeepsMigrationDirectoryOrder(t *testing.T) {
 	root := t.TempDir()
-	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		"generated/migrations/002_chain_ref.up.sql": "ALTER TABLE ledger ADD COLUMN chain_ref TEXT;\n",
 		"storage/migrations/001_init.up.sql":        "CREATE TABLE ledger (id INT);\n",
 	})
@@ -75,7 +75,7 @@ func TestLoadKeepsMigrationDirectoryOrder(t *testing.T) {
 // repository a directory with a .git is what the run was pointed at.
 func TestLoadFindsMigrationsOfWorktreeRootAndOutsideRepository(t *testing.T) {
 	worktree := t.TempDir()
-	testtree.Write(t, worktree, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, worktree, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		".git":                               "gitdir: /elsewhere/.git/worktrees/wt\n",
 		"storage/migrations/001_init.up.sql": nestedRepoInit,
 	})
@@ -84,7 +84,7 @@ func TestLoadFindsMigrationsOfWorktreeRootAndOutsideRepository(t *testing.T) {
 	assert.Equal(t, []string{filepath.Join(worktree, "storage/migrations")}, dirs)
 
 	outside := t.TempDir()
-	testtree.Write(t, outside, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, outside, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		"app/.git/HEAD":                          "ref: refs/heads/main\n",
 		"app/storage/migrations/001_init.up.sql": nestedRepoInit,
 	})
@@ -101,7 +101,7 @@ func TestLoadSkipsUnreadableIgnoredDirectory(t *testing.T) {
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of this package, schema_test.go:12
+	testtree.Write(t, root, map[string]string{ // graft:leak-ok generic helper of internal/testtree
 		".git/HEAD":                          "ref: refs/heads/main\n",
 		".gitignore":                         "/pgdata/\n",
 		"storage/migrations/001_init.up.sql": nestedRepoInit,
