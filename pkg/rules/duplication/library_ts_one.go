@@ -144,16 +144,25 @@ type tsFileFacts struct {
 	functions map[string]int
 	extended  map[string]int
 	ownDate   bool
-	// ownConversion reports that String or Number is a name the file declares
-	// or imports.
-	ownConversion bool
+	// declared are the names of tsBuiltins the file declares or imports. What
+	// ownDate doubts, as a cast to Date, is no declaration.
+	declared map[string]bool
+}
+
+// tsBuiltins are the names of the language a copy may read, unless its file
+// has a name like that of its own.
+var tsBuiltins = map[string]bool{"String": true, "Number": true, "Date": true}
+
+// ownConversion reports that String or Number is a name of the file's own.
+func (f *tsFileFacts) ownConversion() bool {
+	return f.declared["String"] || f.declared["Number"]
 }
 
 func (s *tsSource) fileFacts() *tsFileFacts {
 	if s.facts != nil {
 		return s.facts
 	}
-	facts := &tsFileFacts{top: make([]bool, len(s.toks)), certain: !s.oddSpace, functions: make(map[string]int), extended: make(map[string]int)}
+	facts := &tsFileFacts{top: make([]bool, len(s.toks)), certain: !s.oddSpace, functions: make(map[string]int), extended: make(map[string]int), declared: make(map[string]bool)}
 	inside := -1
 	for i, tok := range s.toks {
 		if i > inside {
@@ -174,7 +183,7 @@ func (s *tsSource) fileFacts() *tsFileFacts {
 		}
 	}
 	for _, i := range s.decls {
-		facts.ownConversion = facts.ownConversion || tsConversions[s.text(i)]
+		facts.declare(s.text(i))
 	}
 	s.facts = facts
 	return facts
@@ -193,11 +202,11 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 	}
 	if name == "import" {
 		for j := i + 1; j < len(s.toks) && s.text(j) != "from" && s.text(j) != ";" && s.text(j) != "("; j++ {
-			facts.ownConversion = facts.ownConversion || tsConversions[s.text(j)]
+			facts.declare(s.text(j))
 		}
 	}
-	if tsConversions[name] && (prev == "function" || prev == "class" || prev == "enum" || prev == "namespace" || prev == "module" || next == "=") {
-		facts.ownConversion = true
+	if tsDeclares[prev] {
+		facts.declare(name)
 	}
 	switch {
 	case prev == "function":
@@ -207,6 +216,15 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 	}
 	if name == "Date" && next != "." && next != "(" && !tsTypeUseBefore[prev] {
 		facts.ownDate = true
+	}
+}
+
+// tsDeclares are the tokens before the name they declare.
+var tsDeclares = map[string]bool{"function": true, "class": true, "enum": true, "namespace": true, "module": true, "type": true, "interface": true}
+
+func (f *tsFileFacts) declare(name string) {
+	if tsBuiltins[name] {
+		f.declared[name] = true
 	}
 }
 

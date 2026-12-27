@@ -48,6 +48,12 @@ const shapeLibraryTS = "export function payoutDay(when: Date): string {\n" +
 	"  const low = text.trim().toLowerCase()\n" +
 	"  return `${low.replace(/\\s+/g, '-').slice(0, 40)} is \\${text}`\n" +
 	"}\n\n" +
+	"export function shortHash(hash: string): string {\n" +
+	"  const head = 'tx-'\n" +
+	"  return head + hash.slice(0, 6) + '...' + hash.slice(-4)\n" +
+	"}\n\n" +
+	"export const inBrackets = (a: string, b: string, c: string): string => a.concat(`(${b}`) + c.trim().toLowerCase().padEnd(4, '-')\n\n" +
+	"export const eitherLow = (a: string, b: string): string => a.trim().toLowerCase() || b.trim().toLowerCase().padEnd(4, '-')\n\n" +
 	"export function lastWord(text: string): string {\n" +
 	"  const at = text.trim()\n" +
 	"  return at || text\n" +
@@ -100,6 +106,7 @@ func TestTSCopyWithoutConstants(t *testing.T) {
 		"String declared":        {day + "const String = (n: number) => n\n", "", 0},
 		"String of its own":      {"import { String } from './text'\n" + day, "", 0},
 		"String an enum":         {day + "enum String { A }\n", "", 0},
+		"String of a pattern":    {"const { String } = helpers\n" + day, "", 0},
 		"String a namespace":     {day + "namespace String { export const a = 1 }\n", "", 0},
 		"read in another order":  {"export const key = (a: string, b: string) => `${a.trim().toLowerCase()}-${b.trim().toLowerCase()}`\n", "", 0},
 		"a constant not read":    {"export const key = (a: string, b: string) => `${a.trim().toUpperCase()}-x-y`\n", "", 0},
@@ -111,6 +118,9 @@ func TestTSCopyWithoutConstants(t *testing.T) {
 		"a name in the text":     {"export const money = (line: string) => `${line.trim().toLowerCase().replace(/\\s+/g, '-').slice(0, 40)} is \\${line}`\n", "", 0},
 		"a day of an ISO text":   {"export const dayOf = (at: Date) => at.toISOString().slice(0, 10).trim()\n", "", 0},
 		"inside a function":      {"export function outer() {\n  " + day + "  return viewDay\n}\n", "", 0},
+		"a text in its place":    {"export const short = (id: string) => 'tx-' + id.slice(0, 6) + '...' + id.slice(-4)\n", "function shortHash of library", 1},
+		"a bracket in the text":  {"export function lowered(a: string, b: string, c: string): string {\n  const s = a.concat(`(${b}`) + c\n  return s.trim().toLowerCase().padEnd(4, '-')\n}\n", "", 0},
+		"after the brackets":     {"export function lowered(a: string, b: string): string {\n  const s = a.trim().toLowerCase() || b\n  return s.trim().toLowerCase().padEnd(4, '-')\n}\n", "", 0},
 		"constant read late":     {"function viewDay(d: Date) {\n  const y = d.getFullYear()\n  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${y}`\n}\n", "", 0},
 	})
 }
@@ -135,6 +145,8 @@ func TestTSCopyAtTheEnd(t *testing.T) {
 		"String of its own":        {"const String = (n: number) => `${n}`\nexport function dayOf(deal: Deal): string {\n  const at = closed(deal)\n" + dayTail, "", 0},
 		"String of the language":   {"export function dayOf(deal: Deal): string {\n  const at = closed(deal)\n" + dayTail, "Function dayOf ends with the body of function payoutDay of library", 3},
 		"Date of its own":          {"import { Date } from './calendar'\nexport function dayOf(deal: Deal): string {\n  const at = closed(deal)\n" + dayTail, "", 0},
+		"Date of its own type":     {"type Date = { getFullYear(): number }\nexport function dayOf(deal: Deal): string {\n  const at = closed(deal)\n" + dayTail, "", 0},
+		"Date only read":           {"const days = new Map<string, Date>()\nconst last = raw as Date\n" + view(cut+"  return rest || primary\n"), found, 6},
 		"short":                    {view("  const rest = primary.trim()\n  return rest || primary\n"), "", 0},
 		"no value for a parameter": {view("  const rest = primary.replace(/\\s+/g, ' ').trim()\n  return rest.toLowerCase() || primary\n"), "", 0},
 		"suppressed":               {view(strings.Replace(cut, "\n", " //nolint:duplicate-func-of-library -- glint#1\n", 1) + "  return rest || primary\n"), "", 0},

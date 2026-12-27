@@ -59,7 +59,7 @@ func (p *tsExpressionPrinter) print(start, end int) ([]string, bool) {
 			continue
 		case tok.kind == tsIdent && (s.text(i-1) == "." || s.text(i-1) == "?."):
 		case known:
-			if !tsChain(value) && (i > start && !strings.Contains("(,[", s.text(i-1)) || i+1 < end && !strings.Contains("),]", s.text(i+1))) {
+			if len(value) > 1 && !tsChain(value) && (i > start && !strings.Contains("(,[", s.text(i-1)) || i+1 < end && !strings.Contains("),]", s.text(i+1))) {
 				value = slices.Concat([]string{"("}, value, []string{")"})
 			}
 			out = append(out, value...)
@@ -99,14 +99,16 @@ func tsChain(value []string) bool {
 	return true
 }
 
-// template prints the text of a template and the expressions in it.
+// template prints the text of a template and the expressions in it. A piece
+// of the text begins with a backquote, so that a bracket in it is none of the
+// code.
 func (p *tsExpressionPrinter) template(text string) ([]string, bool) {
-	out := []string{"`"}
+	var out []string
 	rest := strings.TrimSuffix(strings.TrimPrefix(text, "`"), "`")
 	for {
 		open := strings.Index(rest, "${")
 		if open < 0 {
-			return append(out, rest, "`"), true
+			return append(out, "`"+rest), true
 		}
 		depth, end := 1, open+2
 		for ; end < len(rest); end++ {
@@ -130,7 +132,7 @@ func (p *tsExpressionPrinter) template(text string) ([]string, bool) {
 		if !ok {
 			return nil, false
 		}
-		out = append(append(append(out, rest[:open], "${"), parts...), "}")
+		out = append(append(append(out, "`"+rest[:open], "${"), parts...), "}")
 		rest = rest[end+1:]
 	}
 }
@@ -182,7 +184,7 @@ func (s *tsSource) expressionEnd(start, limit int) int {
 // names the parts of a text and one that writes them in it are copies. A day
 // cut from an ISO text is inlineCalendarLines' to find.
 func (s *tsSource) foldedKey(f tsFunc) string {
-	if !s.plainDeclaration(f) || s.fileFacts().ownConversion {
+	if !s.plainDeclaration(f) || s.fileFacts().ownConversion() {
 		return ""
 	}
 	steps := []tsStep{{start: f.bodyOpen, end: s.expressionEnd(f.bodyOpen, len(s.toks))}}
@@ -284,7 +286,7 @@ func (s *tsSource) libraryShapeKeys(f tsFunc) []string {
 	if key := s.foldedKey(f); key != "" {
 		keys = append(keys, key)
 	}
-	if f.bodyClose < 0 || !s.plainDeclaration(f) || s.fileFacts().ownConversion {
+	if f.bodyClose < 0 || !s.plainDeclaration(f) || s.fileFacts().ownConversion() {
 		return keys
 	}
 	places := make(map[string]string)
@@ -327,7 +329,7 @@ func (s *tsSource) libraryShapeKeys(f tsFunc) []string {
 // tail finds the library function whose body f ends with, and the line where
 // it starts; whole reports that f does nothing else.
 func (l *tsLibrary) tail(s *tsSource, f tsFunc) (match libraryMatch, line int, whole, found bool) {
-	if facts := s.fileFacts(); !l.tails || f.bodyClose < 0 || facts.ownConversion || facts.ownDate {
+	if facts := s.fileFacts(); !l.tails || f.bodyClose < 0 || len(facts.declared) > 0 {
 		return libraryMatch{}, 0, false, false
 	}
 	first := f.bodyOpen + 1

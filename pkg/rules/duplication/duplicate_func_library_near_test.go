@@ -255,6 +255,8 @@ func checkNearFilesCases(t *testing.T, library map[string]string, cases map[stri
 			}
 			require.Len(t, violations, 1)
 			assert.Contains(t, violations[0].Message, tc.subject)
+			// Who calls the library then gets what the copy left out.
+			assert.Equal(t, strings.Contains(tc.subject, ", with"), strings.Contains(violations[0].Suggestion, "look at its callers"), violations[0].Suggestion)
 		})
 	}
 }
