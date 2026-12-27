@@ -27,6 +27,8 @@ func walkedPaths(t *testing.T, walker *Walker) string {
 // repository (a .git directory), both carrying copies of the project's file.
 var nestedRepoTree = map[string]string{
 	".git/HEAD":                              "ref: refs/heads/main\n",
+	".git/objects/.keep":                     "",
+	".git/refs/.keep":                        "",
 	"tools/run.sh":                           "#!/bin/bash\necho run\n",
 	"main.go":                                "package main\n",
 	".claude/worktrees/agent-1/.git":         "gitdir: /elsewhere/.git/worktrees/agent-1\n",
@@ -166,10 +168,12 @@ func TestWalkerSkipsUnreadableIgnoredDirectoryBeforeLookingForRepository(t *test
 	}
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":   "ref: refs/heads/main\n",
-		".gitignore":  "pgdata/\n",
-		"main.go":     "package main\n",
-		"pgdata/x.go": "package x\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		".gitignore":         "pgdata/\n",
+		"main.go":            "package main\n",
+		"pgdata/x.go":        "package x\n",
 	})
 	locked := filepath.Join(root, "pgdata")
 	if err := os.Chmod(locked, 0); err != nil {
@@ -187,9 +191,11 @@ func TestWalkerReportsUnreadableDirectoryOnce(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":   "ref: refs/heads/main\n",
-		"main.go":     "package main\n",
-		"locked/x.go": "package x\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"main.go":            "package main\n",
+		"locked/x.go":        "package x\n",
 	})
 	locked := filepath.Join(root, "locked")
 	if err := os.Chmod(locked, 0); err != nil {
@@ -205,9 +211,11 @@ func TestWalkerReportsUnreadableDirectoryOnce(t *testing.T) {
 func TestWalkerWalksDirectoryWithDanglingGitLink(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":  "ref: refs/heads/main\n",
-		"main.go":    "package main\n",
-		"sub/run.go": "package sub\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"main.go":            "package main\n",
+		"sub/run.go":         "package sub\n",
 	})
 	if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(root, "sub", ".git")); err != nil {
 		t.Fatal(err)
@@ -223,9 +231,11 @@ func TestWalkerReportsDirectoryItCannotLookIntoForRepository(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":        "ref: refs/heads/main\n",
-		"main.go":          "package main\n",
-		"listed/notes.txt": "text\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"main.go":            "package main\n",
+		"listed/notes.txt":   "text\n",
 	})
 	listed := filepath.Join(root, "listed")
 	if err := os.Chmod(listed, 0o444); err != nil {
@@ -241,9 +251,11 @@ func TestWalkerReportsDirectoryItCannotLookIntoForRepository(t *testing.T) {
 func TestWalkerWalksDirectoryWithLoopingGitLink(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		".git/HEAD":   "ref: refs/heads/main\n",
-		"main.go":     "package main\n",
-		"loop/run.go": "package loop\n",
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"main.go":            "package main\n",
+		"loop/run.go":        "package loop\n",
 	})
 	if err := os.Symlink(".git", filepath.Join(root, "loop", ".git")); err != nil {
 		t.Fatal(err)

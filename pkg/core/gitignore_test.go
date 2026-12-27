@@ -137,6 +137,9 @@ func TestWalkerGitignoreCanBeDisabled(t *testing.T) {
 func TestWalkerRespectsGitInfoExclude(t *testing.T) {
 	repo := t.TempDir()
 	writeTree(t, repo, map[string]string{
+		".git/HEAD":                    "ref: refs/heads/main\n",
+		".git/objects/.keep":           "",
+		".git/refs/.keep":              "",
 		".git/info/exclude":            "# local\n.agents/worktrees/\n*.log.go\n",
 		".gitignore":                   "!keep.log.go\n",
 		"main.go":                      "package main\n",
@@ -165,6 +168,9 @@ func TestWalkerRespectsGitInfoExclude(t *testing.T) {
 func TestWalkerRespectsGitInfoExcludeFromWorktree(t *testing.T) {
 	base := t.TempDir()
 	writeTree(t, base, map[string]string{
+		"main/.git/HEAD":                   "ref: refs/heads/main\n",
+		"main/.git/objects/.keep":          "",
+		"main/.git/refs/.keep":             "",
 		"main/.git/info/exclude":           "generated/\n",
 		"main/.git/worktrees/wt/commondir": "../..\n",
 		"main/.git/worktrees/wt/HEAD":      "ref: refs/heads/wt\n",
