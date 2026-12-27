@@ -134,8 +134,6 @@ func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
 	}
 }
 
-// The repository is found through a symbolic link in the terms of the link, so
-// its .gitignore and its nested repositories hold there too.
 // The .git of the checked project that git passes by belongs to no repository:
 // the project is a directory of the one above, or of none. Only a damaged .git
 // file stops git, and the check with it.
@@ -157,6 +155,11 @@ func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 		},
 		"link to nothing": func(t *testing.T, marker string) {
 			if err := os.Symlink(marker+"-missing", marker); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"link through a file": func(t *testing.T, marker string) {
+			if err := os.Symlink("main.go/git", marker); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -227,6 +230,8 @@ func TestExcludeOfRepositoryBehindLinkIntoItsMiddle(t *testing.T) {
 	}
 }
 
+// The repository is found through a symbolic link in the terms of the link, so
+// its .gitignore and its nested repositories hold there too.
 func TestWalkerRespectsRepositoryBehindLink(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
