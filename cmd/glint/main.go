@@ -295,6 +295,7 @@ func init() {
 	})
 	rootCmd.AddCommand(checkCmd)
 	rootCmd.AddCommand(instructionSizeCmd)
+	rootCmd.AddCommand(markdownLinksCmd)
 	rootCmd.AddCommand(guideCmd)
 	rootCmd.AddCommand(rulesCmd)
 	rootCmd.AddCommand(explainCmd)
