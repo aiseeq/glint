@@ -213,16 +213,29 @@ func hasPrefix(path, prefix []*types.Var) bool {
 // fieldAliases knows the variables of a function body that stand for its root
 // or for fields of it, each by the fields that lead there.
 type fieldAliases struct {
-	check *ResourceLeakCheck
-	paths map[types.Object][][]*types.Var
+	check  *ResourceLeakCheck
+	writes *variableWrites
+	paths  map[types.Object][]aliasPath
+}
+
+// aliasPath is the fields a variable stands for, and the place it is given
+// them at.
+type aliasPath struct {
+	fields []*types.Var
+	at     token.Pos
 }
 
 func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object) fieldAliases {
-	fields := fieldAliases{check: c, paths: map[types.Object][][]*types.Var{root: {nil}}}
-	lost := c.lostWrites(body, func(types.Object, ast.Expr) bool { return false })
-	name := func(variable types.Object, values ...ast.Expr) {
+	fields := fieldAliases{
+		check:  c,
+		writes: c.writesIn(body),
+		paths:  map[types.Object][]aliasPath{root: {{at: body.Pos()}}},
+	}
+	name := func(variable types.Object, at token.Pos, element []*types.Var, values ...ast.Expr) {
 		for _, value := range values {
-			fields.paths[variable] = append(fields.paths[variable], fields.of(value)...)
+			for _, path := range fields.of(value) {
+				fields.paths[variable] = append(fields.paths[variable], aliasPath{slices.Concat(path, element), at})
+			}
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -230,7 +243,7 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 		case *ast.TypeSwitchStmt:
 			if assign, ok := x.Assign.(*ast.AssignStmt); ok {
 				for _, clause := range x.Body.List {
-					name(c.Info.Implicits[clause], assign.Rhs[0])
+					name(c.Info.Implicits[clause], clause.Pos(), nil, assign.Rhs[0])
 				}
 			}
 		case *ast.RangeStmt:
@@ -238,18 +251,15 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 			if !ok {
 				return true
 			}
-			variable := c.Info.ObjectOf(id)
 			if list, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
-				name(variable, list.Elts...)
-				return true
-			}
-			for _, path := range fields.of(x.X) {
-				fields.paths[variable] = append(fields.paths[variable], slices.Concat(path, []*types.Var{listElement}))
+				name(c.Info.ObjectOf(id), id.Pos(), nil, list.Elts...)
+			} else {
+				name(c.Info.ObjectOf(id), id.Pos(), []*types.Var{listElement}, x.X)
 			}
 		default:
 			eachAssigned(n, func(target, value ast.Expr) {
-				if id, ok := target.(*ast.Ident); ok && value != nil && !lost[target.Pos()] {
-					name(c.Info.ObjectOf(id), value)
+				if id, ok := target.(*ast.Ident); ok && value != nil {
+					name(c.Info.ObjectOf(id), fields.writes.at(n), nil, value)
 				}
 			})
 		}
@@ -262,8 +272,15 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 // method they are those of its receiver.
 func (f fieldAliases) of(expr ast.Expr) [][]*types.Var {
 	expr = ast.Unparen(expr)
+	var paths [][]*types.Var
 	if id, ok := expr.(*ast.Ident); ok {
-		return f.paths[f.check.Info.ObjectOf(id)]
+		variable := f.check.Info.ObjectOf(id)
+		for _, path := range f.paths[variable] {
+			if f.writes.reach(variable, path.at, id.Pos()) {
+				paths = append(paths, path.fields)
+			}
+		}
+		return paths
 	}
 	if inner := f.check.sameValue(expr); inner != nil {
 		return f.of(inner)
@@ -273,7 +290,6 @@ func (f fieldAliases) of(expr ast.Expr) [][]*types.Var {
 		return nil
 	}
 	own := selectedFields(f.check.Info.Selections[sel])
-	var paths [][]*types.Var
 	for _, path := range f.of(sel.X) {
 		paths = append(paths, slices.Concat(path, own))
 	}
@@ -339,33 +355,73 @@ func isCommaOK(value ast.Expr) bool {
 	return ok
 }
 
-// lostWrites returns the places where body gives a variable a value it may no
-// longer hold when it is read: another is given further down, and not in
-// another arm of one statement. A value that keeps the one before it, and nil,
-// lose nothing.
-func (c *ResourceLeakCheck) lostWrites(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[token.Pos]bool {
-	writes := make(map[types.Object][]token.Pos)
+// variableWrites are the places a function body gives its variables a value at.
+type variableWrites struct {
+	body  *ast.BlockStmt
+	of    map[types.Object][]token.Pos // in the order of the text
+	post  map[ast.Stmt]token.Pos
+	again []ast.Node // the loops and the literals of the body
+}
+
+// writesIn returns the writes of body. A variable is set to nil when what it
+// held has gone elsewhere and a deferred Close is to skip it: nil is left out.
+func (c *ResourceLeakCheck) writesIn(body *ast.BlockStmt) *variableWrites {
+	w := &variableWrites{body: body, of: make(map[types.Object][]token.Pos), post: make(map[ast.Stmt]token.Pos)}
 	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ForStmt:
+			w.again = append(w.again, n)
+			if x.Post != nil {
+				w.post[x.Post] = x.Body.Rbrace
+			}
+		case *ast.RangeStmt, *ast.FuncLit:
+			w.again = append(w.again, n)
+		}
 		eachAssigned(n, func(target, value ast.Expr) {
 			variable := VariableOf(c.Info, ast.Unparen(target))
-			if variable == nil || value != nil && (c.Info.Types[value].IsNil() || keeps(variable, value)) {
-				return
+			if variable != nil && (value == nil || !c.Info.Types[value].IsNil()) {
+				w.of[variable] = append(w.of[variable], w.at(n))
 			}
-			writes[variable] = append(writes[variable], target.Pos())
 		})
 		return true
 	})
-	lost := make(map[token.Pos]bool)
-	for _, positions := range writes {
-		for i, first := range positions {
-			for _, second := range positions[i+1:] {
-				if !inOtherArms(body, first, second) {
-					lost[first] = true
-				}
-			}
+	for _, places := range w.of {
+		slices.Sort(places)
+	}
+	return w
+}
+
+// at is the place an assignment is done at: its end, as its value is read
+// before; the end of the body for the last part of a loop's header.
+func (w *variableWrites) at(n ast.Node) token.Pos {
+	if stmt, ok := n.(ast.Stmt); ok && w.post[stmt].IsValid() {
+		return w.post[stmt]
+	}
+	return n.End() - 1
+}
+
+// reach reports whether the value a variable gets at one place may be the one
+// read at another: no write further down, but in another arm of one statement,
+// comes between. What stands in a loop is read in its next pass as well, and
+// what stands in a literal when the function is done.
+func (w *variableWrites) reach(variable types.Object, at, read token.Pos) bool {
+	lost := token.NoPos
+	for _, next := range w.of[variable] {
+		if next > at && !inOtherArms(w.body, at, next) {
+			lost = next
+			break
 		}
 	}
-	return lost
+	within := func(read token.Pos) bool { return at < read && (!lost.IsValid() || read <= lost) }
+	return within(read) || slices.ContainsFunc(w.again, func(n ast.Node) bool {
+		if read < n.Pos() || n.End() <= read {
+			return false
+		}
+		if _, literal := n.(*ast.FuncLit); literal {
+			return within(w.body.End())
+		}
+		return within(n.End())
+	})
 }
 
 // inOtherArms reports two positions in different arms of one if, switch or

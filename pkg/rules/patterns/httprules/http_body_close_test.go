@@ -1,6 +1,7 @@
 package httprules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -892,6 +893,18 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		"field of the package's value":  "var shared reader\n" + body("\tshared.f = resp.Body\n\treturn nil, nil\n"),
 		"variable of the package":       body("\tlast = resp\n\treturn nil, nil\n") + "var last *http.Response\n",
 		"closed by the function around": "func open() (io.Closer, error) {\n\tvar last *http.Response\n\tread := func() (io.Closer, error) {\n" + get("\t\tlast = resp\n\t\treturn nil, nil\n\t") + "\t_, err := read()\n\tdefer last.Body.Close()\n\treturn nil, err\n}\n",
+		"put behind a local pointer":    body("\tvar last http.Response\n\tp := &last\n\t*p = *resp\n\treturn last.Body, nil\n"),
+		"closed, then replaced":         body("\tb := resp.Body\n\tb.Close()\n\tb = io.NopCloser(nil)\n\treturn b, nil\n"),
+		"closed later, then replaced":   body("\tb := resp.Body\n\tdefer b.Close()\n\tb = io.NopCloser(nil)\n\treturn b, nil\n"),
+		"returned, else replaced":       body("\tb := &reader{f: resp.Body}\n\tif resp.Uncompressed {\n\t\treturn b, nil\n\t}\n\tb.Close()\n\tb = &reader{}\n\treturn b, nil\n"),
+		"two variables swapped":         body("\ta, b := io.NopCloser(nil), resp.Body\n\ta, b = b, a\n\t_ = b\n\treturn a, nil\n"),
+		"response of each arm":          "func open(plain bool) (io.Closer, error) {\n\tvar c io.Closer\n\tif plain {\n" + strings.TrimSuffix(get("\t\tc = resp.Body\n\t"), "\n") + " else {\n" + get("\t\tc = resp.Body\n\t") + "\treturn c, nil\n}\n",
+		"sent on, not to be closed":     "func open(out chan<- io.Closer) (io.Closer, error) {\n\tvar b io.Closer\n\tdefer func() {\n\t\tif b != nil {\n\t\t\tb.Close()\n\t\t}\n\t}()\n" + get("\tb = resp.Body\n\tif resp.Uncompressed {\n\t\tout <- b\n\t\tb = nil\n\t}\n\treturn nil, nil\n"),
+		"closed in the next element":    "func open(urls []string) (io.Closer, error) {\n\tvar b io.Closer\n\tfor range urls {\n\t\tif b != nil {\n\t\t\tb.Close()\n\t\t}\n" + get("\t\tb = resp.Body\n\t") + "\treturn nil, nil\n}\n",
+		"closed in the next pass":       "func open() (io.Closer, error) {\n\tvar b io.Closer\n\tfor {\n\t\tif b != nil {\n\t\t\tb.Close()\n\t\t}\n" + get("\t\tb = resp.Body\n\t}\n"),
+		"closed by an earlier defer":    "func open() (io.Closer, error) {\n\tvar b io.Closer\n\tdefer func() { b.Close() }()\n" + get("\tb = resp.Body\n\treturn nil, nil\n"),
+		"alias closed, then set anew":   open("&outer{f: resp.Body}", "type outer struct{ f, g io.Closer }\nfunc (o *outer) Close() error {\n\tc := o.f\n\t_ = c.Close()\n\tc = o.g\n\treturn c.Close()\n}\n"),
+		"chain closed in a loop":        open("&outer{f: resp.Body}", "type outer struct{ f io.Closer; next *outer }\nfunc (o *outer) Close() error {\n\tfor cur := o; cur != nil; cur = cur.next {\n\t\t_ = cur.f.Close()\n\t}\n\treturn nil\n}\n"),
 		"result set in a literal":       "func open() (r *reader, err error) {\n\tread := func() (io.Closer, error) {\n" + get("\t\tr = &reader{f: resp.Body}\n\t\treturn nil, nil\n\t") + "\t_, err = read()\n\treturn\n}\n",
 	}
 	leaked := map[string]string{
@@ -916,6 +929,12 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		"field of a parameter's copy":    "func keep(last reader) (io.Closer, error) {\n" + get("\tlast.f = resp.Body\n\treturn nil, nil\n"),
 		"field nobody closes":            "type client struct{ last *http.Response }\nfunc (c *client) open() (io.Closer, error) {\n" + get("\tc.last = resp\n\treturn nil, nil\n"),
 		"field of a value that stays":    body("\tvar r reader\n\tr.f = resp.Body\n\treturn nil, nil\n"),
+		"second response after defer":    body("\tdefer resp.Body.Close()\n\tif resp.StatusCode == 401 {\n\t\tagain, err := http.Get(\"http://example.com\")\n\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\tresp = again\n\t}\n\t_, err = io.ReadAll(resp.Body)\n\treturn nil, err\n"),
+		"second body after defer":        body("\tb := resp.Body\n\tdefer b.Close()\n\tagain, err := http.Get(\"http://example.com\")\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tb = again.Body\n\t_, err = io.ReadAll(b)\n\treturn nil, err\n"),
+		"owner of a field replaced":      body("\tr := &reader{}\n\tr.f = resp.Body\n\tr = &reader{}\n\treturn r, nil\n"),
+		"alias closed before it is set":  open("&outer{f: resp.Body}", "type outer struct{ f, g io.Closer }\nfunc (o *outer) Close() error {\n\tc := o.g\n\t_ = c.Close()\n\tc = o.f\n\t_ = c\n\treturn nil\n}\n"),
+		"every second of a chain":        open("&outer{f: resp.Body}", "type outer struct{ f io.Closer; next *outer }\nfunc (o *outer) Close() error {\n\tfor cur := o; cur != nil; cur = cur.next {\n\t\tcur = cur.next\n\t\t_ = cur.f.Close()\n\t}\n\treturn nil\n}\n"),
+		"receiver replaced":              open("&outer{f: resp.Body}", "type outer struct{ f io.Closer; next *outer }\nfunc (o *outer) Close() error {\n\to = o.next\n\treturn o.f.Close()\n}\n"),
 		"not closed by the one around":   "func open() (io.Closer, error) {\n\tvar last *http.Response\n\tread := func() (io.Closer, error) {\n" + get("\t\tlast = resp\n\t\treturn nil, nil\n\t") + "\t_, err := read()\n\t_ = last.StatusCode\n\treturn nil, err\n}\n",
 	}
 	cases := make(map[string]map[string]string)
@@ -923,6 +942,10 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		for name, code := range group {
 			cases[name] = map[string]string{"sample.go": head + code}
 		}
+	}
+	// Both literals are looked at from the function around them, once.
+	cases["two literals, each to a variable closed around them"] = map[string]string{
+		"sample.go": head + "func open() (err error) {\n\tvar a, b *http.Response\n\tone := func() (io.Closer, error) {\n" + get("\t\ta = resp\n\t\treturn nil, nil\n\t") + "\ttwo := func() (io.Closer, error) {\n" + get("\t\tb = resp\n\t\treturn nil, nil\n\t") + "\t_, err = one()\n\t_, err = two()\n\t_ = a.Body.Close()\n\t_ = b.Body.Close()\n\treturn err\n}\n",
 	}
 	cases["owner handed to another file"] = map[string]string{
 		"sample.go": head + open("&outer{f: resp.Body}", "type outer struct{ f io.Closer }\nfunc (o *outer) Close() error { return stop(o) }\n"),

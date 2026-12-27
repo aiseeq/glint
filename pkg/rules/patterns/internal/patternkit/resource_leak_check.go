@@ -2,6 +2,7 @@ package patternkit
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"iter"
 	"slices"
@@ -151,46 +152,55 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 		c.releases = make(map[*ast.BlockStmt]map[types.Object]bool)
 	}
 	c.releases[body] = released
-	release := func(variables []types.Object) {
+	writes := c.writesIn(body)
+	// reads are the places a variable is closed or handed on at.
+	reads := make(map[types.Object][]token.Pos)
+	release := func(variables []types.Object, at token.Pos) {
 		for _, variable := range variables {
 			released[variable] = true
+			reads[variable] = append(reads[variable], at)
 		}
 	}
-	lost := c.lostWrites(body, c.keeps)
 	// owned holds, by variable, the resources of the owners assigned to it.
-	owned := make(map[types.Object][]types.Object)
-	own := func(target, value ast.Expr) {
+	type ownedResource struct {
+		variable types.Object
+		at       token.Pos
+	}
+	owned := make(map[types.Object][]ownedResource)
+	own := func(target, value ast.Expr, at token.Pos) {
 		variable, resources := c.receives(target, value)
-		_, isName := ast.Unparen(target).(*ast.Ident)
-		switch {
-		case len(resources) == 0:
-		case variable == nil || c.outlives(variable, !isName, body):
-			release(resources)
-		case !lost[target.Pos()]:
-			owned[variable] = append(owned[variable], resources...)
+		if len(resources) == 0 {
+			return
+		}
+		if _, isName := ast.Unparen(target).(*ast.Ident); variable == nil || c.outlives(variable, !isName, body) {
+			release(resources, at)
+			return
+		}
+		for _, resource := range resources {
+			owned[variable] = append(owned[variable], ownedResource{resource, at})
 		}
 	}
 	walkReachableStatements(body.List, c.Info, c.File, func(n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
-			eachAssigned(n, own)
+			eachAssigned(n, func(target, value ast.Expr) { own(target, value, writes.at(n)) })
 			switch node := n.(type) {
 			case *ast.CallExpr:
 				if variable := c.Releases(node); variable != nil {
-					released[variable] = true
+					release([]types.Object{variable}, node.Pos())
 				}
 				if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
 					if owner := VariableOf(c.Info, ast.Unparen(sel.X)); owner != nil {
-						released[owner] = true
+						release([]types.Object{owner}, node.Pos())
 					}
 				}
 				for index, arg := range node.Args {
 					if variables := c.handed(arg); len(variables) > 0 && c.recipientReleases(node, index) {
-						release(variables)
+						release(variables, node.Pos())
 					}
 				}
 			case *ast.ReturnStmt:
 				for _, result := range node.Results {
-					release(c.handed(result))
+					release(c.handed(result), node.Pos())
 				}
 			}
 			return true
@@ -199,11 +209,14 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 	for changed := true; changed; { // an owner may be owned in turn
 		changed = false
 		for owner, resources := range owned {
-			if released[owner] {
-				release(resources)
-				delete(owned, owner)
-				changed = true
-			}
+			owned[owner] = slices.DeleteFunc(resources, func(resource ownedResource) bool {
+				done := slices.ContainsFunc(reads[owner], func(read token.Pos) bool { return writes.reach(owner, resource.at, read) })
+				if done {
+					release([]types.Object{resource.variable}, resource.at)
+					changed = true
+				}
+				return done
+			})
 		}
 	}
 	return released
@@ -310,23 +323,6 @@ func (c *ResourceLeakCheck) outlives(variable types.Object, inField bool, body *
 		}
 	}
 	return around != nil && c.releasedIn(around)[variable]
-}
-
-// keeps reports a value that takes over what the variable held before.
-func (c *ResourceLeakCheck) keeps(variable types.Object, value ast.Expr) bool {
-	if slices.Contains(c.handed(value), variable) {
-		return true
-	}
-	call, ok := ast.Unparen(value).(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	for i, arg := range call.Args {
-		if slices.Contains(c.handed(arg), variable) && c.recipientReleases(call, i) {
-			return true
-		}
-	}
-	return false
 }
 
 // recipientReleases reports whether the callee takes over the argIndex-th
