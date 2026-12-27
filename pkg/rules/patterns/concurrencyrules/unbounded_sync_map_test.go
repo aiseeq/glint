@@ -226,6 +226,8 @@ func Expose() *sync.Map { return &shared }
 		cases[tt.name] = tt.files
 	}
 	found := rulestest.RunRuleOnCases(t, NewUnboundedSyncMapRule(), nil, cases)
+	// Alone, for the first package of the module to be one the answer hangs on.
+	found[tests[0].name] = rulestest.RunRuleOnFiles(t, NewUnboundedSyncMapRule(), tests[0].files)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string

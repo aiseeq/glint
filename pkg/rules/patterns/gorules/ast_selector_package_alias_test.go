@@ -119,6 +119,8 @@ func convert(node ast.Node) string {
 		caseFiles[tc.name] = tc.files
 	}
 	found := rulestest.RunRuleOnCases(t, NewASTSelectorPackageResolvedByAliasRule(), nil, caseFiles)
+	// Alone, for the first package of the module to be one the answer hangs on.
+	found[cases[0].name] = rulestest.RunRuleOnFiles(t, NewASTSelectorPackageResolvedByAliasRule(), cases[0].files)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			violations := found[tc.name]

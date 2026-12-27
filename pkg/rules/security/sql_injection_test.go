@@ -356,6 +356,9 @@ func query(db *sql.DB, c checker, value string) { if !c.known(value) { return };
 		cases[tt.name] = tt.files
 	}
 	found := analyzeSQLInjectionFileCases(t, cases)
+	// Alone, for the first package of the module to be one the answer hangs on.
+	const another = "declaration in another package file"
+	found[another] = analyzeSQLInjectionFileCases(t, map[string]map[string]string{another: cases[another]})[another]
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Len(t, found[tt.name], tt.want)

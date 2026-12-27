@@ -251,7 +251,7 @@ func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cas
 	}
 	project := Project(t, files)
 	for _, file := range project.Files {
-		if file.HasGoAST() && !file.IsTestFile() {
+		if file.IsGoFile() && !file.IsTestFile() {
 			require.NotNil(t, file.GoTypesInfo, "%s is loaded without types", file.RelPath)
 		}
 	}

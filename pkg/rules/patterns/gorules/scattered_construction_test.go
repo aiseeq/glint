@@ -200,6 +200,9 @@ func ` + name + `(h http.Handler) *http.Server {
 	for name, violations := range rulestest.RunRuleOnCases(t, NewScatteredConstructionRule(), nil, cases) {
 		found[name] = violations
 	}
+	// Alone, for the first package of the module to be one the answer hangs on.
+	const another = "type of another module with different fields per call"
+	found[another] = rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), cases[another])
 	for name, want := range map[string]int{
 		"filter with different fields per call":                 0,
 		"all-optional struct with different fields per call":    0,
