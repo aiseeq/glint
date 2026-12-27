@@ -237,18 +237,6 @@ func fetchedOwners(table map[key]bool) (map[int64]string, error) {
 	return owners, nil
 }
 
-// The count reads the key only for the text of an error.
-func sizes(table map[key]int) (map[int64]int, error) {
-	total := map[int64]int{}
-	for k, n := range table {
-		if n < 0 {
-			return nil, fmt.Errorf("group %d, index %d: %d", k.group, k.index, n)
-		}
-		total[k.group] = total[k.group] + n
-	}
-	return total, nil
-}
-
 func cached(table map[key]bool) (map[int64]string, error) {
 	owners := map[int64]string{}
 	for k := range table {
@@ -378,6 +366,380 @@ func otherCompared(table map[key]bool, wanted string) (map[int64]string, error) 
 		owners[k.group] = owner
 	}
 	return owners, nil
+}
+`)
+}
+
+// A lookup that answers without an error value, and a comparison that lets a
+// difference through, leave the kept value answering for other keys.
+func TestCacheKeyCoarserThanFetchKeyUncheckedDifference(t *testing.T) {
+	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
+
+import (
+	"errors"
+	"fmt"
+)
+
+type key struct {
+	group int64
+	index int
+}
+
+type rateKey struct{ from, to string }
+
+type bank struct{ Name string }
+
+func fetch(group int64, index int) (string, error) { return "", nil }
+func rate(from, to string) (float64, bool)         { return 0, false }
+func banks(from, to string) []bank                 { return nil }
+func compatible(a, b string) bool                  { return true }
+
+// A lookup with ok, skipped by from alone.
+func ratesOK(seen map[rateKey]bool) (map[string]float64, error) {
+	out := map[string]float64{}
+	for k := range seen {
+		if _, ok := out[k.from]; ok { // want
+			continue
+		}
+		r, ok := rate(k.from, k.to)
+		if !ok {
+			return nil, fmt.Errorf("no rate from %s to %s", k.from, k.to)
+		}
+		out[k.from] = r
+	}
+	return out, nil
+}
+
+// The fetch returns a slice, an empty one is an error.
+func banksEmpty(seen map[rateKey]bool) (map[string][]bank, error) {
+	out := map[string][]bank{}
+	for k := range seen {
+		if _, ok := out[k.from]; ok { // want
+			continue
+		}
+		list := banks(k.from, k.to)
+		if len(list) == 0 {
+			return nil, fmt.Errorf("no banks for %s %s", k.from, k.to)
+		}
+		out[k.from] = list
+	}
+	return out, nil
+}
+
+// The value comes from the table by the whole key.
+func fromTable(seen map[rateKey]bool, table map[rateKey]float64) (map[string]float64, error) {
+	out := map[string]float64{}
+	for k := range seen {
+		if _, ok := out[k.from]; ok { // want
+			continue
+		}
+		r, ok := table[k]
+		if !ok {
+			return nil, fmt.Errorf("no rate from %s to %s", k.from, k.to)
+		}
+		out[k.from] = r
+	}
+	return out, nil
+}
+
+// The check works in strict mode only, the last key wins otherwise.
+func strictIf(table map[key]bool, strict bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if strict {
+			if was, ok := owners[k.group]; ok && was != owner { // want
+				return nil, errors.New("two owners")
+			}
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// Same, in one condition.
+func strictAnd(table map[key]bool, strict bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && strict && was != owner { // want
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// A difference ends the walk without an error.
+func silentReturn(table map[key]bool) map[int64]string {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil
+		}
+		if was, ok := owners[k.group]; ok && was != owner { // want
+			return owners
+		}
+		owners[k.group] = owner
+	}
+	return owners
+}
+
+// One read both skips the fetch and is compared.
+func readTwice(table map[key]bool, verify bool, use func(string)) error {
+	owners := map[int64]string{}
+	for k := range table {
+		was, ok := owners[k.group] // want
+		if ok && !verify {
+			use(was)
+			continue
+		}
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		if ok && was != owner {
+			return errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return nil
+}
+
+// A local helper that is not an equality.
+func helperNotEqual(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && !compatible(was, owner) { // want
+			return nil, errors.New("not compatible")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The closure returns, the loop goes on.
+func closureReturns(table map[key]bool) map[int64]string {
+	owners := map[int64]string{}
+	for k := range table {
+		func() {
+			owner, err := fetch(k.group, k.index)
+			if err != nil {
+				return
+			}
+			if was, ok := owners[k.group]; ok && was != owner { // want
+				return
+			}
+			owners[k.group] = owner
+		}()
+	}
+	return owners
+}
+
+// An empty answer is let through and overwrites.
+func emptyThrough(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was := owners[k.group]; was != "" && owner != "" && was != owner { // want
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The fetch without an error result, the error built by a constructor.
+func ownError(seen map[rateKey]bool) (map[string]float64, error) {
+	out := map[string]float64{}
+	for k := range seen {
+		if _, ok := out[k.from]; !ok { // want
+			r, found := rate(k.from, k.to)
+			if !found {
+				return nil, newRateError(k.from, k.to)
+			}
+			out[k.from] = r
+		}
+	}
+	return out, nil
+}
+
+func newRateError(from, to string) error { return errors.New(from + to) }
+
+// A difference ends the walk with a nil error.
+func nilReturn(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && was != owner { // want
+			return owners, nil
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The kept value is read once more, to skip the fetch.
+func readAgain(table map[key]bool, fast bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		if fast && owners[k.group] != "" { // want
+			continue
+		}
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && was != owner {
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The kept value is replaced before the check in the other branch.
+func replacedInElse(table map[key]bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		was, ok := owners[k.group] // want
+		if !ok {
+			owners[k.group] = owner
+		} else {
+			owners[k.group] = owner
+		}
+		if was != "" && was != owner {
+			return nil, errors.New("two owners")
+		}
+	}
+	return owners, nil
+}
+
+// The store in one branch comes before the check.
+func storedFirst(table map[key]bool, fast bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if fast {
+			owners[k.group] = owner // want
+			continue
+		}
+		if was, ok := owners[k.group]; ok && was != owner {
+			return nil, errors.New("two owners")
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+`)
+}
+
+// The other ways to write the check of a group with one value.
+func TestCacheKeyCoarserThanFetchKeyCheckForms(t *testing.T) {
+	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
+
+import "errors"
+
+type key struct {
+	group int64
+	index int
+}
+
+var errTwo = errors.New("two owners")
+
+func fetch(group int64, index int) (string, error) { return "", nil }
+
+func elseIf(table map[key]bool, owners map[int64]string) error {
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		if was, ok := owners[k.group]; !ok {
+			owners[k.group] = owner
+		} else if was != owner {
+			return errTwo
+		}
+	}
+	return nil
+}
+
+func elseBlock(table map[key]bool, owners map[int64]string) error {
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		if owners[k.group] == "" {
+			owners[k.group] = owner
+		} else {
+			if owner != owners[k.group] {
+				return errTwo
+			}
+		}
+	}
+	return nil
+}
+
+func equal(a, b string) bool { return a == b }
+
+func inCase(table map[key]bool, owners map[int64]string, mode int) error {
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		switch mode {
+		case 1:
+			if was, ok := owners[k.group]; ok && !equal(was, owner) {
+				return errTwo
+			}
+			owners[k.group] = owner
+		}
+	}
+	return nil
+}
+
+func missingFirst(table map[key]bool, owners map[int64]string) error {
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		was, ok := owners[k.group]
+		if !ok {
+			owners[k.group] = owner
+			continue
+		}
+		if was != owner {
+			return errTwo
+		}
+	}
+	return nil
 }
 `)
 }

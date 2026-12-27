@@ -233,7 +233,7 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		if !ok || cacheIsParam(fn, cache) {
 			return true // a cache the caller passes in lives as long as the caller decides
 		}
-		if returnsStickyError(info, ret, cache) {
+		if returnsStickyError(info, fn, ifStmt.Cond, ret, cache) {
 			return true
 		}
 		known := depsOf(ifStmt.Cond, deps, info)
@@ -265,7 +265,17 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 // next call brings.
 //
 //	if l.err != nil { return 0, l.err }
-func returnsStickyError(info *types.Info, ret *ast.ReturnStmt, field string) bool {
+//
+// A guard that also lets a nil error out (l.done || l.err != nil) answers
+// "checked" for a value nobody checked.
+func returnsStickyError(info *types.Info, fn *ast.FuncDecl, cond ast.Expr, ret *ast.ReturnStmt, field string) bool {
+	failed := slices.ContainsFunc(patternkit.Conjuncts(cond), func(term ast.Expr) bool {
+		test, ok := ast.Unparen(term).(*ast.BinaryExpr)
+		return ok && test.Op == token.NEQ && types.ExprString(test.X) == field && helpers.IsNilIdent(test.Y)
+	})
+	if !failed {
+		return false
+	}
 	for _, result := range ret.Results {
 		if types.ExprString(ast.Unparen(result)) == field {
 			if !patternkit.IsErrorType(info.TypeOf(result)) {
@@ -273,11 +283,26 @@ func returnsStickyError(info *types.Info, ret *ast.ReturnStmt, field string) boo
 			}
 			continue
 		}
-		if !patternkit.IsZeroValueExprTyped(result, info) {
+		if !patternkit.IsZeroValueExprTyped(result, info) && !isNamedResult(info, fn, result) {
 			return false
 		}
 	}
 	return true
+}
+
+// isNamedResult reports a result variable of the function: it belongs to
+// this call, so it carries nothing over from another.
+func isNamedResult(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
+	name, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok || fn.Type.Results == nil {
+		return false
+	}
+	for _, field := range fn.Type.Results.List {
+		if slices.ContainsFunc(field.Names, func(result *ast.Ident) bool { return info.Defs[result] == info.Uses[name] }) {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedStateParam reports a parameter that does not vary between calls the

@@ -163,6 +163,7 @@ func TestMemoIgnoresParameterStickyError(t *testing.T) {
 import (
 	"bufio"
 	"io"
+	"time"
 )
 
 type Point struct{ X, Y float64 }
@@ -214,6 +215,73 @@ func (o *Out) Mark(s string) (Point, []string, string, bool, error) {
 	_, err := io.WriteString(o.dst, s)
 	o.err = err
 	return Point{X: 1}, nil, s, true, err
+}
+
+func (o *Out) Write(p []byte) (n int, err error) {
+	if o.err != nil && o.dst != nil {
+		return n, o.err
+	}
+	written, werr := o.dst.Write(p)
+	o.err = werr
+	return written, werr
+}
+
+// The function itself returns nothing, its closure does.
+func (o *Out) Each(s string, do func(func() (int, error))) {
+	left := len(s)
+	do(func() (int, error) {
+		if o.err != nil { // want
+			return left, o.err
+		}
+		o.err = validate(s)
+		return 0, o.err
+	})
+}
+
+type Checked struct {
+	err  error
+	done bool
+	last time.Time
+}
+
+var errUnchecked = io.EOF
+
+func validate(name string) error { return nil }
+
+func (c *Checked) Once(name string) error {
+	if c.done || c.err != nil { // want
+		return c.err
+	}
+	err := validate(name)
+	c.err, c.done = err, true
+	return err
+}
+
+func (c *Checked) Recent(name string) error {
+	if time.Since(c.last) < time.Minute || c.err != nil { // want
+		return c.err
+	}
+	err := validate(name)
+	c.err, c.last = err, time.Now()
+	return err
+}
+
+func (c *Checked) Unless(name string) error {
+	if c.err != errUnchecked { // want
+		return c.err
+	}
+	err := validate(name)
+	c.err = err
+	return err
+}
+
+func (c *Checked) Asked(name string, asked error) error {
+	if asked != nil && c.err != errUnchecked { // want
+		return c.err
+	}
+	err := validate(name)
+	c.err = err
+	return err
 }
 
 type Cache struct {

@@ -622,7 +622,7 @@ func (a *selfExecAnalysis) guards(b *selfExecBody) []selfExecGuard {
 	var guards []selfExecGuard
 	if b.decl != nil {
 		add := func(cond ast.Expr, from, to token.Pos) {
-			for _, term := range selfExecConjuncts(cond) {
+			for _, term := range patternkit.Conjuncts(cond) {
 				if name, value, ok := selfExecEnvEquals(b, term); ok {
 					guards = append(guards, selfExecGuard{from: from, to: to, name: name, value: value})
 				}
@@ -731,14 +731,6 @@ func selfExecRangeKeys(b *selfExecBody, expr ast.Expr) ([]string, bool) {
 		keys = append(keys, key)
 	}
 	return keys, true
-}
-
-// selfExecConjuncts returns the terms a condition requires all of.
-func selfExecConjuncts(cond ast.Expr) []ast.Expr {
-	if bin, ok := ast.Unparen(cond).(*ast.BinaryExpr); ok && bin.Op == token.LAND {
-		return append(selfExecConjuncts(bin.X), selfExecConjuncts(bin.Y)...)
-	}
-	return []ast.Expr{cond}
 }
 
 // selfExecEnvEquals returns the variable and the value a comparison

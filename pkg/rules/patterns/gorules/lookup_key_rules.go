@@ -381,21 +381,23 @@ func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patt
 	if len(stores) == 0 {
 		return patternkit.FuncFinding{}, false
 	}
-	compared := comparedReads(info, body, func(index *ast.IndexExpr) string {
-		if s := stores[types.ExprString(index.X)]; s != nil && keyField(index.Index) == s.field {
-			return s.value
+	for name, s := range stores {
+		if s.value != "" && onlyCheckedInLoop(info, body, s.value, func(expr ast.Expr) bool {
+			index, ok := ast.Unparen(expr).(*ast.IndexExpr)
+			return ok && types.ExprString(index.X) == name && keyField(index.Index) == s.field
+		}) {
+			delete(stores, name)
 		}
-		return ""
-	})
+	}
 	var fetched []string
 	ast.Inspect(body, func(n ast.Node) bool {
-		if index, ok := n.(*ast.IndexExpr); ok && !compared[index] {
+		if index, ok := n.(*ast.IndexExpr); ok {
 			if s := stores[types.ExprString(index.X)]; s != nil && s.first == nil && keyField(index.Index) == s.field {
 				s.first = index
 			}
 		}
 		call, ok := n.(*ast.CallExpr)
-		if !ok || !patternkit.ReturnsError(call, info) || onlyBuildsError(info, call) {
+		if !ok || !patternkit.ReturnsError(call, info) {
 			return true
 		}
 		ast.Inspect(call, func(m ast.Node) bool {
@@ -420,113 +422,6 @@ func coarserStore(info *types.Info, body *ast.BlockStmt, key types.Object) (patt
 		}
 	}
 	return patternkit.FuncFinding{}, false
-}
-
-// onlyBuildsError reports a call that makes an error and fetches nothing:
-// fmt.Errorf("group %d, index %d", k.group, k.index).
-func onlyBuildsError(info *types.Info, call *ast.CallExpr) bool {
-	return patternkit.CallCreatesError(call) && patternkit.IsErrorType(info.TypeOf(call))
-}
-
-// comparedReads returns the reads of a map that only check the kept value
-// against the one about to be stored and refuse a difference, with the reads
-// in the text of that refusal and the stores of the map. Such a map answers
-// for no key: every value is still computed.
-//
-//	if was, ok := owners[k.group]; ok && was != owner { return errTwoOwners }
-//	owners[k.group] = owner
-//
-// stored gives the value the map of a read is assigned, "" for other reads.
-func comparedReads(info *types.Info, body *ast.BlockStmt, stored func(*ast.IndexExpr) string) map[*ast.IndexExpr]bool {
-	reads := make(map[types.Object]*ast.IndexExpr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE || len(assign.Rhs) != 1 {
-			return true
-		}
-		index, ok := ast.Unparen(assign.Rhs[0]).(*ast.IndexExpr)
-		name, isIdent := assign.Lhs[0].(*ast.Ident)
-		if ok && isIdent && stored(index) != "" {
-			reads[info.Defs[name]] = index
-		}
-		return true
-	})
-	readOf := func(expr ast.Expr) *ast.IndexExpr {
-		switch node := ast.Unparen(expr).(type) {
-		case *ast.Ident:
-			return reads[info.Uses[node]]
-		case *ast.IndexExpr:
-			return node
-		}
-		return nil
-	}
-	compared := make(map[*ast.IndexExpr]bool)
-	checked := make(map[string]bool)
-	ast.Inspect(body, func(n ast.Node) bool {
-		check, ok := n.(*ast.IfStmt)
-		if !ok || !patternkit.EndsInReturn(check.Body) {
-			return true
-		}
-		for _, pair := range differences(check.Cond) {
-			for i, side := range pair {
-				read := readOf(side)
-				if read == nil || stored(read) == "" || stored(read) != types.ExprString(ast.Unparen(pair[1-i])) {
-					continue
-				}
-				compared[read] = true
-				checked[types.ExprString(read.X)] = true
-				for _, part := range []ast.Node{check.Cond, check.Body} {
-					ast.Inspect(part, func(m ast.Node) bool {
-						if index, ok := m.(*ast.IndexExpr); ok {
-							compared[index] = true
-						}
-						return true
-					})
-				}
-			}
-		}
-		return true
-	})
-	// The store of a checked map repeats the value already there.
-	ast.Inspect(body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok {
-			for _, lhs := range assign.Lhs {
-				if index, ok := lhs.(*ast.IndexExpr); ok && checked[types.ExprString(index.X)] {
-					compared[index] = true
-				}
-			}
-		}
-		return true
-	})
-	return compared
-}
-
-// differences returns the pairs a condition requires to differ: a != b,
-// !a.Equal(b), !slices.Equal(a, b), alone or joined by &&.
-func differences(cond ast.Expr) [][2]ast.Expr {
-	switch node := ast.Unparen(cond).(type) {
-	case *ast.BinaryExpr:
-		switch node.Op {
-		case token.LAND:
-			return append(differences(node.X), differences(node.Y)...)
-		case token.NEQ:
-			return [][2]ast.Expr{{node.X, node.Y}}
-		}
-	case *ast.UnaryExpr:
-		call, ok := ast.Unparen(node.X).(*ast.CallExpr)
-		if node.Op != token.NOT || !ok {
-			return nil
-		}
-		sel, isSelector := call.Fun.(*ast.SelectorExpr)
-		switch {
-		case isSelector && !strings.HasSuffix(sel.Sel.Name, "Equal"):
-		case len(call.Args) == 2:
-			return [][2]ast.Expr{{call.Args[0], call.Args[1]}}
-		case isSelector && len(call.Args) == 1:
-			return [][2]ast.Expr{{sel.X, call.Args[0]}}
-		}
-	}
-	return nil
 }
 
 // indexOf returns the index of an index expression the caller matched.
