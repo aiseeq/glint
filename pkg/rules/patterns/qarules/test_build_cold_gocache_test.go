@@ -198,6 +198,79 @@ func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); hook(); _ = exec.C
 import ("testing"; "os/exec"; "os")
 func TestBuild(t *testing.T) { defer func() { os.Setenv("HOME", "/tmp/home") }(); _ = exec.Command("go", "build", ".").Run() }
 `},
+		"another command gets its own environment": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { dir := t.TempDir(); t.Setenv("HOME", dir); build := exec.Command("go", "build", "."); build.Env = append(os.Environ(), "GOPROXY=off"); _ = build.Run(); cmd := exec.Command("./tool"); cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}; _ = cmd.Run() }
+`},
+		"variables added to the environment of the command": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "runtime")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd.Env = append(cmd.Environ(), "GOOS=" + runtime.GOOS); _ = cmd.Run() }
+`},
+		"real home of another test": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+type env struct{ home string }
+func TestOther(t *testing.T) { e := env{home: "/home/u"}; t.Setenv("HOME", e.home) }
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"cache name in a constant of a package": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+const cacheName = "GOCACHE"
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); t.Setenv(cacheName, "/real"); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home of the process replaced only when absent": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+func TestBuild(t *testing.T) { if os.Getenv("HOME") == "" { os.Setenv("HOME", t.TempDir()) }; _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home a helper puts back": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+var realHome string
+func back(t *testing.T) { t.Setenv("HOME", realHome) }
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); back(t); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"home put back by a deferred call": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+var realHome = os.Getenv("HOME")
+func prepare(t *testing.T) { defer os.Setenv("HOME", realHome); os.Setenv("HOME", t.TempDir()) }
+func TestBuild(t *testing.T) { prepare(t); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"environment of the process before the change": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+var realEnv = os.Environ()
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd.Env = realEnv; _ = cmd.Run() }
+`},
+		"environment made by another module": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "ext.example/envkit")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd.Env = envkit.Env(); _ = cmd.Run() }
+`},
+		"command given to another module": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "ext.example/envkit")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); envkit.Run(cmd) }
+`},
+		"command given to a helper with its own environment": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+var kept []string
+func run(cmd *exec.Cmd) { cmd.Env = kept; _ = cmd.Run() }
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); run(exec.Command("go", "build", ".")) }
+`},
+		"home added to the environment": {"sample_test.go": `package sample
+import ("testing"; "os/exec"; "os")
+var realHome = os.Getenv("HOME")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd.Env = append(os.Environ(), "HOME=" + realHome); _ = cmd.Run() }
+`},
+		"home at a path that is not temporary": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { t.Setenv("HOME", "/home/builder"); _ = exec.Command("go", "build", ".").Run() }
+`},
+		"another command in the variable": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := exec.Command("go", "build", "."); cmd = exec.Command("true"); _ = cmd.Run() }
+`},
+		"command returned to the caller": {"sample_test.go": `package sample
+import ("testing"; "os/exec")
+var kept []string
+func build() *exec.Cmd { return exec.Command("go", "build", ".") }
+func TestBuild(t *testing.T) { t.Setenv("HOME", t.TempDir()); cmd := build(); cmd.Env = kept; _ = cmd.Run() }
+`},
 		"home replaced only when absent": {"sample_test.go": `package sample
 import ("testing"; "os/exec"; "os")
 func TestBuild(t *testing.T) { home := os.Getenv("HOME"); if home == "" { home = t.TempDir() }; t.Setenv("HOME", home); _ = exec.Command("go", "build", ".").Run() }
@@ -320,14 +393,29 @@ func TestBuild(t *testing.T) { cmd := exec.Command("other"); cmd.Env = append(os
 		"literal passed to a call",
 		"closure of the test in a subtest",
 		"home from a variable",
-		"cache named in another function of the program",
+		"another command gets its own environment",
+		"variables added to the environment of the command",
+		"real home of another test",
 	} {
 		assert.Len(t, found[name], 1, name)
 	}
 	// A cache named anywhere in the test package counts.
 	for _, name := range []string{
+		"cache named in another function of the program",
+		"cache name in a constant of a package",
 		"home replaced at the end",
 		"home replaced only when absent",
+		"home of the process replaced only when absent",
+		"home a helper puts back",
+		"home put back by a deferred call",
+		"environment of the process before the change",
+		"environment made by another module",
+		"command given to another module",
+		"command given to a helper with its own environment",
+		"home added to the environment",
+		"home at a path that is not temporary",
+		"another command in the variable",
+		"command returned to the caller",
 		"cache by a function in a list",
 		"real home through a variable",
 		"real home by a function",
