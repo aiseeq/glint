@@ -1387,6 +1387,21 @@ func additionalFilePredicate(enabledRules []rules.Rule) (func(string) bool, bool
 	}, true
 }
 
+// sortWalked tells the files every rule reads from those walked for one rule
+// only.
+func (p *preparedRoot) sortWalked(walked []*core.FileContext) {
+	for _, ctx := range walked {
+		switch {
+		case p.walker.ExcludedInstruction(ctx.Path):
+			p.excludedInstructions = append(p.excludedInstructions, ctx)
+		case p.walker.TicketFile(ctx.Path):
+			p.ticketFiles = append(p.ticketFiles, ctx)
+		default:
+			p.contexts = append(p.contexts, ctx)
+		}
+	}
+}
+
 // prepareScopedAnalysis walks the scopes of a root and loads what its rules
 // need.
 func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.Config, enabledRules []rules.Rule, useCache bool) (*preparedRoot, error) {
@@ -1409,15 +1424,7 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	if err != nil {
 		return prepared, err
 	}
-	for _, ctx := range walked {
-		if walker.ExcludedInstruction(ctx.Path) {
-			prepared.excludedInstructions = append(prepared.excludedInstructions, ctx)
-		} else if walker.TicketFile(ctx.Path) {
-			prepared.ticketFiles = append(prepared.ticketFiles, ctx)
-		} else {
-			prepared.contexts = append(prepared.contexts, ctx)
-		}
-	}
+	prepared.sortWalked(walked)
 	contexts := prepared.contexts
 	typedProjectRules = typedProjectRulesForRun(typedProjectRules, contexts)
 	typedFiles := contexts

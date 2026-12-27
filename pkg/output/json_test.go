@@ -168,14 +168,16 @@ func TestJSONOutputKeepsOrderOfOnePlace(t *testing.T) {
 	var want []string
 	for i := range 50 {
 		message := fmt.Sprintf("finding %d", i)
-		violations = append(violations, core.NewViolation("shellcheck", "patterns", "gen/g.sh", 3, core.SeverityLow, message))
+		violations = append(violations,
+			core.NewViolation("shellcheck", "patterns", "gen/g.sh", 3, core.SeverityLow, message),
+			core.NewViolation("shellcheck", "patterns", "gen/z.sh", 50-i, core.SeverityLow, "another place"))
 		want = append(want, message)
 	}
 	var got []string
 	for _, issue := range buildJSONIssues(violations) {
 		got = append(got, issue.Message)
 	}
-	require.Equal(t, want, got)
+	require.Equal(t, want, got[:len(want)])
 }
 
 func TestJSONOutputOmitsEmptyOptionalFields(t *testing.T) {
