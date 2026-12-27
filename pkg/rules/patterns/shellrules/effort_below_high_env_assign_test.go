@@ -7,10 +7,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// env takes every NAME=value word before the command as an assignment, also
-// one whose value is an expansion or quoted: the model behind such a word
-// still runs. A word without = that is not a literal leaves the command
-// unknown.
+// env takes every word with = before the command as an assignment, whatever
+// its name, also one whose value is an expansion or quoted: the model behind
+// such a word still runs. A word without = that is not a literal leaves the
+// command unknown.
 func TestEffortBelowHighEnvAssignmentOfExpansion(t *testing.T) {
 	sh := rulestest.TextFile(t, "scripts/review.sh", `#!/bin/bash
 env X="$v" codex exec -c model_reasoning_effort=low "hi"
@@ -23,7 +23,7 @@ env CODEX_HOME="$tmp" codex exec -c model_reasoning_effort=high "$p"
 env run"$n" claude -p --effort low "$p"
 env /x="$v" claude -p --effort low "$p"
 `)
-	assert.Equal(t, []int{2, 3, 5, 6}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(sh)))
+	assert.Equal(t, []int{2, 3, 5, 6, 10}, rulestest.ViolationLines(NewEffortBelowHighRule().AnalyzeFile(sh)))
 }
 
 // A make assignment may have tabs around its operator and a comment after

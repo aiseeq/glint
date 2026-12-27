@@ -251,7 +251,7 @@ func TestShellTrapWordsBuilt(t *testing.T) {
 		{"words without 0", `trap '' {1,2}{3,4}`, false, 0},
 		{"words with the letters of EXIT", `trap '' {E,X}{I,T}`, false, 4},
 		{"words of a range", `trap '' {1..2}`, false, 2},
-		{"words of ANSI-C quoting", `trap '' {$'\x45XIT',a}`, false, 2},
+		{"words of ANSI-C quoting", `trap '' {$'\x45XIT',a}`, true, 2},
 		{"a name without the letters of trap", `{x,y}{a,b} '' EXIT`, false, 0},
 		{"a name of quoted letters", `{x,y}'t'"r"ap '' {EXI,a}`, false, 1},
 		{"nested braces past the bound", `trap '' {a,{b,{c,{d,{e,{f,{g,{h,{i,0}}}}}}}}}`, false, 0},

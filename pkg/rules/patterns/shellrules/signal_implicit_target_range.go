@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
@@ -713,32 +714,20 @@ func shellExecutionScript(call *ast.CallExpr, info *types.Info) (ast.Expr, bool)
 	if len(call.Args) <= start {
 		return nil, false
 	}
-	if _, ok := helpers.StringLiteral(call.Args[start]); !ok {
+	values := make([]string, len(call.Args)-start)
+	for i := range values {
+		values[i], _ = helpers.StringLiteral(call.Args[start+i])
+	}
+	commandIndex, _ := shellcmd.Unwrap(values)
+	command := filepath.Base(values[commandIndex])
+	if command != "sh" && command != "bash" {
 		return nil, false
 	}
-	for index := start; index < len(call.Args); {
-		command, ok := helpers.StringLiteral(call.Args[index])
-		if !ok {
-			return nil, false
-		}
-		switch filepath.Base(command) {
-		case "sh", "bash":
-			return shellFlagScript(call.Args, index+1)
-		case "env":
-			index, ok = envCommandIndex(call.Args, index+1)
-		case "sudo":
-			index, ok = sudoCommandIndex(call.Args, index+1)
-		case "nohup":
-			index++
-			ok = true
-		default:
-			return nil, false
-		}
-		if !ok {
-			return nil, false
-		}
+	source, scriptIndex, _ := shellcmd.ShellScript(command, values[commandIndex+1:])
+	if source != shellcmd.ScriptText {
+		return nil, false
 	}
-	return nil, false
+	return call.Args[start+commandIndex+1+scriptIndex], true
 }
 
 func shellCommandName(call *ast.CallExpr, info *types.Info) (string, bool) {
@@ -772,66 +761,6 @@ func shellCommandName(call *ast.CallExpr, info *types.Info) (string, bool) {
 		}
 	}
 	return name, true
-}
-
-func shellFlagScript(args []ast.Expr, flagIndex int) (ast.Expr, bool) {
-	if len(args) <= flagIndex+1 {
-		return nil, false
-	}
-	flag, ok := helpers.StringLiteral(args[flagIndex])
-	if !ok || len(flag) < 2 || flag[0] != '-' || strings.HasPrefix(flag, "--") || !strings.Contains(flag[1:], "c") {
-		return nil, false
-	}
-	for _, char := range flag[1:] {
-		if char < 'a' || char > 'z' {
-			return nil, false
-		}
-	}
-	return args[flagIndex+1], true
-}
-
-func envCommandIndex(args []ast.Expr, start int) (int, bool) {
-	for i := start; i < len(args); i++ {
-		word, literal := helpers.StringLiteral(args[i])
-		if !literal {
-			return 0, false
-		}
-		if word == "--" || word == "-i" || word == "-0" || word == "-u" || strings.HasPrefix(word, "--unset=") || strings.HasPrefix(word, "--chdir=") {
-			if word == "-u" {
-				i++
-			}
-			continue
-		}
-		if strings.Contains(word, "=") && !strings.HasPrefix(word, "-") {
-			continue
-		}
-		return i, true
-	}
-	return 0, false
-}
-
-func sudoCommandIndex(args []ast.Expr, start int) (int, bool) {
-	for i := start; i < len(args); i++ {
-		word, literal := helpers.StringLiteral(args[i])
-		if !literal {
-			return 0, false
-		}
-		if word == "--" {
-			if i+1 < len(args) {
-				return i + 1, true
-			}
-			return 0, false
-		}
-		if strings.HasPrefix(word, "-") {
-			switch word {
-			case "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T":
-				i++
-			}
-			continue
-		}
-		return i, true
-	}
-	return 0, false
 }
 
 func rangeCallFunc(call *ast.CallExpr, info *types.Info) *types.Func {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -244,12 +245,12 @@ func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*co
 			if !ok || (filepath.Base(binary) != "sh" && filepath.Base(binary) != "bash") {
 				return true
 			}
-			flag, ok := helpers.StringLiteral(call.Args[1])
-			if !ok || flag != "-c" {
-				return true
+			args := make([]string, len(call.Args)-1)
+			for i, arg := range call.Args[1:] {
+				args[i], _ = helpers.StringLiteral(arg) // "" for a word known at run time
 			}
-			body, ok := helpers.StringLiteral(call.Args[2])
-			if !ok {
+			source, _, body := shellcmd.ShellScript(binary, args)
+			if source != shellcmd.ScriptText {
 				return true
 			}
 			wrapped := "bash -c " + strconv.Quote(body)
@@ -582,38 +583,12 @@ func trapSetsExit(reader trapReader, call *syntax.CallExpr) bool {
 // wordLit is the value of a word bash leaves as it is, or "" for one it
 // expands at run time.
 func wordLit(w *syntax.Word) string {
-	v, _ := wordValue(w)
+	v, _ := shellcmd.WordValue(w)
 	return v
 }
 
-// wordValue returns the value of a word made of literal text, single quotes,
-// $'…' and double quotes without expansions, as bash reads it without its
-// quotes and escapes; ok is false for a word bash expands at run time.
-func wordValue(w *syntax.Word) (string, bool) {
-	var b strings.Builder
-	for _, part := range w.Parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			b.WriteString(unescapeLit(p.Value))
-		case *syntax.SglQuoted:
-			b.WriteString(p.Value)
-		case *syntax.DblQuoted:
-			for _, inner := range p.Parts {
-				lit, ok := inner.(*syntax.Lit)
-				if !ok {
-					return "", false
-				}
-				b.WriteString(lit.Value)
-			}
-		default:
-			return "", false
-		}
-	}
-	return b.String(), true
-}
-
 // bashWordText returns the word bash passes for one word of command text: its
-// value without quotes and escapes, as wordValue reads it, or the text itself
+// value without quotes and escapes, as shellcmd.WordValue reads it, or the text itself
 // for a word bash expands at run time, an assignment and text that is not one
 // word.
 func bashWordText(raw string) string {
@@ -633,7 +608,7 @@ func bashWordText(raw string) string {
 	if !isCall || len(call.Assigns) != 0 || len(call.Args) != 1 {
 		return raw
 	}
-	if value, literal := wordValue(call.Args[0]); literal {
+	if value, literal := shellcmd.WordValue(call.Args[0]); literal {
 		return value
 	}
 	return raw
@@ -1117,7 +1092,8 @@ func checkLockFailureIgnored(r *shellRule, src *patternkit.ShellSource) []*core.
 	steps := src.Steps()
 	for i := 0; i+1 < len(steps); i++ {
 		word := commandWord(steps[i].Text)
-		if steps[i].Sep != "||" || !excuses(steps[i+1].Text) || (word != "flock" && !locking[word]) {
+		_, via := unwrapStep(steps[i].Text) // flock FILE COMMAND wraps the command
+		if steps[i].Sep != "||" || !excuses(steps[i+1].Text) || (word != "flock" && !slices.Contains(via, "flock") && !locking[word]) {
 			continue
 		}
 		out = appendReport(out, src.Report(r, steps[i].Line,

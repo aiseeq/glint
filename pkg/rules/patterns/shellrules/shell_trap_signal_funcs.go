@@ -1,6 +1,7 @@
 package shellrules
 
 import (
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"slices"
 	"strings"
 
@@ -87,7 +88,8 @@ func newScriptFuncs(file *syntax.File) *scriptFuncs {
 // strippedCommand drops builtin and command, with the options -p, -v and -V
 // of command, before the name of a command, so a sign of an opaque script
 // is read whatever it is written behind; a backslash or quotes in the name
-// go with its value.
+// go with its value. unprefixed keeps those options: behind them exit, return
+// and trap are only looked up, but a name looked up may still be an opaque one.
 func strippedCommand(args []*syntax.Word) []*syntax.Word {
 	n := 0
 	for n < len(args) {
@@ -115,7 +117,7 @@ func (s *scriptFuncs) noteRunner(args []*syntax.Word) {
 	if len(args) == 0 {
 		return
 	}
-	name, known := wordValue(args[0])
+	name, known := shellcmd.WordValue(args[0])
 	switch {
 	case !known, name == "eval":
 		s.opaque = true

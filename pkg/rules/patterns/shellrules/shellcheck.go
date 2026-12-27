@@ -15,6 +15,7 @@ import (
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/toolcache"
@@ -289,14 +290,14 @@ func sourcedNames(content string) (names, places []string, ok bool) {
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		if command, _ := wordValue(call.Args[0]); command != "source" && command != "." {
+		if command, _ := shellcmd.WordValue(call.Args[0]); command != "source" && command != "." {
 			return true
 		}
 		args := call.Args[1:]
 		if len(args) == 0 {
 			return true
 		}
-		switch option, _ := wordValue(args[0]); {
+		switch option, _ := shellcmd.WordValue(args[0]); {
 		case len(args) > 2 && option == "-p":
 			args = args[2:]
 		case len(args) > 1 && option == "--":

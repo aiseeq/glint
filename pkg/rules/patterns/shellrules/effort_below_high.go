@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -1200,7 +1201,7 @@ func goCodexLaunchFinding(values []string, literals []bool, callName string, lin
 	if callName == "CommandContext" {
 		command = 1
 	}
-	command = goWrappedCommandIndex(values, literals, command)
+	command = unwrapGoCommandIndex(values, command)
 	if command < 0 || (values[command] != "codex" && values[command] != "codex.exe") {
 		return false
 	}
@@ -1224,7 +1225,7 @@ func goCLIlaunchFinding(values []string, literals []bool, name string, line int,
 	if name == "CommandContext" {
 		commandIndex = 1
 	}
-	commandIndex = goWrappedCommandIndex(values, literals, commandIndex)
+	commandIndex = unwrapGoCommandIndex(values, commandIndex)
 	if commandIndex < 0 || !goCLICommand(values[commandIndex]) {
 		return
 	}
@@ -1679,7 +1680,7 @@ func analyzeShellLoop(loop *syntax.ForClause, unit patternkit.ShellLine, setting
 		return
 	}
 	for _, item := range iter.Items {
-		if value, literal := wordValue(item); literal {
+		if value, literal := shellcmd.WordValue(item); literal {
 			if low := literalEffort(value); low != "" {
 				settings[unit.LineAt(int(item.Pos().Offset()))] = low
 			}
@@ -1690,7 +1691,7 @@ func analyzeShellLoop(loop *syntax.ForClause, unit patternkit.ShellLine, setting
 func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settings map[int]string, fed map[string]bool) {
 	named := assign.Name != nil && (effortVariable(assign.Name.Value) || fed[assign.Name.Value])
 	if named && assign.Value != nil {
-		if value, literal := wordValue(assign.Value); literal {
+		if value, literal := shellcmd.WordValue(assign.Value); literal {
 			if low := literalEffort(value); low != "" {
 				settings[unit.LineAt(int(assign.Pos().Offset()))] = low
 			}
@@ -1702,7 +1703,7 @@ func analyzeShellAssign(assign *syntax.Assign, unit patternkit.ShellLine, settin
 	syntax.Walk(assign.Value, func(child syntax.Node) bool {
 		param, ok := child.(*syntax.ParamExp)
 		if ok && isDefaultExpansion(param) && param.Exp.Word != nil && (named || param.Param != nil && (effortVariable(param.Param.Value) || fed[param.Param.Value])) {
-			if value, literal := wordValue(param.Exp.Word); literal {
+			if value, literal := shellcmd.WordValue(param.Exp.Word); literal {
 				if low := literalEffort(value); low != "" {
 					settings[unit.LineAt(int(param.Pos().Offset()))] = low
 				}
@@ -1725,7 +1726,7 @@ func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings
 			syntax.Walk(arg, func(node syntax.Node) bool {
 				param, ok := node.(*syntax.ParamExp)
 				if ok && param.Exp != nil && (param.Exp.Op == syntax.AssignUnset || param.Exp.Op == syntax.AssignUnsetOrNull) && param.Exp.Word != nil && param.Param != nil && (effortVariable(param.Param.Value) || fed[param.Param.Value]) {
-					if raw, literal := wordValue(param.Exp.Word); literal {
+					if raw, literal := shellcmd.WordValue(param.Exp.Word); literal {
 						if value := literalEffort(raw); value != "" {
 							settings[unit.LineAt(int(param.Pos().Offset()))] = value
 						}
@@ -1751,7 +1752,7 @@ func analyzeShellCall(call *syntax.CallExpr, unit patternkit.ShellLine, settings
 func shellCallWords(call *syntax.CallExpr) ([]string, []bool) {
 	words, literals := make([]string, len(call.Args)), make([]bool, len(call.Args))
 	for i, arg := range call.Args {
-		words[i], literals[i] = wordValue(arg)
+		words[i], literals[i] = shellcmd.WordValue(arg)
 	}
 	return words, literals
 }
@@ -1835,7 +1836,7 @@ func shellWordFallback(word *syntax.Word) string {
 	syntax.Walk(word, func(node syntax.Node) bool {
 		p, ok := node.(*syntax.ParamExp)
 		if ok && isDefaultExpansion(p) && p.Exp.Word != nil {
-			if raw, literal := wordValue(p.Exp.Word); literal {
+			if raw, literal := shellcmd.WordValue(p.Exp.Word); literal {
 				if low := literalEffort(raw); low != "" {
 					value = low
 				}
@@ -1861,66 +1862,19 @@ func isDefaultExpansion(p *syntax.ParamExp) bool {
 
 // effortShellCommandIndex follows wrappers to the model executable.
 func effortShellCommandIndex(c *syntax.CallExpr) int {
-	i := 0
-	for i < len(c.Args) {
-		w, lit := wordValue(c.Args[i])
-		if !lit {
-			return -1
+	values := make([]string, len(c.Args))
+	for i, arg := range c.Args {
+		if value, literal := shellcmd.WordValue(arg); literal {
+			values[i] = value
+		} else {
+			values[i] = assignmentPrefix(arg)
 		}
-		if w == "claude" || w == "codex" || w == "opencode" {
-			return i
-		}
-		if !wrapperName(w) {
-			return -1
-		}
-		i++
-		i = skipWrapperOptions(c.Args, i, w)
-		if w == "timeout" && i < len(c.Args) {
-			i++
-		}
-		if w == "env" {
-			i = skipEnvAssignments(c.Args, i)
-		}
+	}
+	i, _ := shellcmd.Unwrap(values)
+	if i < len(values) && (values[i] == "claude" || values[i] == "codex" || values[i] == "opencode") {
+		return i
 	}
 	return -1
-}
-
-func skipWrapperOptions(args []*syntax.Word, i int, wrapper string) int {
-	for i < len(args) {
-		arg, literal := wordValue(args[i])
-		if !literal || !strings.HasPrefix(arg, "-") {
-			break
-		}
-		i++
-		if wrapperOptionTakesValue(wrapper, arg) && i < len(args) {
-			i++
-		}
-	}
-	return i
-}
-
-func skipEnvAssignments(args []*syntax.Word, i int) int {
-	for i < len(args) && envAssignmentWord(args[i]) {
-		i++
-	}
-	return i
-}
-
-// envAssignmentWord reports a NAME=value word for env: its value may be an
-// expansion or quoted, only NAME= has to be a literal at the start.
-func envAssignmentWord(w *syntax.Word) bool {
-	if arg, literal := wordValue(w); literal {
-		return isAssignmentWord(arg)
-	}
-	if len(w.Parts) == 0 {
-		return false
-	}
-	lit, ok := w.Parts[0].(*syntax.Lit)
-	if !ok {
-		return false
-	}
-	name, _, found := strings.Cut(lit.Value, "=")
-	return found && isAssignmentWord(name+"=")
 }
 
 // jsLaunchFindings inspects process launches and their literal command arguments.
@@ -3133,67 +3087,15 @@ func jsStringValue(s string) (string, bool) {
 	return unquoteToken(strings.TrimSpace(s))
 }
 
-// wrapperName reports shell utilities that can precede a model executable.
-func wrapperName(s string) bool {
-	if directKillWrappers[s] {
-		return true
-	}
-	switch s {
-	case "xargs", "command", "exec":
-		return true
-	}
-	return false
-}
-
-// goWrappedCommandIndex follows wrappers from the argv word at start to the
+// unwrapGoCommandIndex follows wrappers from the argv word at start to the
 // command they run, as effortShellCommandIndex does for a shell call: -1
-// when a word on the way is not a literal or no command is left.
-func goWrappedCommandIndex(values []string, literals []bool, start int) int {
-	i := start
-	for i < len(values) && literals[i] {
-		wrapper := values[i]
-		if !wrapperName(wrapper) {
-			return i
-		}
-		i++
-		for i < len(values) && literals[i] && strings.HasPrefix(values[i], "-") {
-			option := values[i]
-			i++
-			if wrapperOptionTakesValue(wrapper, option) && i < len(values) {
-				i++
-			}
-		}
-		if wrapper == "timeout" && i < len(values) {
-			i++
-		}
-		for wrapper == "env" && i < len(values) && literals[i] && isAssignmentWord(values[i]) {
-			i++
-		}
+// when there is no word there.
+func unwrapGoCommandIndex(values []string, start int) int {
+	if start >= len(values) {
+		return -1
 	}
-	return -1
-}
-
-// wrapperOptionTakesValue reports wrapper options that consume the next word.
-func wrapperOptionTakesValue(cmd, opt string) bool {
-	switch cmd {
-	case "timeout":
-		return opt == "-k" || opt == "--kill-after" || opt == "-s" || opt == "--signal"
-	case "sudo":
-		return opt == "-u" || opt == "-g" || opt == "-h" || opt == "-p" || opt == "-C" || opt == "-D"
-	case "nice":
-		return opt == "-n"
-	case "xargs":
-		return opt == "-I" || opt == "-i" || opt == "-n" || opt == "-s" || opt == "-d" || opt == "-P" || opt == "-L" || opt == "-a"
-	case "env":
-		return opt == "-u" || opt == "--unset" || opt == "-C" || opt == "--chdir"
-	}
-	return false
-}
-
-// isAssignmentWord recognizes a shell-style NAME=value word.
-func isAssignmentWord(s string) bool {
-	p := strings.SplitN(s, "=", 2)
-	return len(p) == 2 && p[0] != "" && !strings.ContainsAny(p[0], " /\t")
+	i, _ := shellcmd.Unwrap(values[start:])
+	return start + i
 }
 
 // codexSubcommand finds exec/e while skipping codex global options.
