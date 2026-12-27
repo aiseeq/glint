@@ -124,10 +124,11 @@ type closing struct {
 }
 
 // methodCloses reports whether a method closes what path leads to from its
-// receiver. Of the methods of other files only Close is trusted to.
+// receiver. Close of the resource itself does, whatever is in it. Of the
+// methods of other files only Close is trusted to.
 func (c *ResourceLeakCheck) methodCloses(method *types.Func, path []*types.Var, visited map[closing]bool) bool {
 	decl := c.declaration(method.Origin())
-	if decl == nil || decl.Body == nil {
+	if decl == nil || decl.Body == nil || len(path) == 0 && method.Name() == "Close" {
 		return method.Name() == "Close"
 	}
 	if names := decl.Recv.List[0].Names; len(names) > 0 {
@@ -218,11 +219,8 @@ type fieldAliases struct {
 
 func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object) fieldAliases {
 	fields := fieldAliases{check: c, paths: map[types.Object][][]*types.Var{root: {nil}}}
-	rewritten := c.rewritten(body, func(types.Object, ast.Expr) bool { return false })
+	lost := c.lostWrites(body, func(types.Object, ast.Expr) bool { return false })
 	name := func(variable types.Object, values ...ast.Expr) {
-		if variable == nil || rewritten[variable] {
-			return
-		}
 		for _, value := range values {
 			fields.paths[variable] = append(fields.paths[variable], fields.of(value)...)
 		}
@@ -250,7 +248,7 @@ func (c *ResourceLeakCheck) fieldAliases(body *ast.BlockStmt, root types.Object)
 			}
 		default:
 			eachAssigned(n, func(target, value ast.Expr) {
-				if id, ok := target.(*ast.Ident); ok && value != nil {
+				if id, ok := target.(*ast.Ident); ok && value != nil && !lost[target.Pos()] {
 					name(c.Info.ObjectOf(id), value)
 				}
 			})
@@ -341,10 +339,11 @@ func isCommaOK(value ast.Expr) bool {
 	return ok
 }
 
-// rewritten returns the variables that may hold another value by the time they
-// are read: body gives them two, and not in different arms of one statement.
-// A value that keeps the one before it, and nil, are not counted.
-func (c *ResourceLeakCheck) rewritten(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[types.Object]bool {
+// lostWrites returns the places where body gives a variable a value it may no
+// longer hold when it is read: another is given further down, and not in
+// another arm of one statement. A value that keeps the one before it, and nil,
+// lose nothing.
+func (c *ResourceLeakCheck) lostWrites(body *ast.BlockStmt, keeps func(variable types.Object, value ast.Expr) bool) map[token.Pos]bool {
 	writes := make(map[types.Object][]token.Pos)
 	ast.Inspect(body, func(n ast.Node) bool {
 		eachAssigned(n, func(target, value ast.Expr) {
@@ -356,17 +355,17 @@ func (c *ResourceLeakCheck) rewritten(body *ast.BlockStmt, keeps func(variable t
 		})
 		return true
 	})
-	rewritten := make(map[types.Object]bool)
-	for variable, positions := range writes {
+	lost := make(map[token.Pos]bool)
+	for _, positions := range writes {
 		for i, first := range positions {
 			for _, second := range positions[i+1:] {
 				if !inOtherArms(body, first, second) {
-					rewritten[variable] = true
+					lost[first] = true
 				}
 			}
 		}
 	}
-	return rewritten
+	return lost
 }
 
 // inOtherArms reports two positions in different arms of one if, switch or

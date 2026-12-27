@@ -32,6 +32,7 @@ type ResourceLeakCheck struct {
 
 	decls        map[types.Object]*ast.FuncDecl
 	closedFields map[*types.Var]bool
+	releases     map[*ast.BlockStmt]map[types.Object]bool
 }
 
 // openedResource is one variable a function body assigned a resource to.
@@ -142,13 +143,20 @@ func (c *ResourceLeakCheck) leaksIn(body *ast.BlockStmt) []openedResource {
 // releasedIn returns the variables the reachable statements of body release
 // or hand on, including inside the function literals it defers or calls.
 func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]bool {
+	if released, known := c.releases[body]; known {
+		return released // a literal asks about every function around it
+	}
 	released := make(map[types.Object]bool)
+	if c.releases == nil {
+		c.releases = make(map[*ast.BlockStmt]map[types.Object]bool)
+	}
+	c.releases[body] = released
 	release := func(variables []types.Object) {
 		for _, variable := range variables {
 			released[variable] = true
 		}
 	}
-	rewritten := c.rewritten(body, c.keeps)
+	lost := c.lostWrites(body, c.keeps)
 	// owned holds, by variable, the resources of the owners assigned to it.
 	owned := make(map[types.Object][]types.Object)
 	own := func(target, value ast.Expr) {
@@ -158,7 +166,7 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 		case len(resources) == 0:
 		case variable == nil || c.outlives(variable, !isName, body):
 			release(resources)
-		case !rewritten[variable]:
+		case !lost[target.Pos()]:
 			owned[variable] = append(owned[variable], resources...)
 		}
 	}
@@ -203,7 +211,8 @@ func (c *ResourceLeakCheck) releasedIn(body *ast.BlockStmt) map[types.Object]boo
 
 // receives returns the resources an assignment puts into a variable, or into a
 // field of one that closes it. No variable is returned for a field some
-// statement of the file closes: the variable has no Close to be called.
+// statement of the file closes, as the variable has no Close to be called, and
+// for *p = value: whose variable p points to is not known.
 func (c *ResourceLeakCheck) receives(target, value ast.Expr) (types.Object, []types.Object) {
 	if value == nil {
 		return nil, nil
@@ -219,6 +228,9 @@ func (c *ResourceLeakCheck) receives(target, value ast.Expr) (types.Object, []ty
 	root, path := c.fieldOf(target)
 	if root == nil {
 		return nil, nil
+	}
+	if len(path) == 0 {
+		return nil, c.handed(value)
 	}
 	var owned, closed []types.Object
 	for _, resource := range c.held(value) {

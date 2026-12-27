@@ -879,6 +879,14 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		"field of the type's argument":  open("&outer[io.Closer]{f: resp.Body}", "type outer[T io.Closer] struct{ f T }\nfunc (o *outer[T]) Close() error { return o.f.Close() }\n"),
 		"body handed to a function":     open("&outer{resp: resp}", "type outer struct{ resp *http.Response }\nfunc (o *outer) Close() error { return stop(o.resp.Body) }\nfunc stop(f io.Closer) error { return f.Close() }\n"),
 		"every owner of a chain":        open("&outer{next: &outer{f: resp.Body}}", "type outer struct{ f io.Closer; next *outer }\nfunc (o *outer) Close() error {\n\t_ = o.f.Close()\n\to = o.next\n\treturn o.f.Close()\n}\n"),
+		"put where a pointer leads":     "func open(last **http.Response) (io.Closer, error) {\n" + get("\t*last = resp\n\treturn nil, nil\n"),
+		"field behind a pointer":        "type client struct{ last *http.Response }\nfunc (c *client) next() { _ = c.last.Body.Close() }\nfunc (c *client) open() (io.Closer, error) {\n" + get("\t(*c).last = resp\n\treturn nil, nil\n"),
+		"beside a count set":            "func open(n *int) (io.Closer, error) {\n" + get("\tdefer resp.Body.Close()\n\tm := 1\n\t*n = m\n\treturn nil, nil\n"),
+		"owner in place of a default":   body("\tvar c io.Closer = io.NopCloser(nil)\n\tif resp.Uncompressed {\n\t\tdefer resp.Body.Close()\n\t} else {\n\t\tc = &reader{f: resp.Body}\n\t}\n\treturn c, nil\n"),
+		"owner in place of the body":    "type unpacked struct{ io.Reader; f io.Closer }\nfunc (u *unpacked) Close() error { return u.f.Close() }\n" + body("\tb := resp.Body\n\tif resp.Uncompressed {\n\t\tb = &unpacked{io.LimitReader(resp.Body, 9), resp.Body}\n\t}\n\treturn b, nil\n"),
+		"alias set anew in Close":       open("&outer{f: resp.Body}", "type outer struct{ f, g io.Closer }\nfunc (o *outer) Close() error { c := o.g; c = o.f; return c.Close() }\n"),
+		"field of a list element":       open("&outer{all: []reader{{f: resp.Body}}}", "type outer struct{ all []reader }\nfunc (o *outer) Close() error {\n\tfor _, r := range o.all {\n\t\t_ = r.f.Close()\n\t}\n\treturn nil\n}\n"),
+		"chain that closes itself":      open("&outer{head: node{next: &node{f: resp.Body}}}", "type node struct{ f io.Closer; next *node }\ntype outer struct{ head node }\nfunc (o *outer) Close() error { return o.head.stop() }\nfunc (n *node) stop() error {\n\tif n.next != nil {\n\t\t_ = n.next.stop()\n\t}\n\treturn n.f.Close()\n}\n"),
 		"field of the receiver":         "type client struct{ cur *reader }\nfunc (c *client) Close() error { return c.cur.Close() }\nfunc (c *client) open() (io.Closer, error) {\n" + get("\tc.cur = &reader{f: resp.Body}\n\treturn nil, nil\n"),
 		"field another function closes": "type client struct{ last *http.Response }\nfunc (c *client) next() { _ = c.last.Body.Close() }\nfunc (c *client) open() (io.Closer, error) {\n" + get("\tc.last = resp\n\treturn nil, nil\n"),
 		"field of the package's value":  "var shared reader\n" + body("\tshared.f = resp.Body\n\treturn nil, nil\n"),
@@ -896,6 +904,7 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		"beside what is closed":          "type box struct{ f, log io.Closer }\ntype client struct{ last box }\nfunc (c *client) next() { _ = c.last.log.Close() }\nfunc (c *client) open() (io.Closer, error) {\n" + get("\tc.last = box{f: resp.Body}\n\treturn nil, nil\n"),
 		"body of the request":            open("&outer{resp: resp}", "type outer struct{ resp *http.Response }\nfunc (o *outer) Close() error { return o.resp.Request.Body.Close() }\n"),
 		"closed after return":            open("&outer{f: resp.Body}", "type outer struct{ f io.Closer }\nfunc (o *outer) Close() error {\n\treturn nil\n\t_ = o.f.Close()\n\treturn nil\n}\n"),
+		"owner replaced after":           body("\tvar c io.Closer = &reader{f: resp.Body}\n\tc = io.NopCloser(nil)\n\treturn c, nil\n"),
 		"variable of Close replaced":     open("&outer{f: resp.Body}", "type outer struct{ f, g io.Closer }\nfunc (o *outer) Close() error { c := o.f; c = o.g; return c.Close() }\n"),
 		"list nobody closes":             open("&outer{all: []io.Closer{resp.Body}}", "type outer struct{ all []io.Closer }\nfunc (o *outer) Close() error { return nil }\n"),
 		"Close without a receiver name":  open("&outer{f: resp.Body}", "type outer struct{ f io.Closer }\nfunc (*outer) Close() error { return nil }\n"),
@@ -914,6 +923,10 @@ func (r *reader) Read(p []byte) (int, error) { return r.f.Read(p) }
 		for name, code := range group {
 			cases[name] = map[string]string{"sample.go": head + code}
 		}
+	}
+	cases["owner handed to another file"] = map[string]string{
+		"sample.go": head + open("&outer{f: resp.Body}", "type outer struct{ f io.Closer }\nfunc (o *outer) Close() error { return stop(o) }\n"),
+		"stop.go":   "package sample\n\nfunc stop(o *outer) error { return o.f.Close() }\n",
 	}
 	found := rulestest.RunRuleOnCases(t, NewHTTPBodyCloseRule(), nil, cases)
 	for name := range cases {

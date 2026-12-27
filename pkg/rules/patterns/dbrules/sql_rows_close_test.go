@@ -517,3 +517,46 @@ func open(db *sql.DB) ([]any, error) {
 		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
 	}
 }
+
+// Close of the rows themselves closes them, whatever it does inside.
+func TestSQLRowsCloseRule_OwnRowsType(t *testing.T) {
+	const head = `package sample
+
+type Rows struct{ cancel func() }
+
+func (r *Rows) Next() bool        { return false }
+func (r *Rows) Scan(...any) error { return nil }
+func (r *Rows) Err() error        { return nil }
+func (r *Rows) Close() error      { r.cancel(); return nil }
+
+func query() (*Rows, error) { return &Rows{}, nil }
+
+`
+	const use = `func use() (*page, error) {
+	rows, err := query()
+	if err != nil {
+		return nil, err
+	}
+`
+	handed := map[string]string{
+		"closed by a function": "type page struct{}\nfunc finish(r *Rows) { _ = r.Close() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"closed by a method":   "type page struct{}\nfunc (r *Rows) end() { _ = r.Close() }\nfunc finish(r *Rows) { r.end() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"closed by the owner":  "type page struct{ rows *Rows }\nfunc (p *page) Close() error { return p.rows.Close() }\n" + use + "\treturn &page{rows}, nil\n}\n",
+		"embedded":             "type page struct{ *Rows }\n" + use + "\treturn &page{rows}, nil\n}\n",
+	}
+	leaked := map[string]string{
+		"only read by a function": "type page struct{}\nfunc finish(r *Rows) { _ = r.Next() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"left open by the owner":  "type page struct{ rows *Rows }\nfunc (p *page) Close() error { return p.rows.Err() }\n" + use + "\treturn &page{rows}, nil\n}\n",
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{handed, leaked} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewSQLRowsCloseRule(), nil, cases)
+	for name := range cases {
+		_, leaks := leaked[name]
+		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}
