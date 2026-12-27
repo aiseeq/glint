@@ -263,9 +263,9 @@ func gitMarkerHolder(dir string) (string, error) {
 	}
 }
 
-// noTarget reports the error of a link to nothing or into a loop.
+// noTarget reports the error of a link to nothing, through a file or into a loop.
 func noTarget(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }
 
 // hasOwnGit reports whether dir holds a .git entry of its own: a directory,
