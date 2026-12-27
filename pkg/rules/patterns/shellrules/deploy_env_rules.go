@@ -118,16 +118,7 @@ func (r *EnvKeyMissingFromDeployEnvRule) UseProjectFiles(files []*core.FileConte
 		}
 		switch {
 		case ctx.IsEnvTemplate():
-			listed := make(map[string]envExampleKey)
-			readEnvExample(ctx.Lines, listed)
-			for key, ex := range listed {
-				// A key one template needs is needed, whatever another says.
-				if before, ok := example[key]; ok {
-					ex.required = ex.required && !ex.optional || before.required && !before.optional
-					ex.optional = ex.optional && before.optional
-				}
-				example[key] = ex
-			}
+			addEnvExample(ctx.Lines, example)
 		case patternkit.ProductionGoFile(ctx):
 			if importsTesting(ctx.GoAST) {
 				continue // a test helper package: its keys are the tests'
@@ -273,6 +264,20 @@ func (r *EnvKeyMissingFromDeployEnvRule) AnalyzeFile(ctx *core.FileContext) []*c
 			"Write "+f.key+" into the server's env file with the deploy, or give it a default in the code and mark it optional in the env template"))
 	}
 	return out
+}
+
+// addEnvExample adds the keys of one more env template: a key one template needs
+// is needed, whatever another says.
+func addEnvExample(lines []string, example map[string]envExampleKey) {
+	listed := make(map[string]envExampleKey)
+	readEnvExample(lines, listed)
+	for key, ex := range listed {
+		if before, ok := example[key]; ok {
+			ex.required = ex.required && !ex.optional || before.required && !before.optional
+			ex.optional = ex.optional && before.optional
+		}
+		example[key] = ex
+	}
 }
 
 // readEnvExample records the keys of an env template with their comments:
