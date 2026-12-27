@@ -37,6 +37,9 @@ ssh "$HOST" 'cd /srv/app || exit 1
   make install'
 ssh "$HOST" 'dir=/srv/app
   make -C "$dir" install'
+ssh "$HOST" 'C=$(docker ps -q | head -1)
+  [[ -n $C ]] || exit 1
+  docker exec -i "$C" run.sh || { echo "failed" >&2; exit 1; }'
 `)
 	shellWanted(t, "remote-multiline-script-without-errexit", "lost.sh", `#!/bin/bash
 ssh "$HOST" 'C=$(docker ps -q | head -1) # want
@@ -62,6 +65,47 @@ ssh "$HOST" 'C=$(docker ps -q | head -1) # want
   [ -n "$C" ] && exit 3'
 exec ssh "$HOST" 'cd /srv/app # want
   make install'
+ssh "$HOST" 'C=$(git rev-parse HEAD) # want
+  docker run "app:$C" || exit 1'
+ssh "$HOST" 'if [ -d /srv/app ]; then # want
+    cd /srv/app
+    make install
+  fi'
+ssh "$HOST" 'cd /srv/app || exit 1 # want
+  for target in build install; do
+    make "$target"
+    echo "$target"
+  done'
+ssh "$HOST" 'cd /srv && { # want
+    make build
+    make install
+  }'
+ssh "$HOST" 'dir=/srv/app # want
+  cd "$dir" && { make build
+    make install
+    exit 0; }'
+ssh "$HOST" '{ # want
+    cd /srv/app
+    make install
+  } || exit 1'
+ssh "$HOST" 'cd /srv/app || { # want
+    mkdir /srv/app
+    cd /srv/app
+  }
+  make install'
+ssh "$HOST" 'dir=/srv/app # want
+  (cd "$dir"
+    make install)'
+ssh "$HOST" 'cat hosts | while read -r host; do # want
+    ping "$host"
+    echo "$host"
+  done'
+ssh "$HOST" 'case $1 in # want
+    a) cd /srv/app
+      make install ;;
+  esac'
+ssh "$HOST" 'cd /srv/app || exit 1 # want
+  make install )'
 `)
 }
 
@@ -78,6 +122,16 @@ docker exec app sh -c 'cd /srv/app # want
   make install'
 (bash -c 'cd /srv/app # want
   make install')
+docker exec "$(docker ps -q | head -1)" sh -c 'cd /srv/app # want
+  make install'
+docker exec $(docker ps -q | head -1) sh -c 'cd /srv/app # want
+  make install'
+id="$(ssh "$(cat host)" "$(cat dir)/run" bash -c 'cd /srv/app # want
+  make install')"
+diff want <(bash -c 'cd /srv/app # want
+  make install')
+ssh "$HOST" bash -ec 'cd /srv/app # want
+  make install'
 bash -ec 'cd /srv/app
   make install'
 bash -o errexit -c 'cd /srv/app
@@ -94,6 +148,7 @@ bash_run -c 'first
 	shellWanted(t, "shell-c-script-split-by-quote", "split.sh", `#!/bin/bash
 bash -ec 'jq -e '.data.healthy == true' out.json' # want
 bash -o pipefail -c 'jq -e '.data.healthy == true' out.json' # want
+sudo -u "$(id -un)" bash -c 'jq -e '.data.healthy == true' out.json' # want
 bash -c 'echo "$0 $1"' 'a'b c
 echo "bash -c 'a 'b c' d"
 out="$(bash -c 'echo hi') done"

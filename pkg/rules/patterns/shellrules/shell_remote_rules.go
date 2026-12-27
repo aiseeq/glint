@@ -185,12 +185,14 @@ var (
 )
 
 // openCommand returns the command whose argument starts where prefix ends:
-// the last command of prefix, inside a $( too.
+// the last command of prefix, inside a $( that is still open too.
 func openCommand(prefix string) string {
 	segs := patternkit.Segments(prefix)
 	last := segs[len(segs)-1].Text
-	if i := strings.LastIndex(last, "$("); i >= 0 {
-		last = last[i+2:]
+	for i := strings.LastIndex(last, "$("); i >= 0; i = strings.LastIndex(last[:i], "$(") {
+		if substitutionEnd(last, i+2) < 0 {
+			return last[i+2:]
+		}
 	}
 	return last
 }
@@ -204,17 +206,20 @@ type cShell struct {
 	errexit bool // its options turn errexit on: bash -ec
 }
 
+// cOption is what a text before the script of a shell has: -c, -ec, -exc.
+var cOption = regexp.MustCompile(`sh\b.*\s["']?-\w*c`)
+
 // cShellBefore finds the shell that runs the argument after prefix as a
 // script. The shell may be an argument itself: ssh host bash -c, docker exec
 // app bash -c.
 func cShellBefore(prefix string) (cShell, bool) {
-	command := openCommand(prefix)
-	if !strings.Contains(command, "sh") {
+	if !cOption.MatchString(prefix) {
 		return cShell{}, false
 	}
+	command := openCommand(prefix)
 	words := quotedFields(command)
 	for i := len(words) - 1; i >= 0; i-- {
-		name := path.Base(bashWordText(strings.TrimLeft(words[i], "({")))
+		name := path.Base(bashWordText(strings.TrimLeft(words[i], "<>({`")))
 		if name != "sh" && name != "bash" {
 			continue
 		}
@@ -249,6 +254,11 @@ func checkRemoteScriptErrexit(r *shellRule, src *patternkit.ShellSource) []*core
 		shell, local := cShellBefore(prefix)
 		if !local && !remoteRunner.MatchString(runner) {
 			continue
+		}
+		if remoteRunner.MatchString(runner) {
+			// ssh host bash -ec '...': ssh joins its words, and the shell with
+			// the option gets the first word of the script only.
+			shell.errexit = false
 		}
 		open, marked := sp.open, wordText(text, word)
 		body := strings.ReplaceAll(marked, escapeMark, " ")
@@ -341,11 +351,14 @@ func innerCScript(body string) (*quotedSpan, cShell) {
 // losesFailure reports a script where a command may fail without a word
 // before another one runs. A || list handles its failure, an assignment of
 // plain text has none, and that of a command's output is handled where the
-// next statement checks the variable and may exit. A script that does not
-// parse is not known to handle anything.
+// next statement tests the variable and may exit. A script that does not
+// parse, or has steps inside a block, is not known to handle anything.
 func losesFailure(script string) bool {
 	file := parseShellUnit(script)
 	if file == nil {
+		return true
+	}
+	if slices.ContainsFunc(file.Stmts, holdsBlock) {
 		return true
 	}
 	for i := range len(file.Stmts) - 1 {
@@ -360,6 +373,46 @@ func losesFailure(script string) bool {
 	return false
 }
 
+// holdsBlock reports a statement with commands inside a block: an if, a loop,
+// a case, ( ... ), { ... }. The { ...; exit 1; } after || is the handling of a
+// failure, not a block of steps.
+func holdsBlock(stmt *syntax.Stmt) bool {
+	found := false
+	var handler syntax.Node
+	syntax.Walk(stmt, func(node syntax.Node) bool {
+		switch node := node.(type) {
+		case *syntax.BinaryCmd:
+			if block, ok := node.Y.Cmd.(*syntax.Block); ok && node.Op == syntax.OrStmt && isExit(block.Stmts[len(block.Stmts)-1]) {
+				handler = block
+			}
+		case *syntax.Block:
+			if node == handler {
+				return false
+			}
+			found = true
+		case *syntax.IfClause, *syntax.ForClause, *syntax.WhileClause, *syntax.CaseClause, *syntax.Subshell, *syntax.FuncDecl:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func isExit(stmt *syntax.Stmt) bool {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	return ok && len(call.Args) > 0 && wordLit(call.Args[0]) == "exit"
+}
+
+// isTest reports a test of values: [ ... ], [[ ... ]], test.
+func isTest(stmt *syntax.Stmt) bool {
+	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+		name := wordLit(call.Args[0])
+		return name == "[" || name == "test"
+	}
+	_, ok := stmt.Cmd.(*syntax.TestClause)
+	return ok
+}
+
 func assignmentHandled(call *syntax.CallExpr, next *syntax.Stmt) bool {
 	runs, checked, exits := false, false, false
 	syntax.Walk(call, func(node syntax.Node) bool {
@@ -372,7 +425,7 @@ func assignmentHandled(call *syntax.CallExpr, next *syntax.Stmt) bool {
 		return true
 	}
 	list, ok := next.Cmd.(*syntax.BinaryCmd)
-	if !ok || list.Op != syntax.OrStmt {
+	if !ok || list.Op != syntax.OrStmt || !isTest(list.X) {
 		return false
 	}
 	name := call.Assigns[len(call.Assigns)-1].Name.Value
@@ -383,7 +436,7 @@ func assignmentHandled(call *syntax.CallExpr, next *syntax.Stmt) bool {
 		return true
 	})
 	syntax.Walk(list.Y, func(node syntax.Node) bool {
-		if command, ok := node.(*syntax.CallExpr); ok && len(command.Args) > 0 && wordLit(command.Args[0]) == "exit" {
+		if stmt, ok := node.(*syntax.Stmt); ok && isExit(stmt) {
 			exits = true
 		}
 		return true
