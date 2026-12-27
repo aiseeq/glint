@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -158,6 +159,23 @@ func TestJSONOutputSortsIssuesByFileLineColumnRule(t *testing.T) {
 	}, got)
 	require.Equal(t, 4, payload.Issues[0].Column)
 	require.Equal(t, 9, payload.Issues[1].Column)
+}
+
+// Findings of one place and one rule, as those of two roots given in one run,
+// keep the order they were found in.
+func TestJSONOutputKeepsOrderOfOnePlace(t *testing.T) {
+	var violations core.ViolationList
+	var want []string
+	for i := range 50 {
+		message := fmt.Sprintf("finding %d", i)
+		violations = append(violations, core.NewViolation("shellcheck", "patterns", "gen/g.sh", 3, core.SeverityLow, message))
+		want = append(want, message)
+	}
+	var got []string
+	for _, issue := range buildJSONIssues(violations) {
+		got = append(got, issue.Message)
+	}
+	require.Equal(t, want, got)
 }
 
 func TestJSONOutputOmitsEmptyOptionalFields(t *testing.T) {
