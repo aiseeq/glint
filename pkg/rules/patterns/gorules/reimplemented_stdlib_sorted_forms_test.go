@@ -162,7 +162,7 @@ func TestReimplementedStdlibSortedMapKeysInsideLongerFunction(t *testing.T) {
 	}
 	found := rulestest.RunRuleOnCases(t, NewReimplementedStdlibRule(), map[string]string{"go.mod": "module example.com/helpers\n\ngo 1.23\n"}, files)
 	for _, name := range []string{"inside a longer function", "inside a nested block", "the whole function is one finding, not two"} {
-		assert.Len(t, found[name], 1, name)
+		require.Len(t, found[name], 1, name)
 	}
 	assert.Contains(t, found["inside a longer function"][0].Message, "slices.Sorted(maps.Keys(m))")
 	assert.Equal(t, 13, found["inside a longer function"][0].Line)

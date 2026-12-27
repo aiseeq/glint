@@ -1053,8 +1053,10 @@ func TestRate_Live(t *testing.T) {
 	}
 	withEnv := liveTest("\trequireLiveFeed(t)\n" + call)
 	withEnv[".env"] = "RATES_LIVE_TEST=1\n"
-	reported["flag set by an env file"] = withEnv
 	reportedFound := rulestest.RunRuleOnCases(t, NewTestExternalServiceRule(), nil, reported)
+	// An env file sets the flag for every package of its module.
+	reported["flag set by an env file"] = withEnv
+	reportedFound["flag set by an env file"] = rulestest.RunRuleOnFiles(t, NewTestExternalServiceRule(), withEnv)
 	for name := range reported {
 		t.Run(name, func(t *testing.T) {
 			violations := reportedFound[name]

@@ -31,6 +31,12 @@ type Record struct { Name string }
 	namedTag := rulestest.Project(t, map[string]string{"sample.go": "package sample\ntype Record struct { Hidden string `json:\"hidden\"` }\n"})
 	assert.False(t, projectHasIgnoredJSONField(namedTag))
 
+	secondPackage := rulestest.Project(t, map[string]string{
+		"first/first.go":   "package first\ntype Record struct { Name string }\n",
+		"second/second.go": "package second\ntype Record struct { Hidden string `json:\"-\"` }\n",
+	})
+	assert.True(t, projectHasIgnoredJSONField(secondPackage), "the field is in a later package")
+
 	testFiles := map[string]string{
 		"sample.go":      "package sample\ntype Record struct { Name string }\n",
 		"sample_test.go": "package sample\ntype fixture struct { Hidden string `json:\"-\"` }\n",

@@ -228,10 +228,11 @@ func RunRuleOnFiles(t *testing.T, rule rules.Rule, files map[string]string) []*c
 //
 // It fits cases that differ in their source alone. A test of what the rule
 // makes of the whole module, of its root or of a path from it loads the files
-// apart.
+// apart: a decision taken once for the module is taken for all the cases, and
+// a neighbour hides a wrong one.
 func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cases map[string]map[string]string) map[string][]*core.Violation {
 	t.Helper()
-	const module = `"example.com/rulestest/`
+	const module = "example.com/rulestest/"
 	files := maps.Clone(shared)
 	if files == nil {
 		files = map[string]string{}
@@ -241,13 +242,24 @@ func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cas
 	for i, name := range names {
 		dir := fmt.Sprintf("case%03d", i)
 		dirs[dir] = name
+		moved := strings.NewReplacer(`"`+module, `"`+module+dir+"/", "`"+module, "`"+module+dir+"/")
 		for path, source := range cases[name] {
 			require.NotEqual(t, "go.mod", filepath.Base(path), "case %q is a module of its own, which the load would leave out", name)
-			files[dir+"/"+path] = strings.ReplaceAll(source, module, module+dir+"/")
+			require.False(t, strings.HasPrefix(filepath.Base(path), "."), "case %q: %s sets the module up for every case", name, path)
+			files[dir+"/"+path] = moved.Replace(source)
+		}
+	}
+	project := Project(t, files)
+	for _, pkg := range project.Packages {
+		require.Empty(t, pkg.Package.Errors, "a case that does not compile tells nothing: %s", pkg.Package.PkgPath)
+	}
+	for _, file := range project.Files {
+		if file.HasGoAST() && !file.IsTestFile() {
+			require.NotNil(t, file.GoTypesInfo, "%s is loaded without types", file.RelPath)
 		}
 	}
 	found := map[string][]*core.Violation{}
-	for _, v := range RunRuleOnFiles(t, rule, files) {
+	for _, v := range RunRuleOnProject(t, rule, project) {
 		dir, path, _ := strings.Cut(filepath.ToSlash(v.File), "/")
 		name, ok := dirs[dir]
 		require.True(t, ok, "a finding outside the cases: %s:%d %s", v.File, v.Line, v.Message)
