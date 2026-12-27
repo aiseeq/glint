@@ -178,9 +178,9 @@ func (a *Admin) perCountry(seen map[key]bool) map[string][]string {
 	}))
 }
 
-// The value kept under a field of the key was looked up by the id of an item,
-// not by the key, so nothing fetched for the first key answers for another.
-func TestCacheKeyCoarserThanFetchKeyOtherValue(t *testing.T) {
+// The value kept under a field of the key belongs to an item looked up by its
+// id, so nothing fetched for the first key answers for another.
+func TestCacheKeyCoarserThanFetchKeyMemberValue(t *testing.T) {
 	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
 
 import (
@@ -205,7 +205,9 @@ func (s *shelf) Load(group int64, index int) error { return nil }
 func fetch(group int64, index int) (string, error)     { return "", nil }
 func list(group int64, index int) ([]string, error)    { return nil, nil }
 func fill(group int64, index int, out *item) error     { return nil }
-func groupName(group int64) string                     { return "" }
+func ping(group int64, index int) (bool, error) { return false, nil }
+func number(group int64, index int) (int, error) { return 0, nil }
+func each(group int64, index int, visit func(string)) error { return nil }
 
 func owners(table map[key]map[int]bool, items map[int]item) error {
 	owners := map[int64]string{}
@@ -224,37 +226,293 @@ func owners(table map[key]map[int]bool, items map[int]item) error {
 	return nil
 }
 
-// The name belongs to the group alone.
-func names(table map[key]bool) (map[int64]string, error) {
-	names := map[int64]string{}
-	for k := range table {
-		if _, ok := names[k.group]; !ok {
-			names[k.group] = groupName(k.group)
-		}
-		if _, err := fetch(k.group, k.index); err != nil {
-			return nil, err
+// The owner is known before the check, in a variable of its own.
+func ownersByName(table map[key]map[int]bool, items []item) error {
+	owners := map[int64]string{}
+	for key, set := range table {
+		for id := range set {
+			owner := items[id].Owner
+			if was, ok := owners[key.group]; ok && was != owner {
+				return fmt.Errorf("group %d, index %d: %s and %s", key.group, key.index, was, owner)
+			}
+			owners[key.group] = owner
 		}
 	}
-	return names, nil
+	return nil
 }
 
-type client struct{}
-
-func (client) Name(group int64) string                      { return "" }
-func (client) Fetch(group int64, index int) (string, error) { return "", nil }
-
-// The client asked by the whole key is not filled by it.
-func clientNames(table map[key]bool, c client) (map[int64]string, error) {
-	names := map[int64]string{}
+// Whatever is not plainly a member's own value is taken for the fetched one.
+func chosenByFetch(table map[key]bool) error {
+	kept := map[int64]string{}
 	for k := range table {
-		if _, ok := names[k.group]; !ok {
-			names[k.group] = c.Name(k.group)
+		if _, ok := kept[k.group]; ok { // want
+			continue
 		}
-		if _, err := c.Fetch(k.group, k.index); err != nil {
-			return nil, err
+		up, err := ping(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		state := "down"
+		if up {
+			state = "up"
+		}
+		kept[k.group] = state
+	}
+	return nil
+}
+
+func filledByPointer(table map[key]bool) error {
+	kept := map[int64]*item{}
+	for k := range table {
+		if _, ok := kept[k.group]; ok { // want
+			continue
+		}
+		it := &item{}
+		if err := fill(k.group, k.index, it); err != nil {
+			return err
+		}
+		kept[k.group] = it
+	}
+	return nil
+}
+
+func visited(table map[key]bool) error {
+	kept := map[int64][]string{}
+	for k := range table {
+		if _, ok := kept[k.group]; ok { // want
+			continue
+		}
+		if err := each(k.group, k.index, func(name string) { kept[k.group] = append(kept[k.group], name) }); err != nil {
+			return err
 		}
 	}
-	return names, nil
+	return nil
+}
+
+func counted(table map[key]bool) error {
+	kept := map[int64]int{}
+	for k := range table {
+		if _, ok := kept[k.group]; ok { // want
+			continue
+		}
+		found, err := list(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		n := 0
+		for range found {
+			n++
+		}
+		kept[k.group] = n
+	}
+	return nil
+}
+
+func membersFetched(table map[key]map[int]bool, items map[int]string) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			name, err := fetch(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			items[id] = name
+			kept[k.group] = items[id]
+		}
+	}
+	return nil
+}
+
+func membersLoaded(table map[key]map[int]bool, load func(int64, int, map[int]string) error) error {
+	items := map[int]string{}
+	kept := map[int64]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			if err := load(k.group, k.index, items); err != nil {
+				return err
+			}
+			kept[k.group] = items[id]
+		}
+	}
+	return nil
+}
+
+func memberLoadsItself(table map[key]map[int]bool, shelves map[int]*shelf) error {
+	kept := map[int64][]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			s := shelves[id]
+			if err := s.Load(k.group, k.index); err != nil {
+				return err
+			}
+			kept[k.group] = s.names
+		}
+	}
+	return nil
+}
+
+func memberByAddress(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]item{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			it := items[id]
+			p := &it
+			owner, err := fetch(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			p.Owner = owner
+			kept[k.group] = it
+		}
+	}
+	return nil
+}
+
+func memberAdded(table map[key]map[int]bool, names map[int]string) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		var all string
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			if _, err := fetch(k.group, k.index); err != nil {
+				return err
+			}
+			all += names[id]
+			kept[k.group] = all
+		}
+	}
+	return nil
+}
+
+func memberCounted(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]int{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			up, err := ping(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			it := items[id]
+			if up {
+				it.Index++
+			}
+			kept[k.group] = it.Index
+		}
+	}
+	return nil
+}
+
+func memberFoundInResult(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			found, err := list(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			for at := range found {
+				kept[k.group] = items[at].Owner
+			}
+		}
+	}
+	return nil
+}
+
+func memberByResult(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			at, err := number(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			kept[k.group] = items[at].Owner
+		}
+	}
+	return nil
+}
+
+func memberOfResult(table map[key]map[int]bool, loaded func(int64, int) map[int]item) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			up, err := ping(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			if up {
+				kept[k.group] = loaded(k.group, k.index)[id].Owner
+			}
+		}
+	}
+	return nil
+}
+
+func memberStoredLast(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			owner, err := fetch(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			kept[k.group] = owner
+			if owner == "" {
+				kept[k.group] = items[id].Owner
+			}
+		}
+	}
+	return nil
+}
+
+func memberDeclared(table map[key]map[int]bool, items map[int]item) error {
+	kept := map[int64]string{}
+	for k, set := range table {
+		for id := range set {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			up, err := ping(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			var owner string
+			if up {
+				owner = items[id].Owner
+			}
+			kept[k.group] = owner
+		}
+	}
+	return nil
 }
 
 func cached(table map[key]bool) error {

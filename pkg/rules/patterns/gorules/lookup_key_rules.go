@@ -345,11 +345,11 @@ func isStructKeyedMap(t types.Type) bool {
 
 // coarserStore finds a map stored under a field of the key while a fetch in
 // the loop takes other fields of it. A map that keeps only what was looked up
-// by something else than the key, the owner of an item for one, holds no
-// result of that fetch.
+// by a member of the element, the owner of an item for one, holds no result of
+// that fetch.
 func coarserStore(info *types.Info, loop *ast.RangeStmt, key types.Object) (patternkit.FuncFinding, bool) {
 	body := loop.Body
-	origins := newLoopOrigins(info, loop, key)
+	lookups := newMemberLookups(info, loop)
 	keyField := func(expr ast.Expr) string {
 		sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 		if !ok || !patternkit.IsIdentOf(info, sel.X, key) {
@@ -360,7 +360,7 @@ func coarserStore(info *types.Info, loop *ast.RangeStmt, key types.Object) (patt
 	type store struct {
 		first ast.Node
 		field string
-		keyed bool // some stored value depends on the rest of the key
+		keyed bool // some stored value may come from the key
 	}
 	stores := make(map[string]*store)
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -376,7 +376,7 @@ func coarserStore(info *types.Info, loop *ast.RangeStmt, key types.Object) (patt
 					stores[name] = &store{field: field}
 				}
 				value := assign.Rhs[min(i, len(assign.Rhs)-1)]
-				stores[name].keyed = stores[name].keyed || origins.dependsOnKeyBeyond(value, field)
+				stores[name].keyed = stores[name].keyed || !lookups.has(value)
 			}
 		}
 		return true
