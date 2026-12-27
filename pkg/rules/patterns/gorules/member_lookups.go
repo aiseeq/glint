@@ -64,7 +64,7 @@ func (m *memberLookups) mayFill(call *ast.CallExpr) {
 		m.put(method.X, nil)
 	}
 	for _, arg := range call.Args {
-		switch m.info.TypeOf(arg).Underlying().(type) {
+		switch patternkit.TypeUnder(m.info, arg).(type) {
 		case *types.Map, *types.Pointer, *types.Slice:
 			m.put(arg, nil)
 		}
