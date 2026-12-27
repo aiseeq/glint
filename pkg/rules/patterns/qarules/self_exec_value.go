@@ -622,7 +622,7 @@ func (a *selfExecAnalysis) guards(b *selfExecBody) []selfExecGuard {
 	var guards []selfExecGuard
 	if b.decl != nil {
 		add := func(cond ast.Expr, from, to token.Pos) {
-			for _, term := range patternkit.Conjuncts(cond) {
+			for _, term := range patternkit.FlattenAnd(cond) {
 				if name, value, ok := selfExecEnvEquals(b, term); ok {
 					guards = append(guards, selfExecGuard{from: from, to: to, name: name, value: value})
 				}

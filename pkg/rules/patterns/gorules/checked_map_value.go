@@ -36,17 +36,21 @@ func onlyCheckedInLoop(info *types.Info, body *ast.BlockStmt, stored string, isE
 		kept: make(map[types.Object]bool), found: make(map[types.Object]bool), checks: make(map[ast.Stmt]bool),
 	}
 	reads := make(map[ast.Expr]bool)
+	other := false
 	ast.Inspect(body, func(n ast.Node) bool {
+		if literal, ok := n.(*ast.FuncLit); ok {
+			// Its return does not end the loop.
+			other = other || helpers.ContainsNode(literal, func(index *ast.IndexExpr) bool { return isElement(index) })
+		}
 		assign, ok := n.(*ast.AssignStmt)
 		if !ok {
 			return true
 		}
 		if assign.Tok == token.DEFINE && len(assign.Rhs) == 1 && isElement(assign.Rhs[0]) {
 			reads[assign.Rhs[0]] = true
-			for i, names := range []map[types.Object]bool{c.kept, c.found}[:len(assign.Lhs)] {
-				if name, ok := assign.Lhs[i].(*ast.Ident); ok && name.Name != "_" {
-					names[info.Defs[name]] = true
-				}
+			c.name(c.kept, assign.Lhs[0])
+			if len(assign.Lhs) == 2 {
+				c.name(c.found, assign.Lhs[1])
 			}
 		}
 		for _, lhs := range assign.Lhs {
@@ -57,7 +61,6 @@ func onlyCheckedInLoop(info *types.Info, body *ast.BlockStmt, stored string, isE
 	if !c.storesChecked(body.List, false) || !c.refused {
 		return false
 	}
-	other := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if stmt, ok := n.(ast.Stmt); ok && c.checks[stmt] {
 			return false
@@ -74,6 +77,12 @@ func onlyCheckedInLoop(info *types.Info, body *ast.BlockStmt, stored string, isE
 	return !other
 }
 
+func (c *checkedMapValue) name(names map[types.Object]bool, expr ast.Expr) {
+	if name, ok := expr.(*ast.Ident); ok && name.Name != "_" {
+		names[c.info.Defs[name]] = true
+	}
+}
+
 // storesChecked reports that the check stands before every store of the
 // element on its way through the statements.
 func (c *checkedMapValue) storesChecked(list []ast.Stmt, checked bool) bool {
@@ -83,7 +92,7 @@ func (c *checkedMapValue) storesChecked(list []ast.Stmt, checked bool) bool {
 				c.checks[branch], c.refused, checked = true, true, true
 				continue
 			}
-			if c.isMissing(branch.Cond) && branch.Else == nil {
+			if c.isMissing(branch.Cond) && branch.Else == nil && !c.fetches(branch.Body) {
 				c.checks[branch] = true // the first value of the element
 				continue
 			}
@@ -106,8 +115,9 @@ func (c *checkedMapValue) innerStoresChecked(stmt ast.Stmt, checked bool) bool {
 			good = good && c.storesChecked(node.Body, checked)
 			return false
 		case *ast.AssignStmt:
-			for _, lhs := range node.Lhs {
-				good = good && (checked || !c.isElement(lhs))
+			for i, lhs := range node.Lhs {
+				good = good && (!c.isElement(lhs) ||
+					checked && len(node.Lhs) == len(node.Rhs) && types.ExprString(node.Rhs[i]) == c.stored)
 			}
 		}
 		return good
@@ -120,16 +130,19 @@ func (c *checkedMapValue) innerStoresChecked(stmt ast.Stmt, checked bool) bool {
 // differ. A further condition (strict && was != owner) lets a difference by.
 func (c *checkedMapValue) refuses(stmt *ast.IfStmt) bool {
 	if c.isMissing(stmt.Cond) {
+		if c.fetches(stmt.Body) {
+			return false
+		}
 		switch other := stmt.Else.(type) {
 		case *ast.IfStmt:
 			return c.refuses(other)
 		case *ast.BlockStmt:
-			return c.anyRefuses(other.List)
+			return c.firstRefuses(other.List)
 		}
 		return false
 	}
 	differs := false
-	for _, part := range patternkit.Conjuncts(stmt.Cond) {
+	for _, part := range patternkit.FlattenAnd(stmt.Cond) {
 		switch {
 		case c.isDifference(part):
 			differs = true
@@ -140,21 +153,37 @@ func (c *checkedMapValue) refuses(stmt *ast.IfStmt) bool {
 	if differs {
 		return c.returnsError(stmt.Body)
 	}
-	return c.anyRefuses(stmt.Body.List)
+	return c.firstRefuses(stmt.Body.List)
 }
 
-func (c *checkedMapValue) anyRefuses(list []ast.Stmt) bool {
-	for _, stmt := range list {
-		if branch, ok := stmt.(*ast.IfStmt); ok && c.refuses(branch) {
-			return true
-		}
+// firstRefuses reports a block that starts with the check: nothing before it
+// can leave the block.
+func (c *checkedMapValue) firstRefuses(list []ast.Stmt) bool {
+	if len(list) == 0 {
+		return false
 	}
-	return false
+	branch, ok := list[0].(*ast.IfStmt)
+	return ok && c.refuses(branch)
 }
 
+// fetches reports a branch for a missing element that calls what may fail:
+// the call is made for the first key of the group alone.
+func (c *checkedMapValue) fetches(body *ast.BlockStmt) bool {
+	return helpers.ContainsNode(body, func(call *ast.CallExpr) bool { return patternkit.ReturnsError(call, c.info) })
+}
+
+// returnsError reports a block that does nothing but return an error: a
+// condition in it could let the difference by.
 func (c *checkedMapValue) returnsError(body *ast.BlockStmt) bool {
 	if len(body.List) == 0 {
 		return false
+	}
+	for _, stmt := range body.List[:len(body.List)-1] {
+		switch stmt.(type) {
+		case *ast.AssignStmt, *ast.DeclStmt, *ast.ExprStmt:
+		default:
+			return false
+		}
 	}
 	ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) == 0 {

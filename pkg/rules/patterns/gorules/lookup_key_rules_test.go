@@ -658,6 +658,170 @@ func storedFirst(table map[key]bool, fast bool) (map[int64]string, error) {
 `)
 }
 
+// A way around the check from inside of it leaves the first value too.
+func TestCacheKeyCoarserThanFetchKeyWayAroundCheck(t *testing.T) {
+	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
+
+import (
+	"errors"
+	"log"
+)
+
+type key struct {
+	group int64
+	index int
+}
+
+var errTwo = errors.New("two owners")
+
+func fetch(group int64, index int) (string, error) { return "", nil }
+func register(group int64, index int) error        { return nil }
+
+// The lenient mode leaves the first value.
+func lenient(table map[key]bool, lax bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && was != owner { // want
+			if lax {
+				log.Printf("group %d: %s and %s", k.group, was, owner)
+				continue
+			}
+			return nil, errTwo
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// A skip inside the presence branch, before the check.
+func skipInside(table map[key]bool, fast bool) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok { // want
+			if fast {
+				continue
+			}
+			if was != owner {
+				return nil, errTwo
+			}
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The call by the whole key is made for the first index only.
+func registerFirst(table map[key]string) error {
+	owners := map[int64]string{}
+	for k, owner := range table {
+		if was, ok := owners[k.group]; !ok { // want
+			if err := register(k.group, k.index); err != nil {
+				return err
+			}
+			owners[k.group] = owner
+		} else if was != owner {
+			return errTwo
+		}
+	}
+	return nil
+}
+
+// The same call after the check.
+func registerFirstEarly(table map[key]string) error {
+	owners := map[int64]string{}
+	for k, owner := range table {
+		was, ok := owners[k.group] // want
+		if ok && was != owner {
+			return errTwo
+		}
+		if !ok {
+			if err := register(k.group, k.index); err != nil {
+				return err
+			}
+			owners[k.group] = owner
+		}
+	}
+	return nil
+}
+
+// The closure's error is only logged.
+func closureLogged(table map[key]bool) map[int64]string {
+	owners := map[int64]string{}
+	for k := range table {
+		err := func() error {
+			owner, err := fetch(k.group, k.index)
+			if err != nil {
+				return err
+			}
+			if was, ok := owners[k.group]; ok && was != owner { // want
+				return errTwo
+			}
+			owners[k.group] = owner
+			return nil
+		}()
+		if err != nil {
+			log.Print(err)
+		}
+	}
+	return owners
+}
+
+// Another value stored after the check.
+func otherStore(table map[key]bool, other func(int64, int) (string, error)) (map[int64]string, error) {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return nil, err
+		}
+		if was, ok := owners[k.group]; ok && was != owner { // want
+			return nil, errTwo
+		}
+		if owner == "" {
+			spare, err := other(k.group, k.index)
+			if err != nil {
+				return nil, err
+			}
+			owners[k.group] = spare
+			continue
+		}
+		owners[k.group] = owner
+	}
+	return owners, nil
+}
+
+// The kept value is used inside the presence branch.
+func usedInside(table map[key]bool, use func(string)) error {
+	owners := map[int64]string{}
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		if was, ok := owners[k.group]; ok { // want
+			if owner == "" {
+				use(was)
+				continue
+			}
+			if was != owner {
+				return errTwo
+			}
+		}
+		owners[k.group] = owner
+	}
+	return nil
+}
+`)
+}
+
 // The other ways to write the check of a group with one value.
 func TestCacheKeyCoarserThanFetchKeyCheckForms(t *testing.T) {
 	patterntest.AssertWanted(t, NewCacheKeyCoarserThanFetchKeyRule(), `package app
@@ -720,6 +884,21 @@ func inCase(table map[key]bool, owners map[int64]string, mode int) error {
 			}
 			owners[k.group] = owner
 		}
+	}
+	return nil
+}
+
+func builtBefore(table map[key]bool, owners map[int64]string) error {
+	for k := range table {
+		owner, err := fetch(k.group, k.index)
+		if err != nil {
+			return err
+		}
+		if was, ok := owners[k.group]; ok && was != owner {
+			two := errTwo
+			return two
+		}
+		owners[k.group] = owner
 	}
 	return nil
 }

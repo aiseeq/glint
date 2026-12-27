@@ -2,7 +2,6 @@ package patternkit
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"regexp"
 	"strings"
@@ -58,14 +57,6 @@ var StoragePackages = []string{
 }
 
 var ReadMethod = regexp.MustCompile(`^(?:Get|Find|List|Load|Select|Query|Count|Read|Lookup|Search|Exists|Sum)`)
-
-// Conjuncts returns the terms a condition requires all of.
-func Conjuncts(cond ast.Expr) []ast.Expr {
-	if bin, ok := ast.Unparen(cond).(*ast.BinaryExpr); ok && bin.Op == token.LAND {
-		return append(Conjuncts(bin.X), Conjuncts(bin.Y)...)
-	}
-	return []ast.Expr{cond}
-}
 
 // EndsInReturn reports a block whose last statement returns.
 func EndsInReturn(block *ast.BlockStmt) bool {

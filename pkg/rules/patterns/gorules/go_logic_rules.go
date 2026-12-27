@@ -269,9 +269,9 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 // A guard that also lets a nil error out (l.done || l.err != nil) answers
 // "checked" for a value nobody checked.
 func returnsStickyError(info *types.Info, fn *ast.FuncDecl, cond ast.Expr, ret *ast.ReturnStmt, field string) bool {
-	failed := slices.ContainsFunc(patternkit.Conjuncts(cond), func(term ast.Expr) bool {
+	failed := slices.ContainsFunc(patternkit.FlattenAnd(cond), func(term ast.Expr) bool {
 		test, ok := ast.Unparen(term).(*ast.BinaryExpr)
-		return ok && test.Op == token.NEQ && types.ExprString(test.X) == field && helpers.IsNilIdent(test.Y)
+		return ok && test.Op == token.NEQ && types.ExprString(ast.Unparen(test.X)) == field && helpers.IsNilIdent(test.Y)
 	})
 	if !failed {
 		return false
@@ -290,8 +290,8 @@ func returnsStickyError(info *types.Info, fn *ast.FuncDecl, cond ast.Expr, ret *
 	return true
 }
 
-// isNamedResult reports a result variable of the function: it belongs to
-// this call, so it carries nothing over from another.
+// isNamedResult reports a result variable of the function: at a guard on top
+// of it, the zero value of this call.
 func isNamedResult(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
 	name, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok || fn.Type.Results == nil {

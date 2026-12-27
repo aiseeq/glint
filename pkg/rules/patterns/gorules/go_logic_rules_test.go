@@ -218,7 +218,7 @@ func (o *Out) Mark(s string) (Point, []string, string, bool, error) {
 }
 
 func (o *Out) Write(p []byte) (n int, err error) {
-	if o.err != nil && o.dst != nil {
+	if (o.err) != nil && o.dst != nil {
 		return n, o.err
 	}
 	written, werr := o.dst.Write(p)
