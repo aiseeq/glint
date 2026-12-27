@@ -219,7 +219,7 @@ func cShellBefore(prefix string) (cShell, bool) {
 	command := openCommand(prefix)
 	words := quotedFields(command)
 	for i := len(words) - 1; i >= 0; i-- {
-		name := path.Base(bashWordText(strings.TrimLeft(words[i], "<>({`")))
+		name := path.Base(bashWordText(words[i][strings.LastIndexAny(words[i], "<>({")+1:]))
 		if name != "sh" && name != "bash" {
 			continue
 		}
