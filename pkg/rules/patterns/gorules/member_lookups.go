@@ -23,6 +23,7 @@ func newMemberLookups(info *types.Info, loop *ast.RangeStmt) *memberLookups {
 	var element types.Object
 	if name, ok := loop.Value.(*ast.Ident); ok {
 		element = info.ObjectOf(name)
+		m.put(name, nil) // its own members do come with the key
 	}
 	ast.Inspect(loop.Body, func(n ast.Node) bool {
 		switch node := n.(type) {

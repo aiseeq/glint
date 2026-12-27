@@ -494,6 +494,22 @@ func memberStoredLast(table map[key]map[int]bool, items map[int]item) error {
 	return nil
 }
 
+func memberOfElement(table map[key][]item) error {
+	kept := map[int64]string{}
+	for k, found := range table {
+		for at := range found {
+			if _, ok := kept[k.group]; ok { // want
+				continue
+			}
+			if _, err := fetch(k.group, k.index); err != nil {
+				return err
+			}
+			kept[k.group] = found[at].Owner
+		}
+	}
+	return nil
+}
+
 func memberDeclared(table map[key]map[int]bool, items map[int]item) error {
 	kept := map[int64]string{}
 	for k, set := range table {
