@@ -61,9 +61,10 @@ func (r *MdBrokenLinkRule) ReadsOtherFiles() bool { return true }
 func (r *MdBrokenLinkRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	var violations []*core.Violation
 	for _, link := range LocalMarkdownLinks(ctx) {
-		if _, err := os.Stat(link.Path); err != nil {
-			violations = append(violations, r.report(ctx, link.Line, link.Target))
+		if _, err := os.Stat(link.Path); err == nil {
+			continue
 		}
+		violations = append(violations, r.report(ctx, link.Line, link.Target))
 	}
 	return violations
 }
