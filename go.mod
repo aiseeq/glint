@@ -3,8 +3,8 @@ module github.com/aiseeq/glint
 go 1.26.0
 
 require (
-	github.com/aiseeq/akit/v2 v2.32.1
-	github.com/bmatcuk/doublestar/v4 v4.10.7
+	github.com/aiseeq/akit/v2 v2.35.0
+	github.com/bmatcuk/doublestar/v4 v4.10.9
 	github.com/fatih/color v1.19.0
 	github.com/go-git/go-git/v5 v5.19.5
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
