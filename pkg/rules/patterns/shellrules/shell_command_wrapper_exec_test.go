@@ -122,6 +122,8 @@ docker exec app sh -c 'cd /srv/app # want
   make install'
 (bash -c 'cd /srv/app # want
   make install')
+cmd=(bash -c 'cd /srv/app # want
+  make install')
 docker exec "$(docker ps -q | head -1)" sh -c 'cd /srv/app # want
   make install'
 docker exec $(docker ps -q | head -1) sh -c 'cd /srv/app # want
