@@ -338,16 +338,6 @@ func (s *tsSource) dateFunctionResult(f tsFunc) bool {
 	return !s.fileFacts().ownDate && close >= 0 && end == close+3 && s.text(close+1) == ":" && s.text(close+2) == "Date"
 }
 
-func tsDateFunctions(functions []libraryMatch, ambiguous map[string]bool) map[string]bool {
-	out := make(map[string]bool)
-	for _, fn := range functions {
-		if !fn.peer && !ambiguous[fn.packageName] {
-			out[fn.packageName+"\x00"+fn.name] = true
-		}
-	}
-	return out
-}
-
 func (l *tsLibrary) calendarExport() (libraryMatch, bool) {
 	var best libraryMatch
 	found := false

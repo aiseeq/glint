@@ -156,6 +156,9 @@ type libraryMatch struct {
 	name, module, packageName, importPath string
 	peer                                  bool
 	types                                 []string
+	// source tells apart the copies of a TypeScript package the project gets:
+	// the digest of the library's files.
+	source string
 }
 
 // moduleLibrary is what the libraries of one project module offer: the exact
@@ -542,9 +545,9 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 	}
 	mergeImportableFunctions(lib.keys, project, dep, entry)
 	if entry.TSPackage != "" {
-		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: dep.path, importPath: digest})
+		lib.tsPackages = append(lib.tsPackages, libraryMatch{packageName: entry.TSPackage, module: strings.TrimSpace(dep.path + " " + dep.version), source: digest})
 	}
-	mergeNearFunctions(lib, project, dep, entry)
+	mergeNearFunctions(lib, project, dep, entry, digest)
 	for i := range entry.Special {
 		if fn := &entry.Special[i]; packageImportableFrom(project.path, fn.ImportPath) {
 			lib.addSpecial(*fn, dep.path)
@@ -573,7 +576,7 @@ func (r *DuplicateFuncOfLibraryRule) mergeDependencyKeys(lib *moduleLibrary, pro
 
 // mergeNearFunctions adds the near forms of the entry: the Go functions the
 // project can import and the TypeScript ones.
-func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDependency, entry libraryCacheEntry) {
+func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDependency, entry libraryCacheEntry, source string) {
 	for i := range entry.Near {
 		fn := &entry.Near[i]
 		match := libraryMatch{name: fn.Name, module: dep.path, packageName: fn.Package, importPath: fn.ImportPath}
@@ -585,7 +588,7 @@ func mergeNearFunctions(lib *moduleLibrary, project goModule, dep libraryDepende
 		case "ts":
 			for _, name := range fn.RootNames {
 				rootMatch := match
-				rootMatch.name = name
+				rootMatch.name, rootMatch.source = name, source
 				if fn.DateResult {
 					lib.tsDate = append(lib.tsDate, rootMatch)
 				}
