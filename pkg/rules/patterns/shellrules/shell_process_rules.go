@@ -242,7 +242,8 @@ func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*co
 				return true
 			}
 			binary, ok := helpers.StringLiteral(call.Args[0])
-			if !ok || (filepath.Base(binary) != "sh" && filepath.Base(binary) != "bash") {
+			binary = filepath.Base(binary)
+			if !ok || binary != "sh" && binary != "bash" {
 				return true
 			}
 			args := make([]string, len(call.Args)-1)
@@ -433,7 +434,8 @@ func pgrepExcludesSelf(options string) bool {
 // sh -c or a remote runner.
 func runsScript(text string, open int) bool {
 	prefix := text[strings.LastIndexByte(text[:open], '\n')+1 : open]
-	return cShellBefore.MatchString(prefix) || remoteRunner.MatchString(invokedCommand(prefix))
+	_, local := cShellBefore(prefix)
+	return local || remoteRunner.MatchString(invokedCommand(prefix))
 }
 
 // heredocCapture is a heredoc read into a variable by name=$(cat <<TAG: the

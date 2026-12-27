@@ -2,6 +2,7 @@ package shellrules
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,11 +133,13 @@ func shebangOptionChanges(first string) []optionChange {
 		return nil
 	}
 	fields := strings.Fields(rest)
-	if len(fields) > 0 && (fields[0] == "env" || strings.HasSuffix(fields[0], "/env")) {
-		fields = fields[1:]
-		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
-			fields = fields[1:]
-		}
+	// The kernel gives env the rest of the line as one word, and -S makes it
+	// split the word: here it is split already. Unwrap takes env -S for a
+	// script and stops at it.
+	fields = slices.DeleteFunc(fields, func(field string) bool { return field == "-S" })
+	if len(fields) > 0 {
+		start, _ := shellcmd.Unwrap(fields)
+		fields = fields[start:]
 	}
 	if len(fields) < 2 {
 		return nil

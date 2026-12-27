@@ -512,7 +512,7 @@ func quietFileProducers(r *shellRule, src *patternkit.ShellSource, options *scri
 		if s.Sep == "||" || s.Sep == "&&" || conditionStart.MatchString(s.Text) || (i+1 < len(steps) && strings.Contains(steps[i+1].Text, "$?")) {
 			continue
 		}
-		if !options.step(s).may(stateErrexit, false) {
+		if replacesShell(text) || !options.step(s).may(stateErrexit, false) {
 			continue
 		}
 		if regexp.MustCompile(fileChecked + regexp.QuoteMeta(strings.Trim(file[1], `"`))).MatchString(whole) {
@@ -561,6 +561,13 @@ func commandWord(command string) string {
 		return strings.Trim(words[0], "({")
 	}
 	return ""
+}
+
+// replacesShell reports a step run by exec: no step comes after it, and its
+// status is that of the script.
+func replacesShell(command string) bool {
+	_, via := unwrapStep(command)
+	return slices.Contains(via, "exec")
 }
 
 // unwrapStep returns the text of a step from its program on, without
@@ -754,24 +761,28 @@ func plainRead(lines []patternkit.ShellLine, name string) int {
 	return 0
 }
 
-var cScriptStart = regexp.MustCompile(`(?:^|[\s;&|(])(?:bash|sh)\s+-c\s+'`)
-
 // checkCScriptSplit reports bash -c '...' whose first shell word ends in
 // unquoted text: a quote inside the script closed it, and what follows the
 // blank becomes arguments of bash.
 func checkCScriptSplit(r *shellRule, src *patternkit.ShellSource) []*core.Violation {
 	var out []*core.Violation
 	for _, l := range src.Lines {
-		for _, loc := range cScriptStart.FindAllStringIndex(l.Text, -1) {
-			quote := loc[1] - 1
-			if insideQuotes(l.Text, quote) {
+		if !strings.Contains(l.Text, "sh") {
+			continue
+		}
+		for quote := range len(l.Text) {
+			if l.Text[quote] != '\'' {
+				continue
+			}
+			call, ok := cShellBefore(l.Text[:quote])
+			if !ok || insideQuotes(l.Text, quote) {
 				continue
 			}
 			end, unquotedTail := shellWordEnd(l.Text, quote)
 			if !unquotedTail || strings.TrimSpace(l.Text[end:]) == "" {
 				continue
 			}
-			out = appendReport(out, src.Report(r, l.LineAt(loc[0]),
+			out = appendReport(out, src.Report(r, l.LineAt(call.at),
 				"A single quote inside bash -c '...' closes the script early — the rest of the command becomes arguments of bash and never runs",
 				"Use double quotes inside the script, or write a quote as '\\'' (or '\"'\"')"))
 		}
@@ -779,8 +790,20 @@ func checkCScriptSplit(r *shellRule, src *patternkit.ShellSource) []*core.Violat
 	return append(out, checkCScriptWrappers(r, src)...)
 }
 
-// argsInCScript is '$*', '$@' or '$1' pasted into the quotes of a bash -c.
-var argsInCScript = regexp.MustCompile(`(?:bash|sh)\s+-c\s+'\$(?:\*|@|\{?1\}?)'`)
+// quotedArgs is '$*', '$@' or '$1'.
+var quotedArgs = regexp.MustCompile(`'\$(?:\*|@|\{?1\}?)'`)
+
+// argsInCScript returns the offset of the arguments of a function pasted into
+// the single quotes of a bash -c that stands in double quotes, -1 for none.
+func argsInCScript(text string) int {
+	for _, loc := range quotedArgs.FindAllStringIndex(text, -1) {
+		line := text[:loc[0]]
+		if _, ok := cShellBefore(line[strings.LastIndexByte(line, '"')+1:]); ok && patternkit.QuoteAt(text, loc[0]) == '"' {
+			return loc[0]
+		}
+	}
+	return -1
+}
 
 // checkCScriptWrappers reports a function that pastes its arguments into the
 // single quotes of a bash -c inside a double-quoted command line
@@ -797,8 +820,8 @@ func checkCScriptWrappers(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 	for _, name := range names {
 		pasted := 0
 		for _, l := range src.Body(funcs[name]) {
-			if loc := argsInCScript.FindStringIndex(l.Text); loc != nil && patternkit.QuoteAt(l.Text, loc[0]) == '"' {
-				pasted = l.LineAt(loc[0])
+			if at := argsInCScript(l.Text); at >= 0 {
+				pasted = l.LineAt(at)
 				break
 			}
 		}
