@@ -35,6 +35,10 @@ type secretPattern struct {
 	afterDigit     bool
 	message        string
 	highConfidence bool
+	// kind is set for the shape of a known kind of keys: a key of it can be a
+	// placeholder, while the shapes of the other patterns take in the text
+	// around the value.
+	kind bool
 }
 
 // mayMatch reports whether the lower-cased line holds one of the needles.
@@ -131,7 +135,7 @@ func secretKindPatterns() []*secretPattern {
 		}
 		patterns = append(patterns, &secretPattern{
 			name: patternName, regex: kind.Loose, needles: needles, message: text,
-			highConfidence: kind.Name != "jwt", afterDigit: kind.Name == "telegram",
+			highConfidence: kind.Name != "jwt", kind: true, afterDigit: kind.Name == "telegram",
 		})
 	}
 	return patterns
@@ -184,7 +188,7 @@ func (r *HardcodedSecretsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 		if credential := credentialInLine(line, envTemplate); credential != "" {
 			if !ctx.IsSuppressed(lineNum+1, r.Name()) {
 				v := r.CreateViolation(ctx.RelPath, lineNum+1, "Hardcoded credential: a real-looking password in a URL's userinfo or a secret value in an env template")
-				v.WithCode(strings.ReplaceAll(raw, credential, "[REDACTED]"))
+				v.WithCode(r.maskSecretMatches(strings.ReplaceAll(raw, credential, "[REDACTED]")))
 				v.WithSuggestion("Read the credential from the environment or a secrets manager; leave a placeholder (user:password@) in templates")
 				v.WithContext("pattern", "url_userinfo")
 				violations = append(violations, v)
@@ -203,11 +207,15 @@ func (r *HardcodedSecretsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 			if testData && pattern.name == "private_key" && truncatedPEMBlock.MatchString(line) {
 				continue // a test's truncated PEM: a real key body is far longer
 			}
-			notSecret := isPlaceholderKey
+			var notSecret func(key, value string) bool
 			if !pattern.highConfidence {
 				notSecret = isNotSecretValue
 			}
-			if hasLiteralSecret(pattern.regex, line, lineNum+1, secretContext{patternLiterals, contentAt, !ctx.IsGoFile()}, notSecret) {
+			judged := line
+			if pattern.kind {
+				judged = blankPlaceholderKeys(pattern.regex, line)
+			}
+			if hasLiteralSecret(pattern.regex, judged, lineNum+1, secretContext{patternLiterals, contentAt, !ctx.IsGoFile()}, notSecret) {
 				if ctx.IsSuppressed(lineNum+1, r.Name()) {
 					break
 				}
@@ -249,7 +257,8 @@ func (r *HardcodedSecretsRule) defaultTagSecrets(ctx *core.FileContext) []*core.
 			return true
 		}
 		v := r.CreateViolation(ctx.RelPath, line, "Hardcoded secret as the default value of a configuration field")
-		v.WithCode(r.maskSecretMatches(strings.Replace(ctx.GetLine(line), value, "***", 1)))
+		masked := defaultTagValue.ReplaceAllString(ctx.GetLine(line), `default:"***"`)
+		v.WithCode(r.maskSecretMatches(strings.ReplaceAll(masked, value, "***")))
 		v.WithSuggestion("Leave the default empty and fail at startup when the environment does not set it")
 		v.WithContext("pattern", "default_tag")
 		violations = append(violations, v)
@@ -346,12 +355,29 @@ var placeholderMarkers = []string{
 	"process.env", "os.getenv", "os.lookupenv",
 }
 
-// isPlaceholderKey reports a key of a known shape written by hand to be replaced: one
-// character over and over (ghp_xxxxxxxx) or a phrase (sk-ant-api03-your-key).
-func isPlaceholderKey(_, value string) bool {
+// blankPlaceholderKeys blanks the keys of a kind that are written to be
+// replaced, again while there are any: a key takes the separator before the
+// next one.
+func blankPlaceholderKeys(kind *regexp.Regexp, line string) string {
+	for blanked := ""; blanked != line; {
+		blanked = line
+		line = kind.ReplaceAllStringFunc(line, func(match string) string {
+			if !isPlaceholderKey(match) {
+				return match
+			}
+			return strings.Repeat(" ", len(match))
+		})
+	}
+	return line
+}
+
+// isPlaceholderKey reports a key of a known shape written by hand to be
+// replaced: one character over and over (ghp_xxxxxxxx) or a phrase
+// (sk-ant-api03-your-key).
+func isPlaceholderKey(key string) bool {
 	run := 1
-	for i := 1; i < len(value); i++ {
-		if value[i] != value[i-1] || value[i] == '-' {
+	for i := 1; i < len(key); i++ {
+		if key[i] != key[i-1] || key[i] == '-' {
 			run = 1
 			continue
 		}
@@ -359,7 +385,7 @@ func isPlaceholderKey(_, value string) bool {
 			return true
 		}
 	}
-	return strings.Contains(strings.ToLower(value), "your-")
+	return strings.Contains(strings.ToLower(key), "your-")
 }
 
 // placeholderKeyRun is a run of one character no random key has.
@@ -432,7 +458,23 @@ func spellsNameEnding(key, value string) bool {
 	return len(name) > len(words) && slices.Equal(name[len(name)-len(words):], words)
 }
 
+var (
+	// pemBody is a private key written on one line, to its end or to the end of
+	// the line.
+	pemBody = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
+	// defaultTagValue is the default value in a struct tag.
+	defaultTagValue = regexp.MustCompile(`default:"(?:[^"\\]|\\.)*"`)
+	// sharedMaskNote is what secretmask writes in place of a value.
+	sharedMaskNote = regexp.MustCompile(`\[скрыто:[^\]]*\]`)
+)
+
+// maskSecretMatches hides every secret of a reported line, those the finding is
+// not about too: the line goes to terminals and logs.
 func (r *HardcodedSecretsRule) maskSecretMatches(line string) string {
+	line = pemBody.ReplaceAllString(line, "[REDACTED]")
+	for _, m := range urlUserinfoPassword.FindAllStringSubmatch(line, -1) {
+		line = strings.ReplaceAll(line, ":"+m[1]+"@", ":[REDACTED]@")
+	}
 	for _, pattern := range r.patterns {
 		// A pattern takes the character on each side of the key, so of two keys
 		// with one character between them a pass sees the first alone.
@@ -441,5 +483,6 @@ func (r *HardcodedSecretsRule) maskSecretMatches(line string) string {
 			line = pattern.regex.ReplaceAllString(line, "[REDACTED]")
 		}
 	}
-	return line
+	line, _ = secretmask.Mask(line)
+	return sharedMaskNote.ReplaceAllString(line, "[REDACTED]")
 }
