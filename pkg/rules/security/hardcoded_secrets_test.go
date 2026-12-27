@@ -359,6 +359,55 @@ func TestHardcodedSecretsMasksKeysSideBySide(t *testing.T) {
 	}
 }
 
+// The line of a finding holds no other secret either, whatever finding it is.
+func TestHardcodedSecretsMasksTheWholeLine(t *testing.T) {
+	github := "ghp_" + keyBody(36)
+	for name, tt := range map[string]struct {
+		file, code string
+		hidden     []string
+	}{
+		"key on one line":            {"a.ts", `const K = "-----BEGIN RSA PRIVATE KEY-----\nMIIEabc123` + keyBody(150) + `";`, []string{"MIIEabc123"}},
+		"key on one line to its end": {"a.ts", `const K = "-----BEGIN PRIVATE KEY-----\nMIIEabc123` + keyBody(150) + `\n-----END PRIVATE KEY-----"; use(K)`, []string{"MIIEabc123"}},
+		"two URLs":                   {"a.sh", "A=postgres://u:Zk39fjs8Dk2@h B=postgres://u:Qw81mnb7Vc4@h2", []string{"Zk39fjs8Dk2", "Qw81mnb7Vc4"}},
+		"other quote inside":         {"a.ts", `const password = "ab12'cdEF34ghIJ56kl78", next = 1`, []string{"ab12", "cdEF34"}},
+		"escaped quote inside":       {"a.ts", `const password = "ab12\"cdEF34ghIJ56kl78"`, []string{"ab12", "cdEF34"}},
+		"URL password with @":        {"a.sh", "A=postgres://u:Zk39fjs8@Dk2Qw81mm@h/db", []string{"Zk39fjs8", "Dk2Qw81mm"}},
+		"URL and a key":              {"a.sh", "A=postgres://u:Zk39fjs8Dk2@h B=" + github, []string{"Zk39fjs8Dk2", github}},
+		"default and an example": {"a.go", "package a\n\ntype C struct {\n\tPassword string `default:\"Zk39fjs8Dk2\" example:\"Zk39fjs8Dk2\"`\n}",
+			[]string{"Zk39fjs8Dk2"}},
+		"default with a quote": {"a.go", "package a\n\ntype C struct {\n\tPassword string `default:\"Zk39\\\"fjs8Dk2\"`\n}", []string{"Zk39", "fjs8Dk2"}},
+		"defaults of two fields": {"a.go", "package a\n\ntype C struct { Password string `default:\"Zk39fjs8Dk2\"`; Secret string `default:\"Qw81mnb7Vc4\"` }",
+			[]string{"Zk39fjs8Dk2", "Qw81mnb7Vc4"}},
+	} {
+		ctx := core.NewFileContext("/src/"+tt.file, "/src", []byte(tt.code), core.DefaultConfig())
+		if strings.HasSuffix(tt.file, ".go") {
+			ctx = rulestest.InMemoryFileContext(t, "/src/"+tt.file, tt.code)
+		}
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		assert.NotEmpty(t, violations, name)
+		for _, v := range violations {
+			for _, secret := range tt.hidden {
+				assert.NotContains(t, v.Code, secret, name)
+			}
+		}
+	}
+}
+
+// A placeholder hides no key beside it, and only a key of a known kind is one:
+// a password is judged by the text around it otherwise.
+func TestHardcodedSecretsFindsKeysBesidePlaceholders(t *testing.T) {
+	stub := "123456789:" + strings.Repeat("x", 35)
+	for _, code := range []string{
+		`BOTS="` + stub + "," + stub + ",987654321:" + keyBody(35) + `"`,
+		`BOTS="` + stub + " 987654321:" + keyBody(35) + `"`,
+		`const env = ["PGPASSWORD=Zk39fjs8Dk2ls0aQ","PGHOST=db.your-company.com"];`,
+		"PGPASSWORD=Tell-your-friends-9Kx2 psql",
+	} {
+		ctx := core.NewFileContext("/src/config.ts", "/src", []byte(code), core.DefaultConfig())
+		assert.Len(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), 1, code)
+	}
+}
+
 // A key written to be replaced is no secret, whatever its kind.
 func TestHardcodedSecretsIgnoresStubKeys(t *testing.T) {
 	for _, stub := range []string{
@@ -366,6 +415,8 @@ func TestHardcodedSecretsIgnoresStubKeys(t *testing.T) {
 		"123456789:" + strings.Repeat("A", 35),
 	} {
 		ctx := core.NewFileContext("/src/config.sh", "/src", []byte("KEY="+stub), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), stub)
+		ctx = core.NewFileContext("/src/config.ts", "/src", []byte(`const key = "`+stub+`"`), core.DefaultConfig())
 		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), stub)
 	}
 }
