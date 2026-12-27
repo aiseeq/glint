@@ -204,6 +204,29 @@ func TestWorktreesWithoutMainCheckout(t *testing.T) {
 	}
 }
 
+// A checkout with its git directory apart and a tree under a damaged .git file
+// are no projects, and saying so is no error: one would warn on every run.
+func TestCheckoutsThatAreNoProject(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	apart, damaged := filepath.Join(base, "apart"), filepath.Join(base, "damaged")
+	if out, err := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(base, "store"), apart).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.Mkdir(damaged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(damaged, ".git"), []byte("garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{apart, damaged} {
+		if got, err := permanentProject(dir); err != nil || got != "" {
+			t.Errorf("project of %s = %q, error %v", dir, got, err)
+		}
+	}
+}
+
 // A .git that is a link to a directory makes a main checkout, as git sees it.
 func TestProjectWithLinkedGitDirectory(t *testing.T) {
 	root, err := filepath.Abs(permanentTestRoot(t))

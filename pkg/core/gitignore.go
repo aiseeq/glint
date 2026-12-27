@@ -154,7 +154,7 @@ func newGitignoreIndex(projectRoot string) (*gitignoreIndex, error) {
 // одиночный .gitignore без git тоже выражает волю проекта. Корень записан так
 // же, как start: путь через символическую ссылку остаётся путём через неё.
 func findGitRepoRoot(start string) (string, error) {
-	root := repositoryTop(readGitRoot(start))
+	root := repositoryTop(ReadRepository(start))
 	if root == "" {
 		return start, nil
 	}
@@ -209,13 +209,72 @@ func readGitRoot(root string) (gitroot.Repository, error) {
 	return repo, readErr
 }
 
+// ErrDamagedRepository is a .git file that names no repository. Git refuses to
+// work under one.
+var ErrDamagedRepository = errors.New("damaged repository")
+
+// ReadRepository returns the repository that holds dir, found as git finds it:
+// a .git directory that is no repository, a copy without HEAD for one, and a
+// link to nothing are passed by for the directories above.
+func ReadRepository(dir string) (gitroot.Repository, error) {
+	repo, err := readGitRoot(dir)
+	if err == nil || errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) ||
+		errors.Is(err, fs.ErrPermission) {
+		return repo, err
+	}
+	holder, holderErr := gitMarkerHolder(dir)
+	if holderErr != nil {
+		return gitroot.Repository{}, errors.Join(err, holderErr)
+	}
+	info, statErr := os.Stat(filepath.Join(holder, ".git"))
+	switch {
+	case statErr != nil && !noTarget(statErr):
+		return gitroot.Repository{}, err
+	case statErr == nil && !info.IsDir():
+		return gitroot.Repository{}, fmt.Errorf("%w: %w", ErrDamagedRepository, err)
+	}
+	above := filepath.Dir(holder)
+	if above == holder {
+		return gitroot.Repository{}, fmt.Errorf("%s: %w", dir, gitroot.ErrNotRepository)
+	}
+	return ReadRepository(above)
+}
+
+// gitMarkerHolder returns the nearest directory from dir up with a .git entry
+// of any kind.
+func gitMarkerHolder(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	at, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	for {
+		_, err := os.Lstat(filepath.Join(at, ".git"))
+		if err == nil {
+			return at, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(at) == at {
+			return "", err
+		}
+		at = filepath.Dir(at)
+	}
+}
+
+// noTarget reports the error of a link to nothing or into a loop.
+func noTarget(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP)
+}
+
 // hasOwnGit reports whether dir holds a .git entry of its own: a directory,
 // or a file as a linked worktree and a submodule have. A link is followed: one
 // to nothing or into a loop makes no repository, for git either, and neither
 // does an empty directory. A damaged entry still marks a tree apart.
 func hasOwnGit(dir string) (bool, error) {
 	info, err := os.Stat(filepath.Join(dir, ".git"))
-	if os.IsNotExist(err) || errors.Is(err, syscall.ELOOP) {
+	if noTarget(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -395,7 +454,7 @@ func shouldSkipDirectory(name, path, root string, explicit []string, insideRepo 
 	key := skipDirectoryCacheKey{root: root, rel: rel}
 	// The state of the index joins the key: a file added to git between two
 	// runs in one process changes the answer.
-	if repo, readErr := readGitRoot(root); readErr == nil {
+	if repo, readErr := ReadRepository(root); readErr == nil {
 		if info, statErr := os.Stat(filepath.Join(repo.GitDir, "index")); statErr == nil {
 			key.hasIndex = true
 			key.indexSize = info.Size()
@@ -468,12 +527,19 @@ func ancestorChain(root, last string) ([]string, error) {
 // подходящий паттерн. В worktree .git — файл со ссылкой на свой git-dir, а
 // exclude общий и лежит в основном git-dir (commondir).
 func (g *gitignoreIndex) addGitExclude() error {
-	repo, err := gitroot.Read(g.root)
+	repo, err := ReadRepository(g.root)
 	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read gitdir metadata: %w", err)
+	}
+	top, err := filepath.EvalSymlinks(g.root)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", g.root, err)
+	}
+	if top != repo.Root {
+		return nil // a link into the middle: the patterns are read from the top
 	}
 	excludePath := filepath.Join(repo.CommonDir, "info", "exclude")
 	content, err := os.ReadFile(excludePath)
@@ -505,7 +571,7 @@ func OtherWorktreePaths(path string) ([]string, error) {
 		}
 		dir = filepath.Dir(dir)
 	}
-	repo, err := gitroot.Read(dir)
+	repo, err := ReadRepository(dir)
 	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
 		return nil, nil
 	}

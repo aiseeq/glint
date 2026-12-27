@@ -65,6 +65,34 @@ func TestGitIndexModesRunsGitOncePerIndexState(t *testing.T) {
 	require.Equal(t, 3, calls, "git ls-files calls after the index changed")
 }
 
+// A linked worktree has an index of its own, beside the one of the main
+// checkout: a change of it asks git again.
+func TestGitIndexModesFollowTheIndexOfTheWorktree(t *testing.T) {
+	base := t.TempDir()
+	own := filepath.Join(base, "main/.git/worktrees/side")
+	writeTree(t, base, map[string]string{
+		"main/.git/HEAD": "ref: refs/heads/main\n", "main/.git/objects/.keep": "", "main/.git/refs/.keep": "",
+		"main/.git/index":                    "main",
+		"main/.git/worktrees/side/HEAD":      "ref: refs/heads/side\n",
+		"main/.git/worktrees/side/commondir": "../..\n",
+		"main/.git/worktrees/side/index":     "side",
+		"side/.git":                          "gitdir: " + own + "\n",
+	})
+	calls := 0
+	oldRun := runGitIndexModes
+	t.Cleanup(func() { runGitIndexModes = oldRun })
+	runGitIndexModes = func(string, string) ([]byte, error) {
+		calls++
+		return nil, nil
+	}
+	for i, index := range []string{"side", "side with an entry"} {
+		require.NoError(t, os.WriteFile(filepath.Join(own, "index"), []byte(index), 0o600))
+		_, err := GitIndexModes(filepath.Join(base, "side"), "bin")
+		require.NoError(t, err)
+		require.Equal(t, i+1, calls)
+	}
+}
+
 func TestGitIndexModesOutsideRepository(t *testing.T) {
 	oldRun := runGitIndexModes
 	t.Cleanup(func() { runGitIndexModes = oldRun })

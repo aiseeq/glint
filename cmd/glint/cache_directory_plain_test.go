@@ -45,8 +45,17 @@ func TestResultCacheDirUsesGLINTCacheDir(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cache.save())
 	assert.Equal(t, cacheDir, filepath.Dir(cache.path))
-	assert.FileExists(t, cache.path)
+	requirePrivateFile(t, cache.path)
 	assert.NoDirExists(t, filepath.Join(userCache, "glint"))
+}
+
+// requirePrivateFile requires a file its owner alone reads: the cache and the
+// journal hold lines of private projects.
+func requirePrivateFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), path)
 }
 
 func TestResultCacheDirDefaultsToUserCacheWhenGLINTCacheDirIsEmpty(t *testing.T) {
