@@ -184,6 +184,15 @@ sh -c 'pkill -9 -f worker-loop; true' # want
 sh -c 'pkill -u root -f worker-loop; true' # want
 sh -c 'pkill --signal=KILL --full worker-loop; true' # want
 su - app -c 'pkill -f worker-loop; true' # want
+stop() { ssh "$host" "pkill -f worker-loop"; } # want
+stop() { true; sudo ssh "$host" "pkill -f worker-loop"; } # want
+function stop { ssh "$host" "pkill -f worker-loop"; } # want
+stop-all() ( ssh "$host" "pkill -f worker-loop" ) # want
+  stop|--stop) exec ssh node 'pkill -f worker-loop; true' ;; # want
+case $1 in stop) ssh node 'pkill -f worker-loop; true';; esac # want
+( ssh node 'pkill -f worker-loop; true' ) & # want
+{ /usr/bin/ssh node 'pkill -f worker-loop; true'; } # want
+cat pids | ssh node 'pkill -f worker-loop; true' # want
 sh -c 'pgrep -A -f worker-loop'
 sh -c 'pgrep --ignore-ancestors -f worker-loop'
 sh -c 'pgrep --inverse -f worker-loop'
@@ -218,6 +227,9 @@ trap 'pkill -f quotes.sh' EXIT # want
 self="$(pgrep -f quotes.sh)" # want
 eval 'pkill -f worker-loop'
 alias k='pkill -f worker-loop'
+ssh node ps aux | grep -v 'pgrep -f worker-loop'
+say) echo 'pkill -f worker-loop' ;;
+help() { echo 'pkill -f worker-loop'; }
 echo "run pkill -f worker-loop to stop"
 echo 'pkill -f quotes.sh stops this script'
 grep -q 'pgrep -f worker-loop' notes.txt
@@ -247,6 +259,9 @@ func main() {
 	exec.Command("sh", "-c", "pkill -f worker-loop")
 	exec.Command("/bin/bash", "-euo", "pipefail", "-c", "pkill -f worker-loop")
 	exec.Command("sh", "-c", "kill $(pgrep -f worker-loop)")
+	exec.Command("sh", "-c", "set -e\npkill -f worker-loop\npkill -f \"worker-loop\"")
+	exec.Command("sh", "-c", "echo \"a\"; pkill -f worker-loop")
+	exec.Command("sh", "-c", "echo \\\"; pkill -f worker-loop")
 	exec.Command("bash", "stop.sh", "-c", "pkill -f worker-loop")
 	exec.Command("bash", "-c", script, "pkill -f worker-loop")
 }
@@ -259,7 +274,7 @@ func main() {
 	require.True(t, ok, "rule must inspect Go exec.Command shell scripts")
 	got, err := goRule.AnalyzeGoProject(project)
 	require.NoError(t, err)
-	assert.Equal(t, []int{5, 6, 7}, rulestest.ViolationLines(got))
+	assert.Equal(t, []int{5, 6, 7, 8, 9, 10}, rulestest.ViolationLines(got))
 }
 
 // Repro from a real project: a server started in the background was stopped

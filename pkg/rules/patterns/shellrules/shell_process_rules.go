@@ -2,6 +2,7 @@ package shellrules
 
 import (
 	"go/ast"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -230,6 +231,8 @@ func (r *shellPgrepRule) ReadsNonGoFiles() {}
 
 func (r *shellPgrepRule) RequiresSSA() bool { return false }
 
+var inDoubleQuotes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`")
+
 func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*core.Violation, error) {
 	var out []*core.Violation
 	for _, file := range project.Files {
@@ -259,13 +262,14 @@ func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*co
 				return true
 			}
 			// Escaped, a $( ... ) of the script is run by the shell of the script.
-			wrapped := "bash -c " + strings.ReplaceAll(strconv.Quote(body), "$", `\$`)
+			wrapped := `bash -c "` + inDoubleQuotes.Replace(body) + `"`
 			ctx := core.NewFileContext(filepath.Join(project.ProjectRoot, "exec-wrapper.sh"), project.ProjectRoot, []byte(wrapped), nil)
 			src, ok := patternkit.ReadShell(ctx)
 			if !ok {
 				return true
 			}
-			for _, v := range checkPgrepOwnWrapper(r.shellRule, src) {
+			if found := checkPgrepOwnWrapper(r.shellRule, src); len(found) > 0 {
+				v := found[0]
 				v.File = file.RelPath
 				v.Line = file.GoFileSet.Position(call.Pos()).Line
 				v.Code = strings.TrimSpace(file.GetLine(v.Line))
@@ -316,12 +320,16 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		if heredoc[l.LineAt(0)] {
 			continue
 		}
+		var spans []quotedSpan
 		for _, loc := range pgrepPattern.FindAllStringIndex(l.Text, -1) {
 			options := l.Text[loc[0]:loc[1]]
 			if pgrepExcludesSelf(options) || inComment(l.Text, loc[0]) {
 				continue
 			}
-			runs, wrapped, end := pgrepRuns(l.Text, loc[0])
+			if spans == nil {
+				spans = quotedSpans(l.Text)
+			}
+			runs, wrapped, end := pgrepRuns(l.Text, spans, loc[0])
 			if !runs {
 				continue
 			}
@@ -383,9 +391,9 @@ func wrappedHeredocPgreps(lines []string, text string) []int {
 // carry the pattern. The script runs what stands outside quotes, in a $( ) of
 // a double-quoted string, in trap and in eval. The command goes no further
 // than end, where the string it stands in closes.
-func pgrepRuns(text string, offset int) (runs, wrapped bool, end int) {
+func pgrepRuns(text string, spans []quotedSpan, offset int) (runs, wrapped bool, end int) {
 	runs, end = true, len(text)
-	for _, sp := range quotedSpans(text) {
+	for _, sp := range spans {
 		if sp.open >= offset || offset >= sp.close || substitutes(text[sp.open:offset]) {
 			continue
 		}
@@ -514,12 +522,31 @@ func pgrepExcludesSelf(options string) bool {
 // userShell is su or runuser before the script of its -c.
 var userShell = regexp.MustCompile(`\b(?:su|runuser)\s[^;|&]*-\w*c\s+$`)
 
+// groupStart is what opens a group before its first command: stop() {,
+// function stop {, case ... in, a pattern of it, ( and {.
+var groupStart = regexp.MustCompile(`^\s*(?:case\s.*?\sin\s|function\s+[^\s(]+\s*(?:\(\s*\)\s*)?[{(]|[^\s()]+\s*\(\s*\)\s*[{(]|[^\s()"'$]+\)|[({])\s*`)
+
+// commandInGroup is invokedCommand that looks into a group still open where
+// prefix ends, and past the pipes of it.
+func commandInGroup(prefix string) string {
+	segs := flatSegments(openCommand(prefix))
+	elements := pipeElements(segs[len(segs)-1].Text)
+	last := elements[len(elements)-1]
+	for {
+		loc := groupStart.FindStringIndex(last)
+		if loc == nil {
+			return commandWord(last)
+		}
+		last = last[loc[1]:]
+	}
+}
+
 // runsScript reports a quoted string at open that is the script of bash -c,
 // sh -c, su -c or a remote runner.
 func runsScript(text string, open int) bool {
 	prefix := text[strings.LastIndexByte(text[:open], '\n')+1 : open]
 	_, local := cShellBefore(prefix)
-	return local || userShell.MatchString(prefix) || remoteRunner.MatchString(invokedCommand(prefix))
+	return local || userShell.MatchString(prefix) || remoteRunner.MatchString(path.Base(commandInGroup(prefix)))
 }
 
 // heredocCapture is a heredoc read into a variable by name=$(cat <<TAG: the
