@@ -72,7 +72,7 @@ func TestGitIndexModesRunsGitOncePerIndexState(t *testing.T) {
 func TestGitIndexModesFollowTheIndexOfTheWorktree(t *testing.T) {
 	base := t.TempDir()
 	own := filepath.Join(base, "main/.git/worktrees/side")
-	writeTree(t, base, map[string]string{
+	testtree.Write(t, base, map[string]string{
 		"main/.git/HEAD": "ref: refs/heads/main\n", "main/.git/objects/.keep": "", "main/.git/refs/.keep": "",
 		"main/.git/index":                    "main",
 		"main/.git/worktrees/side/HEAD":      "ref: refs/heads/side\n",

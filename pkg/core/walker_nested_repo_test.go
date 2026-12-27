@@ -144,13 +144,13 @@ func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
 func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 	markers := map[string]func(t *testing.T, marker string){
 		"directory without HEAD": func(t *testing.T, marker string) {
-			writeTree(t, marker, map[string]string{"hooks/pre-commit": "#!/bin/sh\n"})
+			testtree.Write(t, marker, map[string]string{"hooks/pre-commit": "#!/bin/sh\n"})
 		},
 		"directory with a damaged HEAD": func(t *testing.T, marker string) {
-			writeTree(t, marker, map[string]string{"HEAD": "garbage\n", "objects/.keep": "", "refs/.keep": ""})
+			testtree.Write(t, marker, map[string]string{"HEAD": "garbage\n", "objects/.keep": "", "refs/.keep": ""})
 		},
 		"directory without refs": func(t *testing.T, marker string) {
-			writeTree(t, marker, map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/.keep": ""})
+			testtree.Write(t, marker, map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/.keep": ""})
 		},
 		"empty directory": func(t *testing.T, marker string) {
 			if err := os.Mkdir(marker, 0o755); err != nil {
@@ -176,7 +176,7 @@ func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 				".git/info/exclude": "/project/private.go\n", ".gitignore": "/project/ignored.go\n",
 				"project/main.go": "package main\n", "project/private.go": "package main\n", "project/ignored.go": "package main\n",
 			}
-			writeTree(t, outer, files)
+			testtree.Write(t, outer, files)
 			project := filepath.Join(outer, "project")
 			mark(t, filepath.Join(project, ".git"))
 			if root, err := findGitRepoRoot(project); err != nil || root != outer {
@@ -187,7 +187,7 @@ func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 			}
 
 			alone := t.TempDir()
-			writeTree(t, alone, map[string]string{"main.go": "package main\n"})
+			testtree.Write(t, alone, map[string]string{"main.go": "package main\n"})
 			mark(t, filepath.Join(alone, ".git"))
 			if got := walkedPaths(t, NewWalker(alone, DefaultConfig())); got != "main.go" {
 				t.Errorf("outside a repository walked %s, want main.go", got)
@@ -199,7 +199,7 @@ func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{".git": "garbage\n", "main.go": "package main\n"})
+	testtree.Write(t, root, map[string]string{".git": "garbage\n", "main.go": "package main\n"})
 	if _, err := ReadRepository(root); !errors.Is(err, ErrDamagedRepository) {
 		t.Errorf("a damaged .git file gives %v", err)
 	}
@@ -212,7 +212,7 @@ func TestProjectWithGitMarkerThatIsNoRepository(t *testing.T) {
 // of the repository, written from the top, say nothing about paths below it.
 func TestExcludeOfRepositoryBehindLinkIntoItsMiddle(t *testing.T) {
 	base := t.TempDir()
-	writeTree(t, filepath.Join(base, "repo"), map[string]string{
+	testtree.Write(t, filepath.Join(base, "repo"), map[string]string{
 		".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": "",
 		".git/info/exclude": "/main.go\n", "sub/main.go": "package main\n",
 	})
