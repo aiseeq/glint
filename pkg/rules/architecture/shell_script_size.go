@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 )
@@ -264,7 +266,11 @@ func gitSaid(err error, texts ...string) bool {
 // failure carries git's own words.
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"--no-replace-objects", "-C", dir}, args...)...)
-	cmd.Env = append(repositoryNeutralEnv(os.Environ()), "LC_ALL=C")
+	env, err := repositoryNeutralEnv(os.Environ())
+	if err != nil {
+		return "", err
+	}
+	cmd.Env = append(env, "LC_ALL=C")
 	out, err := cmd.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -276,22 +282,18 @@ func gitOutput(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// repositoryNeutralEnv drops the variables a hook may have set for its own
-// repository that change what HEAD:path or the diff against HEAD reads, so git
-// finds the repository from the script's directory. The other local ones of
-// `git rev-parse --local-env-vars` (prefix, config, alternates) leave them as
-// they are.
-func repositoryNeutralEnv(env []string) []string {
-	kept := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE":
-			continue
-		}
-		kept = append(kept, entry)
+// repositoryNeutralEnv drops the variables that bind git to a repository, as a
+// hook sets them for its own. The settings of the command line stay:
+// safe.directory among them lets git read the repository of another owner.
+func repositoryNeutralEnv(env []string) ([]string, error) {
+	names, err := gitroot.LocalEnvVars()
+	if err != nil {
+		return nil, fmt.Errorf("find the variables of another repository: %w", err)
 	}
-	return kept
+	names = slices.DeleteFunc(names, func(name string) bool {
+		return name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS"
+	})
+	return gitroot.Without(env, names), nil
 }
 
 // sizeText prints a byte count in kilobytes rounded up to a tenth, trailing

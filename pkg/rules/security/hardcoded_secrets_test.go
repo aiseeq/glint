@@ -284,6 +284,167 @@ func TestHardcodedSecretsScansSecuritySensitiveLocations(t *testing.T) {
 	}
 }
 
+func TestHardcodedSecretsStripePrefixes(t *testing.T) {
+	for _, prefix := range []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"} {
+		ctx := core.NewFileContext("/src/config.sh", "/src", []byte("KEY="+prefix+"1234567890abcdefghijkl"), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, prefix) {
+			assert.Equal(t, "Stripe secret key detected", violations[0].Message, prefix)
+		}
+	}
+}
+
+// Text that only starts like a key of a known kind is none.
+func TestHardcodedSecretsIgnoresTextWithKeyPrefix(t *testing.T) {
+	for _, text := range []string{
+		"AKIA prefix", "sk_test_ keys", "rk_live_short", "ghp_ and github_pat_ tokens", "sk-ant-", "sk-proj-demo",
+		"sk-button-primary-hover-state", "xoxb-token", "at 12:30:45 123456789:short", "AIza...", "GOCSPX-", "re_render", "glpat-", "eyJ.eyJ",
+	} {
+		ctx := core.NewFileContext("/src/notes.sh", "/src", []byte("echo "+text), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), text)
+	}
+}
+
+// keyBody is the random part of a made-up key.
+func keyBody(length int) string {
+	return strings.Repeat("a1B2c3D4e5", length/10+1)[:length]
+}
+
+func TestHardcodedSecretsUsesSecretmaskKinds(t *testing.T) {
+	keys := map[string]string{
+		"aws_key":             strings.Join([]string{"AK", "IA", "1234567890ABCDEF"}, ""),
+		"stripe_key":          strings.Join([]string{"sk_test_", "1234567890abcdefghijkl"}, ""),
+		"github":              strings.Join([]string{"ghp_", keyBody(36)}, ""),
+		"anthropic":           strings.Join([]string{"sk-ant-", keyBody(40)}, ""),
+		"openai":              strings.Join([]string{"sk-proj-", keyBody(40)}, ""),
+		"slack":               strings.Join([]string{"xoxb-12345-", keyBody(20)}, ""),
+		"telegram":            "123456789:" + keyBody(35),
+		"google":              strings.Join([]string{"AIza", keyBody(35)}, ""),
+		"google_oauth_secret": strings.Join([]string{"GOCSPX-", keyBody(20)}, ""),
+		"resend_key":          strings.Join([]string{"re_", keyBody(20)}, ""),
+		"jwt":                 strings.Join([]string{"eyJ", keyBody(18), ".eyJ", keyBody(18), ".", keyBody(18)}, ""),
+		"gitlab":              strings.Join([]string{"glpat-", keyBody(20)}, ""),
+	}
+	inTests := map[string]bool{"jwt": false} // a token of a fixture
+	for pattern, key := range keys {
+		t.Run(pattern, func(t *testing.T) {
+			ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
+			violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+			if assert.Len(t, violations, 1) {
+				assert.Equal(t, pattern, violations[0].Context["pattern"])
+				assert.Regexp(t, `^[A-Z][A-Za-z0-9 ]+ detected( in source code)?$`, violations[0].Message)
+			}
+			want, listed := inTests[pattern]
+			ctx = core.NewFileContext("/src/config_test.go", "/src", []byte("package config\n\nconst value = \""+key+"\"\n"), core.DefaultConfig())
+			assert.Equal(t, want || !listed, len(NewHardcodedSecretsRule().AnalyzeFile(ctx)) == 1, "in a test file")
+		})
+	}
+}
+
+// Keys side by side share the character between them: none may reach the output.
+func TestHardcodedSecretsMasksKeysSideBySide(t *testing.T) {
+	first, second, third := "123456789:"+keyBody(35), "987654321:Z"+keyBody(34), "555555555:Y"+keyBody(34)
+	for _, file := range []string{"config.go", "config.sh", ".env.example"} {
+		code := "BOTS=\"" + first + "," + second + "," + third + "\""
+		if file == "config.go" {
+			code = "package config\n\nvar " + code
+		}
+		ctx := core.NewFileContext("/src/"+file, "/src", []byte(code), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, file) {
+			for _, key := range []string{first, second, third} {
+				assert.NotContains(t, violations[0].Code, key[10:], file)
+			}
+		}
+	}
+}
+
+// The line of a finding holds no other secret either, whatever finding it is.
+func TestHardcodedSecretsMasksTheWholeLine(t *testing.T) {
+	github := "ghp_" + keyBody(36)
+	for name, tt := range map[string]struct {
+		file, code string
+		hidden     []string
+	}{
+		"key on one line":            {"a.ts", `const K = "-----BEGIN RSA PRIVATE KEY-----\nMIIEabc123` + keyBody(150) + `";`, []string{"MIIEabc123"}},
+		"key on one line to its end": {"a.ts", `const K = "-----BEGIN PRIVATE KEY-----\nMIIEabc123` + keyBody(150) + `\n-----END PRIVATE KEY-----"; use(K)`, []string{"MIIEabc123"}},
+		"two URLs":                   {"a.sh", "A=postgres://u:Zk39fjs8Dk2@h B=postgres://u:Qw81mnb7Vc4@h2", []string{"Zk39fjs8Dk2", "Qw81mnb7Vc4"}},
+		"other quote inside":         {"a.ts", `const password = "ab12'cdEF34ghIJ56kl78", next = 1`, []string{"ab12", "cdEF34"}},
+		"escaped quote inside":       {"a.ts", `const password = "ab12\"cdEF34ghIJ56kl78"`, []string{"ab12", "cdEF34"}},
+		"URL password with @":        {"a.sh", "A=postgres://u:Zk39fjs8@Dk2Qw81mm@h/db", []string{"Zk39fjs8", "Dk2Qw81mm"}},
+		"URL and a key":              {"a.sh", "A=postgres://u:Zk39fjs8Dk2@h B=" + github, []string{"Zk39fjs8Dk2", github}},
+		"default and an example": {"a.go", "package a\n\ntype C struct {\n\tPassword string `default:\"Zk39fjs8Dk2\" example:\"Zk39fjs8Dk2\"`\n}",
+			[]string{"Zk39fjs8Dk2"}},
+		"default with a quote": {"a.go", "package a\n\ntype C struct {\n\tPassword string `default:\"Zk39\\\"fjs8Dk2\"`\n}", []string{"Zk39", "fjs8Dk2"}},
+		"defaults of two fields": {"a.go", "package a\n\ntype C struct { Password string `default:\"Zk39fjs8Dk2\"`; Secret string `default:\"Qw81mnb7Vc4\"` }",
+			[]string{"Zk39fjs8Dk2", "Qw81mnb7Vc4"}},
+	} {
+		ctx := core.NewFileContext("/src/"+tt.file, "/src", []byte(tt.code), core.DefaultConfig())
+		if strings.HasSuffix(tt.file, ".go") {
+			ctx = rulestest.InMemoryFileContext(t, "/src/"+tt.file, tt.code)
+		}
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		assert.NotEmpty(t, violations, name)
+		for _, v := range violations {
+			for _, secret := range tt.hidden {
+				assert.NotContains(t, v.Code, secret, name)
+			}
+		}
+	}
+}
+
+// A placeholder hides no key beside it, and only a key of a known kind is one:
+// a password is judged by the text around it otherwise.
+func TestHardcodedSecretsFindsKeysBesidePlaceholders(t *testing.T) {
+	stub := "123456789:" + strings.Repeat("x", 35)
+	for _, code := range []string{
+		`BOTS="` + stub + "," + stub + ",987654321:" + keyBody(35) + `"`,
+		`BOTS="` + stub + " 987654321:" + keyBody(35) + `"`,
+		`const env = ["PGPASSWORD=Zk39fjs8Dk2ls0aQ","PGHOST=db.your-company.com"];`,
+		"PGPASSWORD=Tell-your-friends-9Kx2 psql",
+	} {
+		ctx := core.NewFileContext("/src/config.ts", "/src", []byte(code), core.DefaultConfig())
+		assert.Len(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), 1, code)
+	}
+}
+
+// A key written to be replaced is no secret, whatever its kind.
+func TestHardcodedSecretsIgnoresStubKeys(t *testing.T) {
+	for _, stub := range []string{
+		"ghp_" + strings.Repeat("x", 36), "sk_test_" + strings.Repeat("x", 24), "sk-ant-api03-your-key-goes-here-" + strings.Repeat("0", 11),
+		"123456789:" + strings.Repeat("A", 35),
+	} {
+		ctx := core.NewFileContext("/src/config.sh", "/src", []byte("KEY="+stub), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), stub)
+		ctx = core.NewFileContext("/src/config.ts", "/src", []byte(`const key = "`+stub+`"`), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), stub)
+	}
+}
+
+func TestHardcodedSecretsRejectsOrdinaryKindPrefixes(t *testing.T) {
+	for _, value := range []string{
+		"ghp_release_notes", "sk-ant-documentation", "sk-proj-documentation",
+		"xoxb-12345-build-42", "123456789:release_notes", "AIzaProjectName",
+		"glpat-release_notes", "sk_test_projectName",
+	} {
+		ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+value), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), value)
+	}
+}
+
+func TestHardcodedSecretsFindsEveryStripePrefix(t *testing.T) {
+	for _, prefix := range []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"} {
+		key := prefix + keyBody(20)
+		ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, prefix) {
+			assert.Equal(t, "stripe_key", violations[0].Context["pattern"])
+		}
+		ctx = core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+prefix+"release_notes"), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), prefix)
+	}
+}
+
 func TestHardcodedSecretsAllowsExplicitPlaceholders(t *testing.T) {
 	rule := NewHardcodedSecretsRule()
 	code := `package config

@@ -1,15 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/glint/pkg/core"
 )
 
@@ -83,14 +84,6 @@ func ensureRunJournalDirectory(path, operation string) error {
 	return nil
 }
 
-func openRunJournalLock(path, operation string) (*os.File, error) {
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("%s: open run journal lock: %w", operation, err)
-	}
-	return lock, nil
-}
-
 func appendRunJournal(entry runJournalEntry) (retErr error) {
 	if entry.Project == "" {
 		entry.Project = journalProject(entry.Root)
@@ -117,25 +110,11 @@ func appendRunJournal(entry runJournalEntry) (retErr error) {
 	if err := ensureRunJournalDirectory(path, "append"); err != nil {
 		return err
 	}
-	lock, err := openRunJournalLock(path, "append")
+	lock, err := filelock.Lock(context.Background(), path+".lock", filelock.Exclusive)
 	if err != nil {
-		return err
-	}
-	locked := false
-	defer func() {
-		if locked {
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("unlock run journal: %w", err))
-			}
-		}
-		if err := lock.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("close run journal lock: %w", err))
-		}
-	}()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock run journal: %w", err)
 	}
-	locked = true
+	defer filelock.Unlock(lock)
 
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

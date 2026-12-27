@@ -1,11 +1,11 @@
 package shellrules
 
 import (
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"mvdan.cc/sh/v3/syntax"
@@ -538,214 +538,17 @@ func commandLookup(args []*syntax.Word) bool {
 func wrappedCommand(args []*syntax.Word) string {
 	words := make([]string, len(args))
 	for i, arg := range args {
-		words[i] = wordLit(arg)
-		if words[i] == "" {
+		if value, ok := shellcmd.WordValue(arg); ok {
+			words[i] = value
+		} else {
 			words[i] = assignmentPrefix(arg)
 		}
 	}
-	i := 0
-	for i < len(words) {
-		next, wrapped := skipCommandWrapper(words, i)
-		if !wrapped {
-			if strings.HasPrefix(words[i], "-") {
-				return words[i]
-			}
-			return commandWord(words[i])
-		}
-		i = next
+	i, _ := shellcmd.Unwrap(words)
+	if i >= len(words) {
+		return ""
 	}
-	return ""
-}
-
-func skipCommandWrapper(words []string, i int) (int, bool) {
-	switch words[i] {
-	case "command":
-		if commandLooksUp(words, i) {
-			return i, false
-		}
-		return skipSimpleWrapper(words, i), true
-	case "timeout":
-		return skipTimedWrapper(words, i, timeoutOptionTakesValue, true), true
-	case "nice":
-		return skipTimedWrapper(words, i, niceOptionTakesValue, false), true
-	case "sudo":
-		next, runs := skipSudoWrapper(words, i)
-		if !runs {
-			return i, false
-		}
-		return next, true
-	case "env":
-		return skipEnvWrapper(words, i), true
-	default:
-		return i, false
-	}
-}
-
-func timeoutOptionTakesValue(option string) bool {
-	return option == "-k" || option == "--kill-after" || option == "-s" || option == "--signal"
-}
-
-func niceOptionTakesValue(option string) bool {
-	return option == "-n" || option == "--adjustment"
-}
-
-// optionWords tells how many words an option takes with its value: -u root
-// and the cluster -nu root take two, -sKILL, --user=root and -n take one.
-// A cluster ends at a digit, as in nice -5.
-func optionWords(option string, takesValue func(string) bool) int {
-	if takesValue(option) {
-		return 2
-	}
-	if strings.HasPrefix(option, "--") {
-		return 1
-	}
-	for k := 1; k < len(option); k++ {
-		c := option[k]
-		if c >= '0' && c <= '9' {
-			return 1
-		}
-		if takesValue("-" + string(c)) {
-			if k == len(option)-1 {
-				return 2
-			}
-			return 1
-		}
-	}
-	return 1
-}
-
-// skipTimedWrapper skips the options of timeout or nice and the duration of
-// timeout, which follows its options even after --.
-func skipTimedWrapper(words []string, i int, takesValue func(string) bool, duration bool) int {
-	i++
-	for i < len(words) {
-		option := words[i]
-		if option == "--" {
-			i++
-			break
-		}
-		if !strings.HasPrefix(option, "-") {
-			break
-		}
-		if wrapperDuration.MatchString(option) {
-			i++ // nice -5
-			continue
-		}
-		i += optionWords(option, takesValue)
-	}
-	// timeout takes one duration (5, 1.5, 30s, 2m), then the command; a word
-	// after nice's options is the command.
-	if duration && i < len(words) && wrapperDuration.MatchString(words[i]) {
-		i++
-	}
-	return i
-}
-
-// commandLooksUp tells command -v and command -V, which print what a name
-// is and run nothing, from command NAME, which runs it.
-func commandLooksUp(words []string, i int) bool {
-	for _, option := range words[i+1:] {
-		if option == "--" || !strings.HasPrefix(option, "-") {
-			return false
-		}
-		if strings.ContainsAny(option, "vV") {
-			return true
-		}
-	}
-	return false
-}
-
-func skipSimpleWrapper(words []string, i int) int {
-	i++
-	for i < len(words) && strings.HasPrefix(words[i], "-") && words[i] != "--" {
-		i++
-	}
-	if i < len(words) && words[i] == "--" {
-		i++
-	}
-	return i
-}
-
-// skipSudoWrapper skips the options of sudo and the assignments of the
-// environment it gives the command. It tells false for -l and -e, with which
-// sudo lists or edits and runs no command.
-func skipSudoWrapper(words []string, i int) (int, bool) {
-	i++
-	for i < len(words) {
-		option := words[i]
-		switch {
-		case option == "--":
-			return i + 1, true // the command, even FOO=1, follows
-		case sudoAssignment(option) && words[i-1] != "--":
-			i++ // sudo takes no VAR=value after a word --, even an option value
-		case strings.HasPrefix(option, "-"):
-			if sudoRunsNothing(option) {
-				return i, false
-			}
-			i += optionWords(option, sudoOptionTakesValue)
-		default:
-			return i, true
-		}
-	}
-	return i, true
-}
-
-// sudoRunsNothing tells -l, -e and their long forms, alone or in a cluster of
-// short options before any option with a value.
-func sudoRunsNothing(option string) bool {
-	if option == "--list" || option == "--edit" {
-		return true
-	}
-	if strings.HasPrefix(option, "--") {
-		return false
-	}
-	for k := 1; k < len(option); k++ {
-		c := option[k]
-		if c == 'l' || c == 'e' || !strings.ContainsRune(sudoShortOptions, rune(c)) {
-			return true // sudo lists, edits or stops at an option it does not know
-		}
-		if sudoOptionTakesValue("-" + string(c)) {
-			return false
-		}
-	}
-	return false
-}
-
-// sudoShortOptions are the letters of the short options of sudo 1.9.
-const sudoShortOptions = "AbBCDEegHhiKklNnPpRrSsTtUuVv"
-
-var wrapperDuration = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)[smhd]?$`)
-
-func sudoOptionTakesValue(option string) bool {
-	switch option {
-	case "-u", "-g", "-h", "-C", "-T", "-p", "-R", "-D", "-r", "-t", "-U",
-		"--user", "--group", "--host", "--close-from", "--command-timeout", "--prompt",
-		"--chroot", "--chdir", "--role", "--type", "--other-user":
-		return true
-	default:
-		return false
-	}
-}
-
-// skipEnvWrapper skips the options of env, its --, and the assignments after
-// them: the next word is the command, even -- after an assignment.
-func skipEnvWrapper(words []string, i int) int {
-	i++
-	for i < len(words) && strings.HasPrefix(words[i], "-") {
-		if words[i] == "--" {
-			i++
-			break
-		}
-		i += optionWords(words[i], envOptionTakesValue)
-	}
-	for i < len(words) && wordIsAssignment(words[i]) {
-		i++
-	}
-	return i
-}
-
-func envOptionTakesValue(option string) bool {
-	return option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"
+	return commandWord(words[i])
 }
 
 // wordIsAssignment tells a word that env and sudo take for an assignment of
@@ -753,13 +556,6 @@ func envOptionTakesValue(option string) bool {
 // ('A=1') or with a name shell would not take (FOO-BAR=1) too.
 func wordIsAssignment(word string) bool {
 	return !strings.HasPrefix(strings.TrimLeft(word, `"'`), "-") && strings.Contains(word, "=")
-}
-
-// sudoAssignment tells a word that sudo takes for an assignment: one with =
-// that starts, past its quotes, with neither /, as a command path, nor =.
-func sudoAssignment(word string) bool {
-	bare := strings.TrimLeft(word, `"'`)
-	return wordIsAssignment(word) && !strings.HasPrefix(bare, "/") && !strings.HasPrefix(bare, "=")
 }
 
 // assignmentPrefix returns the literal start up to = of an assignment whose
@@ -840,7 +636,7 @@ func eachEmptyTestWord(node syntax.Node, visit func(*syntax.Word)) {
 }
 
 func literalEmptyWord(word *syntax.Word) bool {
-	value, ok := wordValue(word)
+	value, ok := shellcmd.WordValue(word)
 	return ok && value == ""
 }
 
@@ -880,6 +676,6 @@ func nonEmptyDefault(param *syntax.ParamExp) bool {
 	if param.Exp == nil || param.Exp.Op != syntax.DefaultUnset && param.Exp.Op != syntax.DefaultUnsetOrNull || param.Exp.Word == nil {
 		return false
 	}
-	value, ok := wordValue(param.Exp.Word)
+	value, ok := shellcmd.WordValue(param.Exp.Word)
 	return ok && value != ""
 }

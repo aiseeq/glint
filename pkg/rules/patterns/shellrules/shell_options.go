@@ -2,9 +2,12 @@ package shellrules
 
 import (
 	"errors"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"mvdan.cc/sh/v3/syntax"
@@ -100,7 +103,7 @@ func callOptionChanges(call *syntax.CallExpr) []optionChange {
 	}
 	words := make([]string, 0, len(args)-1)
 	for _, arg := range args[1:] {
-		value, ok := wordValue(arg)
+		value, ok := shellcmd.WordValue(arg)
 		if !ok {
 			break
 		}
@@ -115,16 +118,16 @@ func callOptionChanges(call *syntax.CallExpr) []optionChange {
 // textTurnsErrexitOn reports a command of a script held as text (the script
 // of ssh, of sh -c) that is set turning errexit on.
 func textTurnsErrexitOn(text string) bool {
-	fields := strings.Fields(patternkit.WithoutComment(text))
-	for len(fields) > 0 && (fields[0] == "builtin" || fields[0] == "command") {
-		fields = fields[1:]
-	}
+	fields := dropBuiltinPrefix(strings.Fields(patternkit.WithoutComment(text)), func(word string) string { return word })
 	if len(fields) == 0 || strings.Trim(fields[0], `"'`) != "set" {
 		return false
 	}
 	on, _ := optionChangesTurn(setOptionChanges(fields[1:]), "errexit")
 	return on
 }
+
+// envSplit is the option of env that splits its argument: -S, -iS, -vS.
+var envSplit = regexp.MustCompile(`^-[iv0]*S$`)
 
 // shebangOptionChanges returns the options of the interpreter named by the
 // first line of a script: #!/bin/bash -e, #!/usr/bin/env -S bash -euo pipefail.
@@ -134,11 +137,13 @@ func shebangOptionChanges(first string) []optionChange {
 		return nil
 	}
 	fields := strings.Fields(rest)
-	if len(fields) > 0 && (fields[0] == "env" || strings.HasSuffix(fields[0], "/env")) {
-		fields = fields[1:]
-		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
-			fields = fields[1:]
-		}
+	// The kernel gives env the rest of the line as one word, and -S makes it
+	// split the word: here it is split already. Unwrap takes env -S for a
+	// script and stops at it.
+	fields = slices.DeleteFunc(fields, envSplit.MatchString)
+	if len(fields) > 0 {
+		start, _ := shellcmd.Unwrap(fields)
+		fields = fields[start:]
 	}
 	if len(fields) < 2 {
 		return nil

@@ -144,13 +144,25 @@ type tsFileFacts struct {
 	functions map[string]int
 	extended  map[string]int
 	ownDate   bool
+	// declared are the names of tsBuiltins the file declares or imports. What
+	// ownDate doubts, as a cast to Date, is no declaration.
+	declared map[string]bool
+}
+
+// tsBuiltins are the names of the language a copy may read, unless its file
+// has a name like that of its own.
+var tsBuiltins = map[string]bool{"String": true, "Number": true, "Date": true}
+
+// ownConversion reports that String or Number is a name of the file's own.
+func (f *tsFileFacts) ownConversion() bool {
+	return f.declared["String"] || f.declared["Number"]
 }
 
 func (s *tsSource) fileFacts() *tsFileFacts {
 	if s.facts != nil {
 		return s.facts
 	}
-	facts := &tsFileFacts{top: make([]bool, len(s.toks)), certain: !s.oddSpace, functions: make(map[string]int), extended: make(map[string]int)}
+	facts := &tsFileFacts{top: make([]bool, len(s.toks)), certain: !s.oddSpace, functions: make(map[string]int), extended: make(map[string]int), declared: make(map[string]bool)}
 	inside := -1
 	for i, tok := range s.toks {
 		if i > inside {
@@ -170,6 +182,9 @@ func (s *tsSource) fileFacts() *tsFileFacts {
 			facts.ownDate = facts.ownDate || hasDateDeclaration(tok.text)
 		}
 	}
+	for _, i := range s.decls {
+		facts.declare(s.text(i))
+	}
 	s.facts = facts
 	return facts
 }
@@ -185,6 +200,14 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 	if prev == "." || prev == "?." {
 		return
 	}
+	if name == "import" {
+		for j := i + 1; j < len(s.toks) && s.text(j) != "from" && s.text(j) != ";" && s.text(j) != "("; j++ {
+			facts.declare(s.text(j))
+		}
+	}
+	if tsDeclares[prev] {
+		facts.declare(name)
+	}
 	switch {
 	case prev == "function":
 		facts.functions[name]++
@@ -193,6 +216,15 @@ func (s *tsSource) nameFacts(facts *tsFileFacts, i int) {
 	}
 	if name == "Date" && next != "." && next != "(" && !tsTypeUseBefore[prev] {
 		facts.ownDate = true
+	}
+}
+
+// tsDeclares are the tokens before the name they declare.
+var tsDeclares = map[string]bool{"function": true, "class": true, "enum": true, "namespace": true, "module": true, "type": true, "interface": true}
+
+func (f *tsFileFacts) declare(name string) {
+	if tsBuiltins[name] {
+		f.declared[name] = true
 	}
 }
 
@@ -229,24 +261,16 @@ func (s *tsSource) oneReturnKey(f tsFunc) string {
 	if !ok {
 		return ""
 	}
-	for i := first + 1; i < end; i++ {
-		tok := s.toks[i]
-		place, isParam := places[tok.text]
-		switch {
-		case tok.kind == tsNumber || tok.kind == tsString:
-		case tok.kind == tsIdent && (s.text(i-1) == "." || s.text(i-1) == "?."):
-		case isParam:
-			parts = append(parts, place)
-			continue
-		case tok.text == "!" && tok.line != s.toks[i-1].line:
-			// A line end makes a! of one function and a; !b of the other.
-			return ""
-		case !tsExpressionTokens[tok.text]:
-			return ""
-		}
-		parts = append(parts, tok.text)
+	names := make(map[string][]string, len(places))
+	for name, place := range places {
+		names[name] = []string{place}
 	}
-	return strings.Join(parts, "\x00")
+	printer := tsExpressionPrinter{src: s, names: names}
+	value, ok := printer.print(first+1, end)
+	if !ok {
+		return ""
+	}
+	return strings.Join(append(parts, value...), "\x00")
 }
 
 // plainDeclaration reports that f is declared at the top level of its file,
@@ -338,21 +362,15 @@ func (s *tsSource) dateFunctionResult(f tsFunc) bool {
 	return !s.fileFacts().ownDate && close >= 0 && end == close+3 && s.text(close+1) == ":" && s.text(close+2) == "Date"
 }
 
-func tsDateFunctions(functions []libraryMatch, ambiguous map[string]bool) map[string]bool {
-	out := make(map[string]bool)
-	for _, fn := range functions {
-		if !fn.peer && !ambiguous[fn.packageName] {
-			out[fn.packageName+"\x00"+fn.name] = true
-		}
-	}
-	return out
-}
-
 func (l *tsLibrary) calendarExport() (libraryMatch, bool) {
 	var best libraryMatch
 	found := false
-	for key, fn := range l.inlineOne {
-		if fn.peer || !tsCalendarKey(key) {
+	for key := range l.inlineOne {
+		if !tsCalendarKey(key) {
+			continue
+		}
+		fn := l.inlineOne[key]
+		if fn.peer {
 			continue
 		}
 		if !found || libraryMatchLess(fn, best) {

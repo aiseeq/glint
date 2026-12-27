@@ -23,6 +23,12 @@ out=$(git ls-files '*.go' | xargs -r gofmt -l); test -z "$out" # want
 `)
 }
 
+func TestShellStatusOfPipeTailWrappedProducer(t *testing.T) {
+	shellWanted(t, "shell-status-of-pipe-tail", "wrapped.sh", `#!/bin/bash
+test -z "$(nohup git ls-files '*.go' | xargs -r gofmt -l)" # want
+`)
+}
+
 // The same shapes are no lost failure when the producer cannot fail as one
 // of the commands the rule knows, its errors are dropped on purpose, the
 // value is not tested for emptiness, or errexit with pipefail stops at the

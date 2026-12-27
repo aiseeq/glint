@@ -11,8 +11,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/aiseeq/glint/pkg/rules"
 )
@@ -128,6 +133,42 @@ func TestAppendRunJournalConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestRunJournalOperationsWaitForDirectFlock(t *testing.T) {
+	requireWaitsForLock := func(path string, run func() error) {
+		t.Helper()
+		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX))
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			t.Fatalf("operation passed a held file lock: %v", err)
+		case <-time.After(30 * time.Millisecond):
+		}
+		require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN))
+		require.NoError(t, lock.Close())
+		require.NoError(t, <-done)
+	}
+
+	root := permanentTestRoot(t)
+	appendPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	t.Setenv("GLINT_RUN_LOG", appendPath)
+	requireWaitsForLock(appendPath, func() error { return appendRunJournal(runJournalEntry{Root: root}) })
+
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	if err := os.WriteFile(statsPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GLINT_RUN_LOG", statsPath)
+	oldOutput := statsOutput
+	statsOutput = "json"
+	t.Cleanup(func() { statsOutput = oldOutput })
+	quiet := &cobra.Command{}
+	quiet.SetOut(io.Discard)
+	requireWaitsForLock(statsPath, func() error { return runStats(quiet, nil) })
+}
+
 func TestAppendRunJournalRotates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runs.jsonl")
 	t.Setenv("GLINT_RUN_LOG", path)
@@ -145,6 +186,7 @@ func TestAppendRunJournalRotates(t *testing.T) {
 	if _, err := os.Stat(path + ".1"); !os.IsNotExist(err) {
 		t.Fatalf("rotated source should be removed after fold: %v", err)
 	}
+	requirePrivateFile(t, filepath.Join(filepath.Dir(path), "runs-daily.jsonl"))
 	daily, err := os.ReadFile(filepath.Join(filepath.Dir(path), "runs-daily.jsonl"))
 	if err != nil || !strings.Contains(string(daily), `"rule-a":6`) {
 		t.Fatalf("daily journal = %q, %v", daily, err)
@@ -296,10 +338,16 @@ func permanentTestRoot(t *testing.T) string {
 			t.Error(err)
 		}
 	})
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(root, ".git"))
 	return root
+}
+
+// writeGitDir makes dir the least git takes for a repository.
+func writeGitDir(t *testing.T, dir string) {
+	t.Helper()
+	for name, content := range map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/.keep": "", "refs/.keep": ""} {
+		writeModuleFile(t, dir, name, content)
+	}
 }
 
 func TestStatsWindowReportsCoverageHoleAndFindings(t *testing.T) {
@@ -470,4 +518,13 @@ func TestFoldKeepsExactlyRetentionDays(t *testing.T) {
 	if len(data) != 1 {
 		t.Fatalf("want only the day %d days ago kept, got %d days", runJournalRetention-1, len(data))
 	}
+}
+
+// requirePrivateFile requires a file its owner alone reads: the cache and the
+// journal hold lines of private projects.
+func requirePrivateFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), path)
 }

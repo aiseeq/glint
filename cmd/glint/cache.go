@@ -20,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/toolcache"
@@ -871,17 +872,8 @@ func (c *resultCache) save() error {
 		if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
 			return fmt.Errorf("create result cache directory: %w", err)
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(c.path), tempCachePrefix+"*")
-		if err != nil {
-			return fmt.Errorf("create result cache: %w", err)
-		}
-		_, err = tmp.Write(buf.Bytes())
-		err = errors.Join(err, tmp.Close())
-		if err == nil {
-			err = os.Rename(tmp.Name(), c.path)
-		}
-		if err != nil {
-			return errors.Join(fmt.Errorf("write result cache: %w", err), os.Remove(tmp.Name()))
+		if err := atomicfile.Write(c.path, buf.Bytes(), 0o600); err != nil {
+			return fmt.Errorf("write result cache: %w", err)
 		}
 	}
 	projectChanged := project != nil && c.projectPath != "" && (c.previousProject == nil || !projectEntriesEqual(*project, *c.previousProject))
@@ -908,17 +900,8 @@ func writeProjectCache(path string, entry projectEntry) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create result cache directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), tempCachePrefix+"*")
-	if err != nil {
-		return fmt.Errorf("create project result cache: %w", err)
-	}
-	_, err = tmp.Write(buf.Bytes())
-	err = errors.Join(err, tmp.Close())
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		return errors.Join(fmt.Errorf("write project result cache: %w", err), os.Remove(tmp.Name()))
+	if err := atomicfile.Write(path, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write project result cache: %w", err)
 	}
 	now := time.Now()
 	if err := os.Chtimes(path, now, now); err != nil {
@@ -1150,7 +1133,7 @@ type cacheLimits struct {
 
 var defaultCacheLimits = cacheLimits{maxAge: 7 * 24 * time.Hour, grace: 10 * time.Minute, maxBytes: 1 << 30, foreignAge: 24 * time.Hour}
 
-// tempCachePrefix starts the temporary file a save writes before renaming it.
+// tempCachePrefix starts temporary result cache files left by earlier versions.
 const tempCachePrefix = ".results-"
 
 // pruneResultCaches bounds the cache directory: see pruneCacheEntries.
@@ -1160,6 +1143,15 @@ func pruneResultCaches(dir string, now time.Time, build string, limits cacheLimi
 		return fmt.Errorf("list result caches: %w", err)
 	}
 	return pruneCacheEntries(dir, entries, now, build, limits)
+}
+
+func isAtomicCacheTemp(name string) bool {
+	marker := strings.LastIndex(name, ".gob.tmp-")
+	if marker < 1 {
+		return false
+	}
+	random := name[marker+len(".gob.tmp-"):]
+	return random != "" && strings.Trim(random, "0123456789") == ""
 }
 
 // pruneCacheEntries removes the caches no run of this build can use — those
@@ -1183,7 +1175,8 @@ func pruneCacheEntries(dir string, entries []fs.DirEntry, now time.Time, build s
 	for _, entry := range entries {
 		name := entry.Name()
 		cache := filepath.Ext(name) == ".gob"
-		if entry.IsDir() || (!cache && !strings.HasPrefix(name, tempCachePrefix)) {
+		temporary := strings.HasPrefix(name, tempCachePrefix) || isAtomicCacheTemp(name)
+		if entry.IsDir() || (!cache && !temporary) {
 			continue
 		}
 		info, err := entry.Info()

@@ -322,3 +322,241 @@ func example(db *sql.DB) {
 		})
 	}
 }
+
+// A resource put into a field belongs to the owner of the field when Close of
+// the owner closes it.
+func TestSQLRowsCloseRule_OwnerStruct(t *testing.T) {
+	const head = `package sample
+
+import (
+	"database/sql"
+	"io"
+)
+
+var _ io.Closer
+
+`
+	handed := map[string]string{
+		"returned owner that closes it": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"owner without field names": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{rows}, nil
+}
+`,
+		"owner in a variable": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	r := &reader{f: rows}
+	return r, nil
+}
+`,
+		"owner in a declared variable": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	var r = &reader{f: rows}
+	return r, nil
+}
+`,
+		"owner in a named result": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (r *reader, err error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	r = &reader{f: rows}
+	return
+}
+`,
+		"owner closed here": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	r := &reader{f: rows}
+	defer r.Close()
+	return nil, nil
+}
+`,
+		"owner passed to a function that closes it": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func finish(c io.Closer) { _ = c.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	finish(&reader{f: rows})
+	return nil, nil
+}
+`,
+		"owner of an owner": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+type outer struct { in *reader }
+func (o outer) Close() error { return o.in.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return outer{in: &reader{f: rows}}, nil
+}
+`,
+		"closed through a variable": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { f := r.f; r.f = nil; return f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"closed by another method": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.stop() }
+func (r *reader) stop() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"closed by a function": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { finish(r.f); return nil }
+func finish(f *sql.Rows) { _ = f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"generic owner": `type reader[T any] struct { last T; f *sql.Rows }
+func (r *reader[T]) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader[int]{f: rows}, nil
+}
+`,
+	}
+	leaked := map[string]string{
+		"owner without Close": `type reader struct { f *sql.Rows }
+func open(db *sql.DB) (*reader, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"Close that leaves the field open": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return nil }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"Close of another field": `type reader struct { f, g *sql.Rows }
+func (r *reader) Close() error { return r.g.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"methods that call each other": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.stop() }
+func (r *reader) stop() error { return r.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return &reader{f: rows}, nil
+}
+`,
+		"owner that goes nowhere": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	_ = &reader{f: rows}
+	return nil, nil
+}
+`,
+		"owner in a variable that goes nowhere": `type reader struct { f *sql.Rows }
+func (r *reader) Close() error { return r.f.Close() }
+func open(db *sql.DB) (io.Closer, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	r := &reader{f: rows}
+	_ = r
+	return nil, nil
+}
+`,
+		"list of what nobody closes": `type reader struct { f *sql.Rows }
+func open(db *sql.DB) ([]any, error) {
+	rows, err := db.Query("SELECT 1")
+	if err != nil { return nil, err }
+	return []any{rows}, nil
+}
+`,
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{handed, leaked} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewSQLRowsCloseRule(), nil, cases)
+	for name := range cases {
+		_, leaks := leaked[name]
+		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}
+
+// Close of the rows themselves closes them, whatever it does inside.
+func TestSQLRowsCloseRule_OwnRowsType(t *testing.T) {
+	const head = `package sample
+
+type Rows struct{ cancel func() }
+
+func (r *Rows) Next() bool        { return false }
+func (r *Rows) Scan(...any) error { return nil }
+func (r *Rows) Err() error        { return nil }
+func (r *Rows) Close() error      { r.cancel(); return nil }
+
+func query() (*Rows, error) { return &Rows{}, nil }
+
+`
+	const use = `func use() (*page, error) {
+	rows, err := query()
+	if err != nil {
+		return nil, err
+	}
+`
+	handed := map[string]string{
+		"closed by a function": "type page struct{}\nfunc finish(r *Rows) { _ = r.Close() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"closed by a method":   "type page struct{}\nfunc (r *Rows) end() { _ = r.Close() }\nfunc finish(r *Rows) { r.end() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"closed by the owner":  "type page struct{ rows *Rows }\nfunc (p *page) Close() error { return p.rows.Close() }\n" + use + "\treturn &page{rows}, nil\n}\n",
+		"embedded":             "type page struct{ *Rows }\n" + use + "\treturn &page{rows}, nil\n}\n",
+	}
+	leaked := map[string]string{
+		"only read by a function": "type page struct{}\nfunc finish(r *Rows) { _ = r.Next() }\n" + use + "\tfinish(rows)\n\treturn nil, nil\n}\n",
+		"left open by the owner":  "type page struct{ rows *Rows }\nfunc (p *page) Close() error { return p.rows.Err() }\n" + use + "\treturn &page{rows}, nil\n}\n",
+	}
+	cases := make(map[string]map[string]string)
+	for _, group := range []map[string]string{handed, leaked} {
+		for name, code := range group {
+			cases[name] = map[string]string{"sample.go": head + code}
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewSQLRowsCloseRule(), nil, cases)
+	for name := range cases {
+		_, leaks := leaked[name]
+		assert.Len(t, found[name], map[bool]int{true: 1}[leaks], name)
+	}
+}

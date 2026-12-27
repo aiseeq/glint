@@ -52,12 +52,13 @@ echo "switched"
 // docker ps includes restarting containers, and its name filter matches
 // substrings, so grepping its output is not a running-state check.
 func TestDockerPSNameFilterAsRunningCheck(t *testing.T) {
-	assert.Equal(t, []string{"format.sh:1", "legacy.sh:1", "rollback.sh:1", "run.sh:1"}, patterntest.ShellFindings(t, "docker-ps-name-filter-as-running-check", map[string]string{
+	assert.Equal(t, []string{"format.sh:1", "legacy.sh:1", "legacy.sh:2", "rollback.sh:1", "run.sh:1"}, patterntest.ShellFindings(t, "docker-ps-name-filter-as-running-check", map[string]string{
 		"rollback.sh": `if ! docker ps --filter "name=$container_name" | grep -q "$container_name"; then
     docker start "$container_name"
 fi
 `,
 		"legacy.sh": `if docker ps | grep -q "$name"; then echo up; fi
+if sudo docker ps | grep -q "$name"; then echo up; fi
 `,
 		"format.sh": `if docker ps --format "{{.Names}}" | grep -q "$NAME"; then echo "Container $NAME is running"; fi
 `,
@@ -96,6 +97,8 @@ fi
 		"rm.sh": `if docker ps -q --filter "name=$c" | grep -q .; then log_info "removing"; docker rm -f "$c"; fi
 `,
 		"kill.sh": `if docker ps -q --filter "name=$c" | grep -q .; then docker kill "$c"; fi
+`,
+		"sudo.sh": `if sudo docker ps -q --filter "name=$c" | grep -q "$c"; then sudo docker stop "$c"; fi
 `,
 		"compose.sh": `if docker ps -q --filter "name=$c" | grep -q .; then log_info "down"; docker compose down; fi
 `,

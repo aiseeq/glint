@@ -467,6 +467,15 @@ cp report.txt report.txt.bak
 cp .env.example .env.example.bak
 `,
 	}))
+	assert.Empty(t, patterntest.ShellFindings(t, "secret-file-backup-left-beside-original", map[string]string{
+		"templates.sh": `cp credentials.json.example credentials.json.example.bak
+ENV_FILE=.env.dist
+cp "$ENV_FILE" "$ENV_FILE.bak"
+cp .env.production.example .env.production.example.bak
+ENV_FILE=.env.production.example
+cp "$ENV_FILE" "$ENV_FILE.bak"
+`,
+	}))
 }
 
 // The check compares the version with the literal the script itself set.

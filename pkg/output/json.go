@@ -108,7 +108,7 @@ func buildJSONSummary(violations core.ViolationList) JSONSummary {
 func buildJSONIssues(violations core.ViolationList) []JSONIssue {
 	items := make([]*core.Violation, len(violations))
 	copy(items, violations)
-	sort.Slice(items, func(i, k int) bool {
+	sort.SliceStable(items, func(i, k int) bool {
 		if items[i].File != items[k].File {
 			return items[i].File < items[k].File
 		}

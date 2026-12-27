@@ -178,6 +178,27 @@ sh -c "pkill -f $pattern"
 pkill -f worker-loop
 echo "$(cat worker.pid)" | xargs kill
 `)
+	// The options before -f, and the ones that keep the wrapper out.
+	shellWanted(t, "shell-pgrep-matches-own-wrapper", "options.sh", `#!/bin/bash
+sh -c 'pkill -9 -f worker-loop; true' # want
+sh -c 'pkill -u root -f worker-loop; true' # want
+sh -c 'pkill --signal=KILL --full worker-loop; true' # want
+su - app -c 'pkill -f worker-loop; true' # want
+stop() { ssh "$host" "pkill -f worker-loop"; } # want
+stop() { true; sudo ssh "$host" "pkill -f worker-loop"; } # want
+function stop { ssh "$host" "pkill -f worker-loop"; } # want
+stop-all() ( ssh "$host" "pkill -f worker-loop" ) # want
+  stop|--stop) exec ssh node 'pkill -f worker-loop; true' ;; # want
+case $1 in stop) ssh node 'pkill -f worker-loop; true';; esac # want
+( ssh node 'pkill -f worker-loop; true' ) & # want
+{ /usr/bin/ssh node 'pkill -f worker-loop; true'; } # want
+cat pids | ssh node 'pkill -f worker-loop; true' # want
+sh -c 'pgrep -A -f worker-loop'
+sh -c 'pgrep --ignore-ancestors -f worker-loop'
+sh -c 'pgrep --inverse -f worker-loop'
+sh -c 'pkill -x worker; rm -f worker-loop'
+sh -c 'pgrep -x worker | grep -f names'
+`)
 	rule, ok := rules.Get("shell-pgrep-matches-own-wrapper")
 	require.True(t, ok)
 	ctx := rulestest.TextFile(t, "stop-worker.sh", "pkill -f stop-worker\n")
@@ -187,11 +208,62 @@ echo "$(cat worker.pid)" | xargs kill
 	assert.Contains(t, violations[0].Suggestion, "pkill -x")
 }
 
+// Quotes alone make no wrapper: only the text a shell gets as its script
+// stands on a command line.
+func TestShellPkillInQuotesWithoutWrapper(t *testing.T) {
+	shellWanted(t, "shell-pgrep-matches-own-wrapper", "quotes.sh", `#!/bin/bash
+pids="$(pgrep -f worker-loop)"
+if [ -n "$(pgrep -f worker-loop)" ]; then echo up; fi
+old="`+"`pgrep -f worker-loop`"+`"
+bash -c "kill $(pgrep -f worker-loop)"
+bash -c "kill \$(pgrep -f worker-loop)" # want
+pids="$(ssh node 'pgrep -f worker-loop')" # want
+bash -c "echo $(date); pkill -f worker-loop" # want
+bash -c "kill `+"`pgrep -f worker-loop | head -1`"+`"
+bash -c "echo $(echo '$('); pkill -f worker-loop" # want
+bash -c 'pkill -f worker-loop' "$name" # want
+trap 'pkill -f worker-loop' EXIT
+trap 'pkill -f quotes.sh' EXIT # want
+self="$(pgrep -f quotes.sh)" # want
+eval 'pkill -f worker-loop'
+alias k='pkill -f worker-loop'
+ssh node ps aux | grep -v 'pgrep -f worker-loop'
+say) echo 'pkill -f worker-loop' ;;
+help() { echo 'pkill -f worker-loop'; }
+echo "run pkill -f worker-loop to stop"
+echo 'pkill -f quotes.sh stops this script'
+grep -q 'pgrep -f worker-loop' notes.txt
+true # ssh node 'pkill -f worker-loop'
+true # pkill -f quotes.sh
+cat <<EOF
+To stop: sh -c 'pkill -f worker-loop'
+EOF
+bash -c '
+  # pkill -f worker-loop
+  true'
+bash -c "
+  kill $(pgrep -f worker-loop)
+  true"
+`)
+	shellWanted(t, "shell-pgrep-matches-own-wrapper", "Makefile", `stop:
+	@echo "use pkill -f worker-loop"
+	ssh node 'pkill -f worker-loop' # want
+`)
+}
+
 func TestShellPkillMatchesOwnWrapperGoExec(t *testing.T) {
 	project := rulestest.Project(t, map[string]string{"main.go": `package main
 import "os/exec"
+var script string
 func main() {
 	exec.Command("sh", "-c", "pkill -f worker-loop")
+	exec.Command("/bin/bash", "-euo", "pipefail", "-c", "pkill -f worker-loop")
+	exec.Command("sh", "-c", "kill $(pgrep -f worker-loop)")
+	exec.Command("sh", "-c", "set -e\npkill -f worker-loop\npkill -f \"worker-loop\"")
+	exec.Command("sh", "-c", "echo \"a\"; pkill -f worker-loop")
+	exec.Command("sh", "-c", "echo \\\"; pkill -f worker-loop")
+	exec.Command("bash", "stop.sh", "-c", "pkill -f worker-loop")
+	exec.Command("bash", "-c", script, "pkill -f worker-loop")
 }
 `})
 	rule, ok := rules.Get("shell-pgrep-matches-own-wrapper")
@@ -202,7 +274,7 @@ func main() {
 	require.True(t, ok, "rule must inspect Go exec.Command shell scripts")
 	got, err := goRule.AnalyzeGoProject(project)
 	require.NoError(t, err)
-	require.Len(t, got, 1)
+	assert.Equal(t, []int{5, 6, 7, 8, 9, 10}, rulestest.ViolationLines(got))
 }
 
 // Repro from a real project: a server started in the background was stopped

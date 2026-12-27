@@ -3,6 +3,8 @@ package shellrules
 import (
 	"fmt"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 // A word with a command substitution, $(...) or backquotes, is one word even
@@ -11,9 +13,9 @@ import (
 // parse_args.c, takes no VAR=value after a word -- and runs that word.
 func TestShellWrapperSubstitutionWords(t *testing.T) {
 	for _, words := range [][]string{{"sudo", "--", "FOO=1", "curl"}, {"sudo", "--", "-n", "curl"}} {
-		next, runs := skipSudoWrapper(words, 0)
-		if next != 2 || !runs {
-			t.Errorf("skipSudoWrapper(%q) = (%d, %t), want (2, true)", words, next, runs)
+		next, via := shellcmd.Unwrap(words)
+		if next != 2 || len(via) != 1 || via[0] != "sudo" {
+			t.Errorf("shellcmd.Unwrap(%q) = (%d, %q), want (2, [sudo])", words, next, via)
 		}
 	}
 	shellWanted(t, "shell-failure-fallback-value", "wrap.sh", `#!/bin/bash

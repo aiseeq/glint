@@ -37,6 +37,9 @@ type inlineExprPendingSite struct {
 type inlineExprLocal struct {
 	rhs ast.Expr
 	lit *ast.FuncLit
+	// part is the method of time.Time that returns the variable where the
+	// declaration is year, month, day := t.Date(), and rhs its receiver.
+	part string
 }
 
 // inlineExprFunctionScan is what the sites of a function are checked
@@ -47,6 +50,10 @@ type inlineExprFunctionScan struct {
 	results   map[*ast.FuncLit][]types.Object
 	localDefs map[types.Object]inlineExprLocal
 	pending   []inlineExprPendingSite
+	// assigned are the values = gives to a local, and odd the variables
+	// something else writes.
+	assigned map[types.Object][]ast.Expr
+	odd      map[types.Object]bool
 }
 
 func (r *DuplicateFuncOfLibraryRule) inlineExprDuplicates(ctx *core.GoProjectContext, file *core.FileContext, info *types.Info, fd *ast.FuncDecl, lib *moduleLibrary) []*core.Violation {
@@ -63,14 +70,14 @@ func (r *DuplicateFuncOfLibraryRule) inlineExprDuplicates(ctx *core.GoProjectCon
 	sites := make([]inlineExprSite, 0, len(scan.pending))
 	// The locals available to an expression depend only on its function
 	// literal.
-	available := map[*ast.FuncLit]map[types.Object]ast.Expr{}
+	available := map[*ast.FuncLit]map[types.Object]inlineExprLocal{}
 	for _, p := range scan.pending {
 		locals, ok := available[p.lit]
 		if !ok {
 			locals = scan.availableLocals(info, p.lit)
 			available[p.lit] = locals
 		}
-		m := inlineExprSiteMatcher{info: info, scan: scan, at: scope.Innermost(p.expr.Pos()), pos: p.expr.Pos(), locals: locals, utcObj: p.utcObj, utcRHS: p.utcRHS}
+		m := inlineExprSiteMatcher{info: info, scan: scan, at: scope.Innermost(p.expr.Pos()), pos: p.expr.Pos(), lit: p.lit, locals: locals, utcObj: p.utcObj, utcRHS: p.utcRHS}
 		if site, ok := m.site(p, file, lib); ok {
 			sites = append(sites, site)
 		}
@@ -79,12 +86,16 @@ func (r *DuplicateFuncOfLibraryRule) inlineExprDuplicates(ctx *core.GoProjectCon
 }
 
 func inlineExprScanFunction(fd *ast.FuncDecl, info *types.Info, lib *moduleLibrary) *inlineExprFunctionScan {
-	scan := &inlineExprFunctionScan{writes: map[types.Object]bool{}, results: map[*ast.FuncLit][]types.Object{}, localDefs: map[types.Object]inlineExprLocal{}}
+	scan := &inlineExprFunctionScan{writes: map[types.Object]bool{}, results: map[*ast.FuncLit][]types.Object{}, localDefs: map[types.Object]inlineExprLocal{}, assigned: map[types.Object][]ast.Expr{}, odd: map[types.Object]bool{}}
 	w := writeScan{info: info, written: scan.writes}
+	odd := writeScan{info: info, written: scan.odd}
 	scan.namedResults(info, nil, fd.Type)
 	inspectPath(fd.Body, func(path []ast.Node) bool {
 		n := path[len(path)-1]
 		w.visit(n)
+		if !scan.assigns(info, n) {
+			odd.visit(n)
+		}
 		switch x := n.(type) {
 		case *ast.FuncLit:
 			scan.namedResults(info, x, x.Type)
@@ -105,6 +116,7 @@ func inlineExprScanFunction(fd *ast.FuncDecl, info *types.Info, lib *moduleLibra
 					}
 				}
 			}
+			scan.dateParts(info, x, innermostFuncLit(path))
 		case ast.Expr:
 			if indices := inlineExprCandidates(info, x, lib); len(indices) > 0 && inlineExprPlace(info, path) {
 				obj, rhs := inlineExprPreviousUTC(fd, info, path)
@@ -114,6 +126,83 @@ func inlineExprScanFunction(fd *ast.FuncDecl, info *types.Info, lib *moduleLibra
 		return true
 	})
 	return scan
+}
+
+// assigns records what x = R gives to a local, for one of the forms that give
+// it a value and do nothing else to it.
+func (s *inlineExprFunctionScan) assigns(info *types.Info, n ast.Node) bool {
+	stmt, ok := n.(*ast.AssignStmt)
+	if !ok || stmt.Tok != token.ASSIGN || len(stmt.Lhs) != 1 || len(stmt.Rhs) != 1 {
+		return false
+	}
+	id, ok := stmt.Lhs[0].(*ast.Ident)
+	if !ok || info.Uses[id] == nil {
+		return false
+	}
+	s.assigned[info.Uses[id]] = append(s.assigned[info.Uses[id]], stmt.Rhs[0])
+	return true
+}
+
+// dateParts records the variables of year, month, day := t.Date().
+func (s *inlineExprFunctionScan) dateParts(info *types.Info, stmt *ast.AssignStmt, lit *ast.FuncLit) {
+	if stmt.Tok != token.DEFINE || len(stmt.Lhs) != 3 || len(stmt.Rhs) != 1 {
+		return
+	}
+	recv, ok := inlineExprTimeCall(info, stmt.Rhs[0], "(time.Time).Date")
+	if !ok {
+		return
+	}
+	for i, part := range []string{"Year", "Month", "Day"} {
+		if id, ok := stmt.Lhs[i].(*ast.Ident); ok && info.Defs[id] != nil {
+			s.localDefs[info.Defs[id]] = inlineExprLocal{rhs: recv, lit: lit, part: "(time.Time)." + part}
+		}
+	}
+}
+
+// reassignedUTC reports a variable that several statements of its function
+// give a value, and each gives it a time in UTC, whichever of them ran last. A
+// function literal that does not declare it runs at another time.
+func (s *inlineExprFunctionScan) reassignedUTC(info *types.Info, obj types.Object, lit *ast.FuncLit) bool {
+	return len(s.assigned[obj]) > 0 && s.localDefs[obj].lit == lit && s.alwaysUTC(info, obj, map[types.Object]bool{})
+}
+
+// alwaysUTC reports a local that holds nothing but times in UTC.
+func (s *inlineExprFunctionScan) alwaysUTC(info *types.Info, obj types.Object, seen map[types.Object]bool) bool {
+	def, ok := s.localDefs[obj]
+	if !ok || s.odd[obj] || seen[obj] {
+		return false
+	}
+	seen[obj] = true
+	defer delete(seen, obj)
+	for _, value := range append([]ast.Expr{def.rhs}, s.assigned[obj]...) {
+		if recv, _ := inlineExprTimeCall(info, value, "(time.Time).UTC"); recv != nil {
+			continue
+		}
+		id, ok := ast.Unparen(value).(*ast.Ident)
+		if !ok || !s.alwaysUTC(info, info.Uses[id], seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// inlineExprTimeCall returns the receiver of a call of the method of time.Time
+// without arguments, and nil for another expression; value reports a receiver
+// that is a time.Time, not a pointer to one.
+func inlineExprTimeCall(info *types.Info, e ast.Expr, method string) (recv ast.Expr, value bool) {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	selection := info.Selections[sel]
+	if selection == nil || objectText(selection.Obj()) != method {
+		return nil, false
+	}
+	return sel.X, !selection.Indirect()
 }
 
 // A single assignment immediately before the whole RHS proves its value at
@@ -142,15 +231,11 @@ func inlineExprPreviousUTC(fd *ast.FuncDecl, info *types.Info, path []ast.Node) 
 	if !ok || info.Uses[id] == nil {
 		return nil, nil
 	}
-	call, ok := ast.Unparen(prev.Rhs[0]).(*ast.CallExpr)
-	if !ok || len(call.Args) != 0 {
+	source, ok := inlineExprTimeCall(info, prev.Rhs[0], "(time.Time).UTC")
+	if !ok {
 		return nil, nil
 	}
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok || info.Selections[sel] == nil || !inlineExprTimeMethod(info.Selections[sel]) || objectText(info.Selections[sel].Obj()) != "(time.Time).UTC" {
-		return nil, nil
-	}
-	recv, ok := ast.Unparen(sel.X).(*ast.Ident)
+	recv, ok := ast.Unparen(source).(*ast.Ident)
 	if !ok || info.Uses[recv] != info.Uses[id] {
 		return nil, nil
 	}
@@ -188,11 +273,11 @@ func (s *inlineExprFunctionScan) namedResults(info *types.Info, lit *ast.FuncLit
 // (inlineExprReadsValues): what a slice, a map, a channel or a pointer refers
 // to may change between x := R and the expression (slices.Reverse, delete)
 // with no write of a variable, and the call would read the changed content.
-func (s *inlineExprFunctionScan) availableLocals(info *types.Info, lit *ast.FuncLit) map[types.Object]ast.Expr {
-	locals := map[types.Object]ast.Expr{}
+func (s *inlineExprFunctionScan) availableLocals(info *types.Info, lit *ast.FuncLit) map[types.Object]inlineExprLocal {
+	locals := map[types.Object]inlineExprLocal{}
 	for obj, def := range s.localDefs {
 		if def.lit == lit && !s.writes[obj] && inlineExprReadsValues(info, def.rhs) {
-			locals[obj] = def.rhs
+			locals[obj] = def
 		}
 	}
 	return locals
@@ -321,8 +406,12 @@ type inlineExprSiteMatcher struct {
 	scan   *inlineExprFunctionScan
 	at     *types.Scope
 	pos    token.Pos
-	locals map[types.Object]ast.Expr
+	locals map[types.Object]inlineExprLocal
 	args   []ast.Expr
+	// past reports a match that read a local through its declaration, where
+	// a variable may have had another value.
+	past   bool
+	lit    *ast.FuncLit
 	utcObj types.Object
 	utcRHS ast.Expr
 }
@@ -334,7 +423,7 @@ func (m *inlineExprSiteMatcher) site(p inlineExprPendingSite, file *core.FileCon
 	var best inlineExprSite
 	for _, idx := range p.indices {
 		candidate := &lib.inlineExpr[idx]
-		m.args = make([]ast.Expr, len(candidate.Params))
+		m.args, m.past = make([]ast.Expr, len(candidate.Params)), false
 		if !m.match(&candidate.Body, p.expr) || !m.arguments() {
 			continue
 		}
@@ -371,13 +460,21 @@ func (m *inlineExprSiteMatcher) match(pattern *inlineExprNode, e ast.Expr) bool 
 				return m.match(pattern.Args[0].Args[0], e)
 			}
 		}
-		if rhs, ok := m.locals[m.info.Uses[id]]; ok {
+		if local, ok := m.locals[m.info.Uses[id]]; ok {
+			rhs := local.rhs
+			m.past = true
+			if local.part != "" {
+				return pattern.Kind == "call" && len(pattern.Args) == 1 && pattern.Args[0].Kind == "selector" && pattern.Args[0].Text == local.part && m.match(pattern.Args[0].Args[0], rhs)
+			}
 			// A saved UTC value is already the result of UTC. Pass that
 			// value to the library instead of re-reading its original source.
 			if recv, ok := inlineExprSavedUTC(m.info, pattern, rhs); ok && !m.argument(recv) {
 				return m.match(pattern.Args[0].Args[0], e)
 			}
 			return m.match(pattern, rhs)
+		}
+		if inlineExprUTCOfParam(pattern) && m.scan.reassignedUTC(m.info, m.info.Uses[id], m.lit) {
+			return m.match(pattern.Args[0].Args[0], e)
 		}
 	}
 	operands, ok := m.head(pattern, e)
@@ -393,23 +490,19 @@ func (m *inlineExprSiteMatcher) match(pattern *inlineExprNode, e ast.Expr) bool 
 }
 
 func inlineExprSavedUTC(info *types.Info, pattern *inlineExprNode, rhs ast.Expr) (ast.Expr, bool) {
-	if pattern.Kind != "call" || len(pattern.Args) != 1 {
+	if !inlineExprUTCOfParam(pattern) {
 		return nil, false
+	}
+	return inlineExprTimeCall(info, rhs, "(time.Time).UTC")
+}
+
+// inlineExprUTCOfParam reports the pattern t.UTC() of a parameter t.
+func inlineExprUTCOfParam(pattern *inlineExprNode) bool {
+	if pattern.Kind != "call" || len(pattern.Args) != 1 {
+		return false
 	}
 	head := pattern.Args[0]
-	if head.Kind != "selector" || head.Text != "(time.Time).UTC" || len(head.Args) != 1 || head.Args[0].Kind != "param" {
-		return nil, false
-	}
-	call, ok := ast.Unparen(rhs).(*ast.CallExpr)
-	if !ok || len(call.Args) != 0 {
-		return nil, false
-	}
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return nil, false
-	}
-	selection := info.Selections[sel]
-	return sel.X, selection != nil && inlineExprTimeMethod(selection) && objectText(selection.Obj()) == "(time.Time).UTC"
+	return head.Kind == "selector" && head.Text == "(time.Time).UTC" && len(head.Args) == 1 && head.Args[0].Kind == "param"
 }
 
 // head reports whether e has the head of the pattern node and lists its
@@ -474,7 +567,7 @@ func (m *inlineExprSiteMatcher) argument(e ast.Expr) bool {
 		switch x := ast.Unparen(e).(type) {
 		case *ast.Ident:
 			v, ok := m.info.Uses[x].(*types.Var)
-			if !ok || !inlineExprLocalVar(v) || m.scan.writes[v] && v != m.utcObj {
+			if !ok || !inlineExprLocalVar(v) || m.scan.writes[v] && v != m.utcObj && (m.past || !m.scan.reassignedUTC(m.info, v, m.lit)) {
 				return false
 			}
 			_, found := m.at.LookupParent(x.Name, m.pos)

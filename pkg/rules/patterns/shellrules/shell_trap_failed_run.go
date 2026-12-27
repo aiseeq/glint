@@ -1,6 +1,7 @@
 package shellrules
 
 import (
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"maps"
 	"strings"
 
@@ -22,7 +23,7 @@ func trapAction(line string) (string, bool) {
 	if wordLit(args[0]) == "--" {
 		args = args[1:]
 	}
-	return wordValue(args[0])
+	return shellcmd.WordValue(args[0])
 }
 
 // keepsFailedRun reports a trap action that does not remove dir after a
@@ -266,7 +267,7 @@ func hasCommandSubst(word *syntax.Word) bool {
 
 // wordStatus is the status a word holds: $?, "$rc", ${rc}, or a number.
 func wordStatus(word *syntax.Word, in runState) exitStatus {
-	if value, ok := wordValue(word); ok {
+	if value, ok := shellcmd.WordValue(word); ok {
 		return literalStatus(value)
 	}
 	if len(word.Parts) != 1 {

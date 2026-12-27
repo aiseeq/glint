@@ -6,13 +6,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/internal/testtree"
 )
 
 func TestShouldSkipDirectoryRunsGitLsFilesOncePerDirectory(t *testing.T) {
 	root := t.TempDir()
 	gitDir := filepath.Join(root, ".git")
-	require.NoError(t, os.MkdirAll(gitDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "index"), []byte("index"), 0o600))
+	testtree.Write(t, root, map[string]string{
+		".git/HEAD": "ref: refs/heads/main\n", ".git/index": "index",
+		".git/objects/.keep": "", ".git/refs/.keep": "",
+	})
 	path := filepath.Join(root, "bin")
 	require.NoError(t, os.Mkdir(path, 0o755))
 

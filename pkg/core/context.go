@@ -14,6 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
+
+	"github.com/aiseeq/akit/v2/secretmask"
 )
 
 // FileContext contains all information about a file being analyzed
@@ -24,7 +27,7 @@ type FileContext struct {
 	ProjectRoot string // Project root directory
 
 	// File content
-	Content []byte   // Raw file content
+	Content []byte   // Raw file content; never written to: Lines share its memory
 	Lines   []string // Lines for positional access
 	// VirtualJavaScript marks extracted inline script whose diagnostic path is
 	// the original template path rather than a .js path.
@@ -72,7 +75,8 @@ func NewFileContext(path, projectRoot string, content []byte, cfg *Config) *File
 	return ctx
 }
 
-// NewFileContextChecked creates a file context and reports invalid path relationships.
+// NewFileContextChecked creates a file context and reports invalid path
+// relationships. The context keeps content: the caller must not change it.
 func NewFileContextChecked(path, projectRoot string, content []byte, cfg *Config) (*FileContext, error) {
 	relPath, err := filepath.Rel(projectRoot, path)
 	if err != nil {
@@ -84,8 +88,10 @@ func NewFileContextChecked(path, projectRoot string, content []byte, cfg *Config
 		RelPath:     relPath,
 		ProjectRoot: projectRoot,
 		Content:     content,
-		Lines:       strings.Split(string(content), "\n"),
-		Config:      cfg,
+		// A string made by a copy would hold every file of the project twice
+		// for the whole run.
+		Lines:  strings.Split(unsafe.String(unsafe.SliceData(content), len(content)), "\n"),
+		Config: cfg,
 	}
 
 	return ctx, nil
@@ -221,12 +227,7 @@ func (ctx *FileContext) IsEnvTemplate() bool {
 }
 
 func isEnvTemplateName(name string) bool {
-	for _, suffix := range []string{".env.example", ".env.sample", ".env.template", ".env.dist"} {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	return secretmask.IsEnvTemplate(name)
 }
 
 // IsCIConfig reports the pipeline configuration of a CI service:

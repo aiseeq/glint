@@ -282,10 +282,7 @@ func returnIndex(stmts []*syntax.Stmt) int {
 }
 
 func callName(call *syntax.CallExpr) string {
-	args := call.Args
-	for len(args) > 0 && (wordLit(args[0]) == "builtin" || wordLit(args[0]) == "command") {
-		args = args[1:]
-	}
+	args, _ := unprefixed(call.Args)
 	if len(args) == 0 {
 		return ""
 	}
@@ -335,10 +332,7 @@ func (f *trapFlow) bodyRuns(fn string) uint {
 // exitsShell holds for exit and for exec of a command, which replaces the
 // shell; exec with redirections only goes on.
 func exitsShell(call *syntax.CallExpr) bool {
-	args := call.Args
-	for len(args) > 0 && (wordLit(args[0]) == "builtin" || wordLit(args[0]) == "command") {
-		args = args[1:]
-	}
+	args, _ := unprefixed(call.Args)
 	if len(args) == 0 {
 		return false
 	}

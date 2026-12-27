@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/stretchr/testify/require"
 )
@@ -79,7 +81,7 @@ func TestGitignoreDomainPatternsMatchFlatMatcher(t *testing.T) {
 // десятки ложных находок на чужом коде.
 func TestWalkerRespectsGitignore(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".gitignore":          "generated/\n*.gen.go\n!keep.gen.go\n",
 		"main.go":             "package main\n",
 		"a.gen.go":            "package main\n",
@@ -101,7 +103,10 @@ func TestWalkerRespectsGitignore(t *testing.T) {
 func TestWalkerRespectsAncestorGitignoreFromRepoRoot(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
-	writeTree(t, repo, map[string]string{
+	testtree.Write(t, repo, map[string]string{
+		".git/HEAD":           "ref: refs/heads/main\n",
+		".git/objects/.keep":  "",
+		".git/refs/.keep":     "",
 		".gitignore":          "/front/report/\n",
 		"front/report/big.js": "var x = 1\n",
 		"front/src/app.ts":    "export {}\n",
@@ -114,7 +119,7 @@ func TestWalkerRespectsAncestorGitignoreFromRepoRoot(t *testing.T) {
 // respect_gitignore: false возвращает старое поведение — анализировать всё.
 func TestWalkerGitignoreCanBeDisabled(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".gitignore": "skipped.go\n",
 		"skipped.go": "package main\n",
 		"main.go":    "package main\n",
@@ -133,7 +138,10 @@ func TestWalkerGitignoreCanBeDisabled(t *testing.T) {
 // .gitignore сильнее exclude, как в git.
 func TestWalkerRespectsGitInfoExclude(t *testing.T) {
 	repo := t.TempDir()
-	writeTree(t, repo, map[string]string{
+	testtree.Write(t, repo, map[string]string{
+		".git/HEAD":                    "ref: refs/heads/main\n",
+		".git/objects/.keep":           "",
+		".git/refs/.keep":              "",
 		".git/info/exclude":            "# local\n.agents/worktrees/\n*.log.go\n",
 		".gitignore":                   "!keep.log.go\n",
 		"main.go":                      "package main\n",
@@ -161,7 +169,10 @@ func TestWalkerRespectsGitInfoExclude(t *testing.T) {
 // общий для всех worktree и лежит в основном git-dir (commondir).
 func TestWalkerRespectsGitInfoExcludeFromWorktree(t *testing.T) {
 	base := t.TempDir()
-	writeTree(t, base, map[string]string{
+	testtree.Write(t, base, map[string]string{
+		"main/.git/HEAD":                   "ref: refs/heads/main\n",
+		"main/.git/objects/.keep":          "",
+		"main/.git/refs/.keep":             "",
 		"main/.git/info/exclude":           "generated/\n",
 		"main/.git/worktrees/wt/commondir": "../..\n",
 		"main/.git/worktrees/wt/HEAD":      "ref: refs/heads/wt\n",
@@ -181,7 +192,7 @@ func TestWalkerRespectsGitInfoExcludeFromWorktree(t *testing.T) {
 // молчаливый анализ того, что git, возможно, исключает.
 func TestWalkerReportsMalformedGitFile(t *testing.T) {
 	repo := t.TempDir()
-	writeTree(t, repo, map[string]string{
+	testtree.Write(t, repo, map[string]string{
 		".git":    "garbage\n",
 		"main.go": "package main\n",
 	})
@@ -196,18 +207,25 @@ func TestWalkerReportsMalformedGitFile(t *testing.T) {
 func TestOtherWorktreePaths(t *testing.T) {
 	base := t.TempDir()
 	at := func(path string) string { return filepath.Join(base, path) }
-	writeTree(t, base, map[string]string{
-		"main/.git/HEAD":                    "ref: refs/heads/main\n",
-		"main/.git/worktrees/wt/commondir":  "../..\n",
-		"main/.git/worktrees/wt/gitdir":     at("wt/.git") + "\n",
-		"main/.git/worktrees/rel/commondir": "../..\n",
-		"main/.git/worktrees/rel/gitdir":    "../../../../rel/.git\n",
-		"main/.git/modules/sub/HEAD":        "ref: refs/heads/main\n",
-		"main/sub/.git":                     "gitdir: ../.git/modules/sub\n",
-		"wt/.git":                           "gitdir: " + at("main/.git/worktrees/wt") + "\n",
-		"wt/cmd/tool/main.go":               "package main\n",
-		"rel/.git":                          "gitdir: ../main/.git/worktrees/rel\n",
-		"plain/app.go":                      "package app\n",
+	testtree.Write(t, base, map[string]string{
+		"main/.git/HEAD":                      "ref: refs/heads/main\n",
+		"main/.git/objects/.keep":             "",
+		"main/.git/refs/.keep":                "",
+		"main/.git/worktrees/wt/HEAD":         "ref: refs/heads/main\n",
+		"main/.git/worktrees/wt/commondir":    "../..\n",
+		"main/.git/worktrees/wt/gitdir":       at("wt/.git") + "\n",
+		"main/.git/worktrees/rel/commondir":   "../..\n",
+		"main/.git/worktrees/rel/HEAD":        "ref: refs/heads/main\n",
+		"main/.git/worktrees/rel/gitdir":      "../../../../rel/.git\n",
+		"main/.git/modules/sub/HEAD":          "ref: refs/heads/main\n",
+		"main/.git/modules/sub/objects/.keep": "",
+		"main/.git/modules/sub/refs/.keep":    "",
+		"main/sub/.git":                       "gitdir: ../.git/modules/sub\n",
+		"wt/.git":                             "gitdir: " + at("main/.git/worktrees/wt") + "\n",
+		"wt/cmd/tool/main.go":                 "package main\n",
+		"rel/.git":                            "gitdir: ../main/.git/worktrees/rel\n",
+		"plain/app.go":                        "package app\n",
+		"stale/.git":                          "gitdir: /missing/worktrees/stale\n",
 	})
 
 	for path, want := range map[string][]string{
@@ -221,6 +239,8 @@ func TestOtherWorktreePaths(t *testing.T) {
 		"wt/cmd/tool/main.go": {at("main/cmd/tool/main.go"), at("rel/cmd/tool/main.go")},
 		"plain/app.go":        nil,
 		"wt/cmd/tool/gone.go": {at("main/cmd/tool/gone.go"), at("rel/cmd/tool/gone.go")},
+		"wt/gone/dir/x.go":    {at("main/gone/dir/x.go"), at("rel/gone/dir/x.go")},
+		"stale":               nil,
 	} {
 		got, err := OtherWorktreePaths(at(path))
 		require.NoError(t, err, path)

@@ -3,10 +3,11 @@ package concurrencyrules
 import (
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/core"
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
 func TestMutexLockRule_Metadata(t *testing.T) {
@@ -134,7 +135,7 @@ func (s *Service) Method() {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := createMutexContext(t, "service.go", tt.code)
+			ctx := rulestest.InMemoryFileContext(t, "service.go", tt.code)
 			violations := rule.AnalyzeFile(ctx)
 
 			if tt.expectMatch {
@@ -145,26 +146,4 @@ func (s *Service) Method() {
 			}
 		})
 	}
-}
-
-// Helper function
-func createMutexContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   rulestest.SplitLines(code),
-		Content: []byte(code),
-	}
-
-	if len(path) > 3 && path[len(path)-3:] == ".go" {
-		parser := core.NewParser()
-		fset, ast, err := parser.ParseGoFile(path, []byte(code))
-		if err != nil {
-			t.Fatalf("Failed to parse Go code: %v", err)
-		}
-		ctx.SetGoAST(fset, ast)
-	}
-
-	return ctx
 }

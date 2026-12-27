@@ -94,6 +94,8 @@ func killsRun(call *shellcmd.Call, amongTests bool) bool {
 	if call.Name != "timeout" && call.Name != "gtimeout" {
 		return false
 	}
+	// The options are read here and not by shellcmd.Unwrap: it gives the command
+	// behind timeout but not the duration, and a duration of zero is no deadline.
 	args := call.Args
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		if slices.Contains([]string{"-k", "--kill-after", "-s", "--signal"}, args[0]) {

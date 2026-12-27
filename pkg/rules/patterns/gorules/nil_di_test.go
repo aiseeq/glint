@@ -6,11 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestNilDIRule_Metadata(t *testing.T) {
@@ -169,12 +170,12 @@ func main() {
 }
 `
 	// Test _test.go files
-	ctx := createNilDIContext(t, "service_test.go", code)
+	ctx := rulestest.InMemoryFileContext(t, "service_test.go", code)
 	violations := rule.AnalyzeFile(ctx)
 	assert.Empty(t, violations, "Test files should be excluded")
 
 	// Test test.go files (benchmarks)
-	ctx = createNilDIContext(t, "test.go", code)
+	ctx = rulestest.InMemoryFileContext(t, "test.go", code)
 	violations = rule.AnalyzeFile(ctx)
 	assert.Empty(t, violations, "test.go files should be excluded")
 }
@@ -214,28 +215,6 @@ func TestNilDIRule_HighRiskParams(t *testing.T) {
 			assert.Equal(t, tt.isHighRisk, result, "Expected isHighRisk=%v for %s", tt.isHighRisk, tt.paramHint)
 		})
 	}
-}
-
-// Helper function
-func createNilDIContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   rulestest.SplitLines(code),
-		Content: []byte(code),
-	}
-
-	if len(path) > 3 && path[len(path)-3:] == ".go" {
-		parser := core.NewParser()
-		fset, ast, err := parser.ParseGoFile(path, []byte(code))
-		if err != nil {
-			t.Fatalf("Failed to parse Go code: %v", err)
-		}
-		ctx.SetGoAST(fset, ast)
-	}
-
-	return ctx
 }
 
 func TestNilDIResolvedParamName(t *testing.T) {

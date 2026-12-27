@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
 
 func TestWorktreeProjectJournalAndStats(t *testing.T) {
@@ -18,6 +21,9 @@ func TestWorktreeProjectJournalAndStats(t *testing.T) {
 	worktree := t.TempDir()
 	gitdir := filepath.Join(project, ".git", "worktrees", "branch")
 	if err := os.MkdirAll(gitdir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitdir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("../..\n"), 0600); err != nil {
@@ -125,18 +131,14 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	if err := os.MkdirAll(submodule, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(gitdir, 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, gitdir)
 	if err := os.WriteFile(filepath.Join(submodule, ".git"), []byte("gitdir: ../.git/modules/module\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	data := map[string]*dailyRecord{}
 	temporaryClone := t.TempDir()
-	if err := os.Mkdir(filepath.Join(temporaryClone, ".git"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(temporaryClone, ".git"))
 	for _, root := range []string{submodule, temporaryClone} {
 		if err := addEntry(data, runJournalEntry{Time: now.Format(time.RFC3339), Root: root, Findings: map[string]int{"example": 1}}, map[string]string{}, nil); err != nil {
 			t.Fatal(err)
@@ -165,6 +167,84 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	}
 }
 
+// Trees git itself makes without a main checkout glint can name: a worktree of
+// a bare repository and a worktree of a submodule.
+func TestWorktreesWithoutMainCheckout(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	at := func(path string) string { return filepath.Join(base, path) }
+	git := func(dir string, args ...string) {
+		t.Helper()
+		settings := []string{"-C", dir, "-c", "protocol.file.allow=always", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}
+		if out, err := exec.Command("git", append(settings, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	for _, dir := range []string{"library", "app"} {
+		git(base, "init", "-q", dir)
+		git(at(dir), "commit", "-q", "--allow-empty", "-m", "first")
+	}
+	git(base, "clone", "-q", "--bare", "library", "bare")
+	git(at("bare"), "worktree", "add", "-q", at("of-bare"), "-b", "side")
+	git(at("app"), "submodule", "--quiet", "add", at("library"), "module")
+	git(at("app/module"), "worktree", "add", "-q", at("of-module"), "-b", "side")
+
+	for dir, want := range map[string]string{
+		"app": at("app"), "app/module": at("app/module"), "bare": "", "of-bare": "", "of-module": "",
+	} {
+		if got, err := permanentProject(at(dir)); err != nil || got != want {
+			t.Errorf("project of %s = %q, want %q, error %v", dir, got, want, err)
+		}
+	}
+	for _, dir := range []string{"bare", "of-bare", "of-module"} {
+		if got, err := core.OtherWorktreePaths(at(dir)); err != nil || len(got) != 0 {
+			t.Errorf("other worktrees of %s = %v, error %v", dir, got, err)
+		}
+	}
+}
+
+// A checkout with its git directory apart and a tree under a damaged .git file
+// are no projects, and saying so is no error: one would warn on every run.
+func TestCheckoutsThatAreNoProject(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	apart, damaged := filepath.Join(base, "apart"), filepath.Join(base, "damaged")
+	if out, err := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(base, "store"), apart).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.Mkdir(damaged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(damaged, ".git"), []byte("garbage\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{apart, damaged} {
+		if got, err := permanentProject(dir); err != nil || got != "" {
+			t.Errorf("project of %s = %q, error %v", dir, got, err)
+		}
+	}
+}
+
+// A .git that is a link to a directory makes a main checkout, as git sees it.
+func TestProjectWithLinkedGitDirectory(t *testing.T) {
+	root, err := filepath.Abs(permanentTestRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apart := filepath.Join(root, "apart")
+	if err := os.Rename(filepath.Join(root, ".git"), apart); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(apart, filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := permanentProject(root); err != nil || got != root {
+		t.Fatalf("project = %q, want %q, error %v", got, root, err)
+	}
+}
+
 // A clone kept in the user's cache - a probe, a benchmark - is no project,
 // and a day folded while it counted as one no longer shows its findings.
 func TestCloneInTheUserCacheIsNoProject(t *testing.T) {
@@ -177,9 +257,7 @@ func TestCloneInTheUserCacheIsNoProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(cache, "bench", "clone")
-	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeGitDir(t, filepath.Join(clone, ".git"))
 	if got, err := permanentProject(clone); err != nil || got != "" {
 		t.Fatalf("the clone counts as the project %q, error %v", got, err)
 	}

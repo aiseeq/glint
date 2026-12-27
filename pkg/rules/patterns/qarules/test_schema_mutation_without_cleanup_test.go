@@ -4,10 +4,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/core"
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
 func TestSchemaMutationWithoutCleanupRule_Metadata(t *testing.T) {
@@ -238,7 +239,7 @@ func BenchmarkScan(b *testing.B) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := createOptDepContext(t, "schema_test.go", tt.code)
+			ctx := rulestest.InMemoryFileContext(t, "schema_test.go", tt.code)
 			violations := rule.AnalyzeFile(ctx)
 			if !tt.expect {
 				assert.Empty(t, violations, "ожидалось отсутствие находок: %s", tt.name)
@@ -259,24 +260,7 @@ import "testing"
 func TestScratch(t *testing.T) {
 	db.MustExec("ALTER TABLE users ADD COLUMN probe TEXT")
 }`
-	assert.Empty(t, rule.AnalyzeFile(createOptDepContext(t, "schema.go", code)))
-}
-
-func createOptDepContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   strings.Split(code, "\n"),
-		Content: []byte(code),
-	}
-	parser := core.NewParser()
-	fset, astFile, err := parser.ParseGoFile(path, []byte(code))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	ctx.SetGoAST(fset, astFile)
-	return ctx
+	assert.Empty(t, rule.AnalyzeFile(rulestest.InMemoryFileContext(t, "schema.go", code)))
 }
 
 // A test whose database the project creates for it and drops on cleanup

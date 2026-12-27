@@ -131,8 +131,8 @@ func commandsInScript(text string, base, depth int) []shellCommand {
 			out = append(out, shellCommand{text: "kill " + joinShellWords(args), offset: words[idx].start})
 		}
 		if command == "sh" || command == "bash" {
-			if idx+2 < len(words) && unquote(words[idx+1].text) == "-c" {
-				out = append(out, commandsInScript(unquote(words[idx+2].text), words[idx+2].start, depth+1)...)
+			if source, index, script := shellcmd.ShellScript(command, unquotedWords(words[idx+1:])); source == shellcmd.ScriptText {
+				out = append(out, commandsInScript(script, words[idx+1+index].start, depth+1)...)
 			}
 		}
 		if command == "trap" && idx+1 < len(words) {
@@ -256,26 +256,28 @@ func signalShellWords(segment string, base int) []shellWord {
 	return out
 }
 
+// shellCommandIndex is the word of the program a segment runs, after the words
+// of the shell grammar, assignments and wrappers; -1 when there is none.
 func shellCommandIndex(words []shellWord) int {
-	for i := 0; i < len(words); {
+	for i := range words {
 		w := unquote(words[i].text)
-		switch {
-		case w == "if" || w == "then" || w == "do" || w == "elif" || w == "else" || w == "while" || w == "until" || w == "!" || w == "(" || w == ")" || w == "{" || w == "}":
-			i++
-		case signalShellAssignment.MatchString(w):
-			i++
-		case w == "sudo" || w == "exec" || w == "command" || w == "builtin" || w == "nohup":
-			i++
-		case w == "timeout":
-			i++
-			if i < len(words) {
-				i++
-			}
-		default:
-			return i
+		if shellGrammarWords[w] || signalShellAssignment.MatchString(w) {
+			continue
 		}
+		start, _ := shellcmd.Unwrap(unquotedWords(words[i:]))
+		return i + start
 	}
 	return -1
+}
+
+var shellGrammarWords = patternkit.WordSet("if", "then", "do", "elif", "else", "while", "until", "!", "(", ")", "{", "}")
+
+func unquotedWords(words []shellWord) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = unquote(w.text)
+	}
+	return out
 }
 
 func joinShellWords(words []shellWord) string {

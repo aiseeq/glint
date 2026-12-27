@@ -1,23 +1,15 @@
 package core
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func writeTree(t *testing.T, root string, files map[string]string) {
-	t.Helper()
-	for name, content := range files {
-		path := filepath.Join(root, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-	}
-}
 
 func walkPaths(t *testing.T, root string, cfg *Config) []string {
 	t.Helper()
@@ -34,7 +26,7 @@ func walkPaths(t *testing.T, root string, cfg *Config) []string {
 // silently never analyzed and no configuration could bring it back.
 func TestSkipDirsAreConfigurable(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"build/pipeline.go":       "package build\n",
 		"node_modules/pkg/app.js": "export const a = 1\n",
 		"main.go":                 "package main\n",
@@ -53,7 +45,10 @@ func TestSkipDirsAreConfigurable(t *testing.T) {
 
 func TestDefaultSkipDirsStillApply(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
+		".git/HEAD":                "ref: refs/heads/main\n",
+		".git/objects/.keep":       "",
+		".git/refs/.keep":          "",
 		".git/hooks/pre-commit.go": "package hooks\n",
 		"vendor/dep/dep.go":        "package dep\n",
 		"pkg/app.go":               "package pkg\n",
@@ -65,7 +60,7 @@ func TestDefaultSkipDirsStillApply(t *testing.T) {
 
 func TestDefaultArtifactDirsWalkTrackedGitSources(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"pkg/build/x.go": "package build\n",
 		"build/out.go":   "package build\n",
 	})
@@ -77,7 +72,7 @@ func TestDefaultArtifactDirsWalkTrackedGitSources(t *testing.T) {
 	assert.NotContains(t, paths, "build/out.go", "untracked content in a default artifact directory must remain skipped")
 
 	outsideGit := t.TempDir()
-	writeTree(t, outsideGit, map[string]string{"build/x.go": "package build\n"})
+	testtree.Write(t, outsideGit, map[string]string{"build/x.go": "package build\n"})
 	assert.NotContains(t, walkPaths(t, outsideGit, DefaultConfig()), "build/x.go",
 		"default artifact directories outside git must remain skipped")
 
@@ -96,7 +91,7 @@ func gitTestCommand(t *testing.T, dir string, args ...string) {
 
 func TestRequiredFileWalkKeepsGitignoreBehavior(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".gitignore":        "ignored/\n",
 		"ignored/CLAUDE.md": "ignored instructions\n",
 		"visible/CLAUDE.md": "visible instructions\n",
@@ -115,7 +110,7 @@ func TestRequiredFileWalkKeepsGitignoreBehavior(t *testing.T) {
 // Walking twice used to panic on closing already-closed channels.
 func TestWalkerCanRunTwice(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{"a.go": "package a\n", "b.go": "package b\n"})
+	testtree.Write(t, root, map[string]string{"a.go": "package a\n", "b.go": "package b\n"})
 
 	walker := NewWalker(root, DefaultConfig())
 	first, errs := walker.WalkSync()

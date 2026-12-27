@@ -27,6 +27,8 @@ type tsLibrary struct {
 	inlineOne map[string]libraryMatch
 	dates     map[string]bool
 	project   map[string]*core.FileContext
+	// tails tells that one holds the body of some function (tailKey).
+	tails bool
 }
 
 // tsOneReturn is a library function of one return (oneReturnKey).
@@ -37,12 +39,15 @@ type tsOneReturn struct {
 
 func newTSLibrary(near []*nearCandidate, one []tsOneReturn) *tsLibrary {
 	byKey := make(map[string]libraryMatch, len(one))
-	for _, o := range one {
+	tails := false
+	for i := range one {
+		o := &one[i]
+		tails = tails || strings.HasPrefix(o.key, "tail\x00")
 		if known, ok := byKey[o.key]; !ok || libraryMatchLess(o.fn, known) {
 			byKey[o.key] = o.fn
 		}
 	}
-	return &tsLibrary{near: newNearIndex(near, minTSNearCopyTokens), one: byKey}
+	return &tsLibrary{near: newNearIndex(near, minTSNearCopyTokens), one: byKey, tails: tails}
 }
 
 func (l *tsLibrary) empty() bool { return l == nil || l.near.empty() && len(l.one) == 0 }
@@ -56,7 +61,10 @@ func (l *tsLibrary) match(src *tsSource, f tsFunc) (libraryMatch, string, bool) 
 		}
 		return candidate.fn, fmt.Sprintf("is a near copy (%d%% alike) of", int(score*100)), true
 	}
-	fn, ok := l.one[src.oneReturnKey(f)]
+	if fn, ok := l.one[src.oneReturnKey(f)]; ok {
+		return fn, "duplicates", true
+	}
+	fn, ok := l.one[src.foldedKey(f)]
 	return fn, "duplicates", ok
 }
 
@@ -106,77 +114,204 @@ func (r *DuplicateFuncOfLibraryRule) UseProjectFiles(files []*core.FileContext) 
 		fileModule[file.Path] = id
 	}
 	libraries := r.loadProjectLibraryKeys(modules, allowed, true)
-	byModule := make(map[string]*tsLibrary, len(libraries))
-	var all []*nearCandidate
-	var allOne []tsOneReturn
-	var allInlineOne []tsOneReturn
-	var allDate []libraryMatch
-	var allPackages []libraryMatch
 	projectFiles := make(map[string]*core.FileContext, len(tsFiles))
 	for _, file := range tsFiles {
 		projectFiles[filepath.Clean(file.Path)] = file
 	}
+	skipped := make(map[string]bool)
+	newLibrary := func(lib *moduleLibrary) *tsLibrary {
+		one, changed := tsUnchangedOne(lib)
+		near := slices.DeleteFunc(uniqueNearCandidates(lib.tsNear), func(c *nearCandidate) bool { return c.fn.oneReturn && changed[c.fn.packageName][c.fn.name] })
+		out := newTSLibrary(near, one)
+		out.project = projectFiles
+		var differ []string
+		out.inlineOne, out.dates, differ = tsRootFunctions(lib, changed)
+		for _, warning := range differ {
+			skipped[warning] = true
+		}
+		return out
+	}
+	all := &moduleLibrary{}
 	for _, id := range slices.Sorted(maps.Keys(libraries)) {
 		lib := libraries[id]
-		byModule[id] = newTSLibrary(lib.tsNear, lib.tsOne)
-		ambiguous := tsAmbiguousPackages(lib.tsPackages)
-		byModule[id].inlineOne = tsUnambiguousOne(lib.tsInlineOne, ambiguous)
-		byModule[id].dates = tsDateFunctions(lib.tsDate, ambiguous)
-		byModule[id].project = projectFiles
-		all = append(all, lib.tsNear...)
-		allOne = append(allOne, lib.tsOne...)
-		allInlineOne = append(allInlineOne, lib.tsInlineOne...)
-		allDate = append(allDate, lib.tsDate...)
-		allPackages = append(allPackages, lib.tsPackages...)
+		all.tsNear = append(all.tsNear, lib.tsNear...)
+		all.tsOne = append(all.tsOne, lib.tsOne...)
+		all.tsInlineOne = append(all.tsInlineOne, lib.tsInlineOne...)
+		all.tsDate = append(all.tsDate, lib.tsDate...)
+		all.tsPackages = append(all.tsPackages, lib.tsPackages...)
+		all.tsNames = append(all.tsNames, lib.tsNames...)
 	}
-	union := newTSLibrary(uniqueNearCandidates(all), allOne)
-	ambiguous := tsAmbiguousPackages(allPackages)
-	union.inlineOne = tsUnambiguousOne(allInlineOne, ambiguous)
-	union.dates, union.project = tsDateFunctions(allDate, ambiguous), projectFiles
+	// built holds the libraries by module, those of all modules under "".
+	built := make(map[string]*tsLibrary)
 	index := make(map[string]*tsLibrary, len(tsFiles))
 	for _, file := range tsFiles {
-		if id, ok := fileModule[file.Path]; ok {
-			index[file.Path] = byModule[id]
-		} else {
-			index[file.Path] = union
+		id := fileModule[file.Path]
+		if _, ok := built[id]; !ok {
+			if id == "" {
+				built[id] = newLibrary(all)
+			} else if lib := libraries[id]; lib != nil {
+				built[id] = newLibrary(lib)
+			}
 		}
+		index[file.Path] = built[id]
+	}
+	for _, warning := range slices.Sorted(maps.Keys(skipped)) {
+		pkg, reason, _ := strings.Cut(warning, "\x00")
+		r.warnLibraryInput(pkg, "compare TypeScript with", errors.New(reason))
 	}
 	r.mu.Lock()
 	r.tsFiles = index
 	r.mu.Unlock()
 }
 
-// A package name supplied by different dependency sources cannot identify
-// which root an npm import resolves to.
-func tsAmbiguousPackages(packages []libraryMatch) map[string]bool {
-	seen := make(map[string]string)
-	ambiguous := make(map[string]bool)
-	for _, pkg := range packages {
-		identity := pkg.module + "\x00" + pkg.importPath
-		if previous, ok := seen[pkg.packageName]; ok && previous != identity {
-			ambiguous[pkg.packageName] = true
-		} else if !ok {
-			seen[pkg.packageName] = identity
+// tsUnchangedOne returns the functions of one return a file is compared with:
+// those that every copy of their package that has them writes alike. What an
+// import gives of the others depends on the copy; changed names them by their
+// package. A function one version does not have yet is no doubt.
+func tsUnchangedOne(lib *moduleLibrary) (one []tsOneReturn, changed map[string]map[string]bool) {
+	keys := make(map[string]map[string]map[string]bool) // function → copy → keys
+	of := func(fn *libraryMatch) map[string]bool {
+		copies := keys[tsRootName(fn)]
+		if copies == nil {
+			copies = make(map[string]map[string]bool)
+			keys[tsRootName(fn)] = copies
 		}
+		if copies[fn.source] == nil {
+			copies[fn.source] = make(map[string]bool)
+		}
+		return copies[fn.source]
 	}
-	return ambiguous
+	for i := range lib.tsNames {
+		of(&lib.tsNames[i])
+	}
+	for i := range lib.tsOne {
+		o := &lib.tsOne[i]
+		of(&o.fn)[tsKeyWithoutResult(o.key)] = true
+	}
+	changed = make(map[string]map[string]bool)
+	for i := range lib.tsOne {
+		o := &lib.tsOne[i]
+		alike := true
+		for _, written := range keys[tsRootName(&o.fn)] {
+			alike = alike && written[tsKeyWithoutResult(o.key)]
+		}
+		if alike {
+			one = append(one, *o)
+			continue
+		}
+		addName(changed, &o.fn)
+	}
+	return one, changed
 }
 
-func tsUnambiguousOne(functions []tsOneReturn, ambiguous map[string]bool) map[string]libraryMatch {
-	filtered := make([]tsOneReturn, 0, len(functions))
-	for _, fn := range functions {
-		if !ambiguous[fn.fn.packageName] {
-			filtered = append(filtered, fn)
-		}
+// tsKeyWithoutResult leaves out of a oneReturnKey the type of the result,
+// which TypeScript finds by itself when a version does not write it.
+func tsKeyWithoutResult(key string) string {
+	params, body, ok := strings.Cut(key, "\x00{\x00")
+	if !ok {
+		return key
 	}
-	return newTSLibrary(nil, filtered).one
+	params, _, _ = strings.Cut(params, "=>")
+	return params + "=>\x00{\x00" + body
 }
 
+func addName(names map[string]map[string]bool, fn *libraryMatch) {
+	if names[fn.packageName] == nil {
+		names[fn.packageName] = make(map[string]bool)
+	}
+	names[fn.packageName][fn.name] = true
+}
+
+// tsRootFunctions returns the functions of the package roots an expression is
+// compared with: those that format a day, by their key, and those that return a
+// Date. A package the project gets in several copies, two versions of a library
+// or two libraries of one name, does not say which of them an import resolves
+// to: a function counts when it is the same in every copy. The rest are named
+// in differ with those changed holds, as the package, a zero byte and the
+// reason; they matter only where some copy formats a day.
+func tsRootFunctions(lib *moduleLibrary, changed map[string]map[string]bool) (days map[string]libraryMatch, dates map[string]bool, differ []string) {
+	copies := make(map[string]map[string]string) // package → digest → module and version
+	for i := range lib.tsPackages {
+		pkg := &lib.tsPackages[i]
+		if copies[pkg.packageName] == nil {
+			copies[pkg.packageName] = make(map[string]string)
+		}
+		copies[pkg.packageName][pkg.source] = pkg.module
+	}
+	dayCopies, dateCopies := make(tsFunctionCopies), make(tsFunctionCopies)
+	for i := range lib.tsInlineOne {
+		day := &lib.tsInlineOne[i]
+		if tsCalendarKey(day.key) {
+			dayCopies.add(&day.fn)
+		}
+	}
+	for i := range lib.tsDate {
+		fn := &lib.tsDate[i]
+		dateCopies.add(fn)
+	}
+	unsure := make(map[string]map[string]bool)
+	same := func(functions tsFunctionCopies, fn *libraryMatch) bool {
+		if len(functions[tsRootName(fn)]) >= len(copies[fn.packageName]) {
+			return true
+		}
+		addName(unsure, fn)
+		return false
+	}
+	var agreed []tsOneReturn
+	formats := make(map[string]bool)
+	for i := range lib.tsInlineOne {
+		day := &lib.tsInlineOne[i]
+		if !tsCalendarKey(day.key) {
+			continue
+		}
+		formats[day.fn.packageName] = true
+		if same(dayCopies, &day.fn) {
+			agreed = append(agreed, *day)
+		}
+	}
+	dates = make(map[string]bool)
+	for i := range lib.tsDate {
+		fn := &lib.tsDate[i]
+		if same(dateCopies, fn) {
+			dates[tsRootName(fn)] = true
+		}
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(copies)) {
+		names := make(map[string]bool)
+		maps.Copy(names, changed[pkg])
+		if formats[pkg] {
+			maps.Copy(names, unsure[pkg])
+		}
+		if len(names) > 0 {
+			differ = append(differ, fmt.Sprintf("%s\x00%s: not the same in %s", pkg,
+				strings.Join(slices.Sorted(maps.Keys(names)), ", "), strings.Join(slices.Sorted(maps.Values(copies[pkg])), " and ")))
+		}
+	}
+	return newTSLibrary(nil, agreed).one, dates, differ
+}
+
+// tsFunctionCopies holds the copies of the package that have a function, by
+// tsRootName.
+type tsFunctionCopies map[string]map[string]bool
+
+func (c tsFunctionCopies) add(fn *libraryMatch) {
+	name := tsRootName(fn)
+	if c[name] == nil {
+		c[name] = make(map[string]bool)
+	}
+	c[name][fn.source] = true
+}
+
+func tsRootName(fn *libraryMatch) string { return fn.packageName + "\x00" + fn.name }
+
+// uniqueNearCandidates leaves one of the functions several modules of the root
+// get alike. A long one that two versions write differently stays in both
+// forms: a copy of either is a near copy of the other.
 func uniqueNearCandidates(list []*nearCandidate) []*nearCandidate {
 	seen := make(map[string]bool, len(list))
 	out := list[:0:0]
 	for _, c := range list {
-		key := c.fn.module + "\x00" + c.fn.importPath + "\x00" + c.fn.name
+		key := c.fn.module + "\x00" + c.fn.importPath + "\x00" + c.fn.name + "\x00" + strings.Join(c.body.Tokens, "\x00")
 		if !seen[key] {
 			seen[key] = true
 			out = append(out, c)
@@ -231,13 +366,22 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 	src := parseTSSource(ctx.Lines)
 	var out []*core.Violation
 	var covered []tsFunc
-	for _, f := range src.funcs {
+	for _, f := range slices.Concat(src.funcs, src.arrows) {
 		if ctx.IsSuppressed(f.line, r.Name()) {
 			covered = append(covered, f)
 			continue
 		}
 		match, copies, found := lib.match(src, f)
+		line := f.line
 		if !found {
+			var whole bool
+			if match, line, whole, found = lib.tail(src, f); whole {
+				copies, line = "duplicates", f.line
+			} else {
+				copies = "ends with the body of"
+			}
+		}
+		if !found || ctx.IsSuppressed(line, r.Name()) {
 			continue
 		}
 		if key := src.oneReturnKey(f); tsCalendarKey(key) {
@@ -248,8 +392,8 @@ func (r *DuplicateFuncOfLibraryRule) AnalyzeFile(ctx *core.FileContext) []*core.
 			match = root
 		}
 		message := fmt.Sprintf("%s %s function %s of library %s (%s) — import %s from %s instead", src.displayName(f), copies, match.name, match.module, match.importPath, match.name, match.packageName)
-		v := r.CreateViolation(ctx.RelPath, f.line, message)
-		v.WithCode(strings.TrimSpace(ctx.GetLine(f.line)))
+		v := r.CreateViolation(ctx.RelPath, line, message)
+		v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
 		v.WithSuggestion(fmt.Sprintf("Import %s from %s instead of keeping a copy", match.name, match.packageName))
 		out = append(out, v)
 		covered = append(covered, f)
@@ -339,18 +483,18 @@ func libraryTSFunctions(dir string) ([]libraryNearFunction, string, error) {
 	var out []libraryNearFunction
 	for _, rel := range slices.Sorted(maps.Keys(sources)) {
 		src := sources[rel]
-		for _, f := range src.funcs {
+		for _, f := range slices.Concat(src.funcs, src.arrows) {
 			if !f.exported {
 				continue
 			}
 			body := src.tsNearBody(f, true)
-			one := src.oneReturnKey(f)
+			one, shapes := src.oneReturnKey(f), src.libraryShapeKeys(f)
 			dateResult := src.exportedDateFunction(f)
-			if len(body.Tokens) < minTSNearCopyTokens && one == "" && !dateResult {
+			if len(body.Tokens) < minTSNearCopyTokens && one == "" && len(shapes) == 0 && !dateResult {
 				continue
 			}
 			fn := libraryFunction{Name: f.name, Package: packageName, ImportPath: rel}
-			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one, DateResult: dateResult, RootNames: root[rel+"\x00"+f.name]})
+			out = append(out, libraryNearFunction{libraryFunction: fn, Lang: "ts", File: rel, Body: body, One: one, Shapes: shapes, DateResult: dateResult, RootNames: root[rel+"\x00"+f.name]})
 		}
 	}
 	return out, packageName, nil

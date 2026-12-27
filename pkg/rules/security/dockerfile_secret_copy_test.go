@@ -20,12 +20,15 @@ COPY --chown=app:app .env /app/.env
 ADD config/server.key /etc/ssl/private/
 COPY .env.example /app/.env.example
 COPY --from=build /out/app /app/app
+COPY credentials.dist /app/
+COPY credentials.example /app/
+COPY credentials.tmpl /app/
 copy deploy/id_rsa \
      /root/.ssh/id_rsa
 COPY secrets.yaml /app/
 RUN echo done
 `
-	assert.Equal(t, []int{4, 5, 8, 10}, textRuleLines(t, NewDockerfileCopiesSecretFileRule(), "deploy/Dockerfile", content))
+	assert.Equal(t, []int{4, 5, 11, 13}, textRuleLines(t, NewDockerfileCopiesSecretFileRule(), "deploy/Dockerfile", content))
 	assert.Equal(t, []int{2}, textRuleLines(t, NewDockerfileCopiesSecretFileRule(), "api.dockerfile", "FROM alpine\nCOPY .env.production /app/\n"))
 	assert.Empty(t, textRuleLines(t, NewDockerfileCopiesSecretFileRule(), "notes.md", "COPY .env /app/.env\n"))
 }

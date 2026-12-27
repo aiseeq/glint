@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -43,7 +44,7 @@ func signalTrapWords(words trapWords) (signalTrap, bool) {
 		trap.replaces = allTrapSignals
 	}
 	if words.action != nil {
-		action, known := wordValue(words.action)
+		action, known := shellcmd.WordValue(words.action)
 		switch {
 		case known:
 			trap.action = action
@@ -178,10 +179,7 @@ func (s *handlerScan) call(x *syntax.CallExpr, params []string, locals map[strin
 		}
 		return
 	}
-	args := x.Args
-	for len(args) > 0 && (wordLit(args[0]) == "builtin" || wordLit(args[0]) == "command") {
-		args = args[1:]
-	}
+	args, _ := unprefixed(x.Args)
 	if len(args) == 0 {
 		return
 	}
@@ -262,7 +260,7 @@ func addArithmFlag(expr syntax.ArithmExpr, flags, locals map[string]bool) {
 }
 
 func resolveHandlerWord(word *syntax.Word, params []string) string {
-	if value, ok := wordValue(word); ok {
+	if value, ok := shellcmd.WordValue(word); ok {
 		return value
 	}
 	parts := word.Parts

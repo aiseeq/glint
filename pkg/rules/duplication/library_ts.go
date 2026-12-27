@@ -212,6 +212,10 @@ type tsFunc struct {
 	bodyOpen, bodyClose int
 }
 
+// An arrow function of an expression has no braces: its bodyOpen is the first
+// token of the expression, and its bodyClose is -1. It is one of
+// tsSource.arrows, not of funcs.
+
 // tsSource is the tokens of a file, the matching bracket of every bracket,
 // its functions and the identifiers it declares, in order, and the names of
 // an object pattern or literal that name a property too (markShorthand).
@@ -219,6 +223,7 @@ type tsSource struct {
 	toks      []tsToken
 	match     []int
 	funcs     []tsFunc
+	arrows    []tsFunc
 	decls     []int
 	shorthand map[int]bool
 	// oddSpace is set when the file holds blanks or line ends the scanner
@@ -396,10 +401,14 @@ func (s *tsSource) scanParen(open int) {
 			before--
 		}
 		s.params(open, closeParen)
-		if s.text(after+1) != "{" || s.match[after+1] < 0 {
+		name, exported := s.bindingName(before)
+		if s.text(after+1) != "{" {
+			s.arrows = append(s.arrows, tsFunc{name: name, exported: exported, line: s.toks[open].line, paramsOpen: open, bodyOpen: after + 1, bodyClose: -1})
 			return
 		}
-		name, exported := s.bindingName(before)
+		if s.match[after+1] < 0 {
+			return
+		}
 		s.funcs = append(s.funcs, tsFunc{name: name, exported: exported, line: s.toks[open].line, paramsOpen: open, bodyOpen: after + 1, bodyClose: s.match[after+1]})
 	case "{":
 		if s.match[after] < 0 {

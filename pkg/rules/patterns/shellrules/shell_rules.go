@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aiseeq/akit/v2/secretmask"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -444,7 +446,7 @@ func literalCallWords(stmt *syntax.Stmt) []string {
 	}
 	words := make([]string, 0, len(call.Args))
 	for _, arg := range call.Args {
-		word, ok := wordValue(arg)
+		word, ok := shellcmd.WordValue(arg)
 		if !ok {
 			word = ""
 		}
@@ -706,6 +708,9 @@ func collectGraftNodes(n *yaml.Node, out *[]*yaml.Node) {
 // out too: on the empty input of a failed producer it fails by itself.
 func hidesProducerFailure(producer, tailCmd string) bool {
 	tail := commandWord(tailCmd)
+	if _, via := unwrapStep(tailCmd); slices.Contains(via, "xargs") {
+		tail = "xargs" // it reads the pipe, whatever it runs
+	}
 	if !newPipeProducers[producer] || tail == "head" || (!pipeFilters[tail] && !newPipeFilters[tail]) {
 		return false
 	}
@@ -926,7 +931,7 @@ func capturedFunctions(src *patternkit.ShellSource, funcs map[string]patternkit.
 // own output: the merge returns the container's stderr as data. A merge on a
 // later command of its pipeline is that command's own.
 func mergesContainerLog(text string) bool {
-	if !containerLogsReader.MatchString(text) {
+	if reader, _ := unwrapStep(text); !containerLogsReader.MatchString(reader) {
 		return false
 	}
 	_, rest, _ := strings.Cut(text, "|")
@@ -991,12 +996,9 @@ func checkCapturedFunctionOutput(r *shellRule, src *patternkit.ShellSource) []*c
 }
 
 var (
-	// containerLogsReader is a container log reader, after assignments and
-	// under sudo, env, timeout, nice or command, with global options of the
+	// containerLogsReader is a container log reader with global options of the
 	// tool: it writes the container's stderr to its own stderr.
-	containerLogsReader = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*` +
-		`(?:(?:sudo|env|timeout|nice|command)(?:\s+(?:-[ugCDn]\s+\S+|-\S+|[0-9.]+[smhd]?|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)*` +
-		`(?:docker|podman|nerdctl)(?:\s+(?:--(?:context|host|config|log-level)|-[Hc])\s+\S+)*(?:\s+container)?\s+logs\b`)
+	containerLogsReader = regexp.MustCompile(`^(?:docker|podman|nerdctl)(?:\s+(?:--(?:context|host|config|log-level)|-[Hc])\s+\S+)*(?:\s+container)?\s+logs\b`)
 	// stderrCapture is NAME=$(... 2>&1) with the merge at the end of the
 	// substitution.
 	stderrCapture = regexp.MustCompile(`(?:^|[\s;&(])([A-Za-z_][A-Za-z0-9_]*)=\$\(.*2>&1\s*\)`)
@@ -1548,7 +1550,8 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 	knownSecrets := make(map[string]bool)
 	for _, line := range src.Lines {
 		for _, m := range secretBackupAssignment.FindAllStringSubmatch(line.Text, -1) {
-			if secretBackupPathName.MatchString(strings.Trim(m[2], `"'`)) {
+			assignedPath := strings.Trim(m[2], `"'`)
+			if secretBackupPathName.MatchString(assignedPath) && !secretBackupTemplate(assignedPath) {
 				knownSecrets[m[1]] = true
 			}
 		}
@@ -1580,7 +1583,7 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 			}
 			source, dest := strings.Trim(m[1], `"'`), strings.Trim(m[2], `"'`)
 			sv, dv := secretBackupVarRef.FindStringSubmatch(source), secretBackupVarRef.FindStringSubmatch(dest)
-			secret := secretBackupPathName.MatchString(source) && !strings.HasSuffix(strings.ToLower(source), ".example")
+			secret := secretBackupPathName.MatchString(source) && !secretBackupTemplate(source)
 			if !secret && sv != nil {
 				secret = knownSecrets[sv[1]]
 			}
@@ -1599,6 +1602,10 @@ func checkSecretFileBackup(r *shellRule, src *patternkit.ShellSource) []*core.Vi
 		}
 	}
 	return out
+}
+
+func secretBackupTemplate(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".example") || secretmask.IsEnvTemplate(path.Base(name))
 }
 
 var shellExitFailRe = regexp.MustCompile(`\bexit\s+[1-9]`)

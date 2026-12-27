@@ -59,13 +59,32 @@ func (r *MdBrokenLinkRule) ReadsOtherFiles() bool { return true }
 
 // AnalyzeFile checks every local link of a Markdown document.
 func (r *MdBrokenLinkRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+	var violations []*core.Violation
+	for _, link := range LocalMarkdownLinks(ctx) {
+		if _, err := os.Stat(link.Path); err == nil {
+			continue
+		}
+		violations = append(violations, r.report(ctx, link.Line, link.Target))
+	}
+	return violations
+}
+
+// MarkdownLink is a link of a Markdown document to a local file.
+type MarkdownLink struct {
+	Line int
+	// Target is the file part of the link as the document writes it.
+	Target string
+	// Path is the file the link names, whether it exists or not.
+	Path string
+}
+
+// LocalMarkdownLinks returns the links of a Markdown document that name local
+// files, in the order of the text; none for a file of another kind.
+func LocalMarkdownLinks(ctx *core.FileContext) []MarkdownLink {
 	if !strings.HasSuffix(ctx.Path, ".md") {
 		return nil
 	}
-
-	docDir := filepath.Dir(ctx.Path)
-	var violations []*core.Violation
-
+	var links []MarkdownLink
 	for i, line := range scanMarkdown(ctx.Lines) {
 		if line.code {
 			continue
@@ -81,18 +100,14 @@ func (r *MdBrokenLinkRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation 
 			}
 			// A root-relative target resolves from the repository root, as
 			// GitHub renders it; everything else from the document's directory.
-			base := docDir
+			base := filepath.Dir(ctx.Path)
 			if strings.HasPrefix(target, "/") {
 				base = ctx.ProjectRoot
 			}
-			if _, err := os.Stat(filepath.Join(base, filePathOf(target))); err == nil {
-				continue
-			}
-			violations = append(violations, r.report(ctx, i+1, target))
+			links = append(links, MarkdownLink{Line: i + 1, Target: target, Path: filepath.Join(base, filePathOf(target))})
 		}
 	}
-
-	return violations
+	return links
 }
 
 // linkDestination parses the destination at the start of s, the text after

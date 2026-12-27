@@ -1,6 +1,10 @@
 package doccheck
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/aiseeq/akit/v2/mdfence"
+)
 
 // The one recognizer of Markdown code for the md-* rules: fenced and indented
 // code blocks, inline code spans and HTML comments, following CommonMark.
@@ -17,60 +21,32 @@ type markdownLine struct {
 	prose string
 }
 
-// markdownFence is an open fenced code block: its character and length.
-type markdownFence struct {
-	char   byte
-	length int
-}
-
-// scanMarkdown classifies every line of a Markdown document.
+// scanMarkdown classifies every line of a Markdown document. A comment and a
+// code block hide each other's marks: a fence inside a comment opens no block,
+// and a comment opens on a line of prose only. A comment that begins its line is
+// a block of its own; one inside a line of text belongs to the paragraph, which
+// goes on after it.
 func scanMarkdown(lines []string) []markdownLine {
 	result := make([]markdownLine, len(lines))
-	var fence *markdownFence
-	inComment := false
-	// listContent is the column where the content of the innermost open list
-	// item starts; an indented line is code only four columns past it.
-	listContent := 0
-	previousBlank := true
-	previousCode := false
-
+	var blocks mdfence.Walker
+	inComment, hidden := false, ""
 	for i, line := range lines {
-		indent, rest := leadingColumns(line)
-		blank := strings.TrimSpace(line) == ""
-
-		if fence != nil {
+		outside := line
+		if inComment {
+			outside = hidden
+		}
+		if block := blocks.Next(outside); block.Kind != mdfence.TextLine || block.Block > 0 {
 			result[i].code = true
-			if closesFence(rest, indent, *fence) {
-				fence = nil
-			}
-			previousBlank, previousCode = false, true
 			continue
 		}
-		if !inComment {
-			if opened, ok := opensFence(rest, indent); ok {
-				fence = &opened
-				result[i].code = true
-				previousBlank, previousCode = false, true
-				continue
-			}
-			if !blank && indent-listContent >= 4 && (previousBlank || previousCode) {
-				result[i].code = true
-				previousBlank, previousCode = false, true
-				continue
-			}
-		}
-
-		if !blank && !inComment {
-			switch content, isItem := listItemContent(line, indent); {
-			case isItem:
-				listContent = content
-			case indent < listContent && previousBlank:
-				listContent = 0 // a paragraph back at the margin ends the list
-			}
-		}
-
+		wasInComment := inComment
 		result[i].prose, inComment = blankInlineCode(line, inComment)
-		previousBlank, previousCode = blank, false
+		if inComment && !wasInComment {
+			hidden = "text"
+			if strings.HasPrefix(strings.TrimLeft(line, " \t-*+"), "<!--") {
+				hidden = ""
+			}
+		}
 	}
 	return result
 }
@@ -92,67 +68,12 @@ func leadingColumns(line string) (int, string) {
 	return columns, ""
 }
 
-// opensFence recognizes an opening code fence: up to three columns of
-// indentation, then three or more backticks or tildes. A backtick fence's
-// info string cannot hold a backtick.
-func opensFence(rest string, indent int) (markdownFence, bool) {
-	if indent > 3 || len(rest) < 3 || (rest[0] != '`' && rest[0] != '~') {
-		return markdownFence{}, false
-	}
-	char := rest[0]
-	length := runLength(rest, char)
-	if length < 3 {
-		return markdownFence{}, false
-	}
-	if char == '`' && strings.IndexByte(rest[length:], '`') >= 0 {
-		return markdownFence{}, false
-	}
-	return markdownFence{char: char, length: length}, true
-}
-
-// closesFence recognizes the closing fence of an open block: the same
-// character, at least as many of it, nothing but spaces after.
-func closesFence(rest string, indent int, fence markdownFence) bool {
-	if indent > 3 {
-		return false
-	}
-	length := runLength(rest, fence.char)
-	return length >= fence.length && strings.TrimSpace(rest[length:]) == ""
-}
-
 func runLength(s string, char byte) int {
 	n := 0
 	for n < len(s) && s[n] == char {
 		n++
 	}
 	return n
-}
-
-// listItemContent recognizes a list item marker (-, *, + or 1. / 1)) after the
-// line's indentation and returns the column where the item's content starts.
-func listItemContent(line string, indent int) (int, bool) {
-	_, rest := leadingColumns(line)
-	marker := 0
-	switch {
-	case rest != "" && strings.IndexByte("-*+", rest[0]) >= 0:
-		marker = 1
-	default:
-		for marker < len(rest) && marker < 9 && rest[marker] >= '0' && rest[marker] <= '9' {
-			marker++
-		}
-		if marker == 0 || marker >= len(rest) || (rest[marker] != '.' && rest[marker] != ')') {
-			return 0, false
-		}
-		marker++
-	}
-	if marker < len(rest) && rest[marker] != ' ' && rest[marker] != '\t' {
-		return 0, false
-	}
-	spaces := runLength(rest[marker:], ' ')
-	if spaces == 0 || spaces > 4 {
-		spaces = 1
-	}
-	return indent + marker + spaces, true
 }
 
 // blankInlineCode replaces the content of inline code spans and HTML comments

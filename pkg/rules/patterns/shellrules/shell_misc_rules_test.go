@@ -105,6 +105,7 @@ name=${2:-$(agent_name "$v")}
 out=$repo/dist/$name
 rm -rf "$out" # want
 rm -rf "$repo/build/$1" # want
+[ -d "$out" ] && sudo -u app rm -rf "$repo/$name" # want
 `)
 	shellWanted(t, "shell-rm-rf-unvalidated-argument", "checked.sh", `#!/bin/bash
 name=$1

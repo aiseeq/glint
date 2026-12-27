@@ -866,6 +866,9 @@ func TestOtherWorktreeKeys(t *testing.T) {
 	at := func(path string) string { return filepath.Join(base, path) }
 	for path, content := range map[string]string{
 		"main/.git/HEAD":                   "ref: refs/heads/main\n",
+		"main/.git/objects/.keep":          "",
+		"main/.git/refs/.keep":             "",
+		"main/.git/worktrees/wt/HEAD":      "ref: refs/heads/main\n",
 		"main/.git/worktrees/wt/commondir": "../..\n",
 		"main/.git/worktrees/wt/gitdir":    at("wt/.git") + "\n",
 		"wt/.git":                          "gitdir: " + at("main/.git/worktrees/wt") + "\n",

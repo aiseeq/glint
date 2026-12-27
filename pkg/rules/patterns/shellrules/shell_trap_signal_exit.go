@@ -294,9 +294,16 @@ func loopPaths(body handlerPaths) handlerPaths {
 // unprefixed drops command and builtin before the name of a command, and
 // tells whether any stood there.
 func unprefixed(args []*syntax.Word) ([]*syntax.Word, bool) {
-	n := 0
-	for n < len(args) && (wordLit(args[n]) == "builtin" || wordLit(args[n]) == "command") {
-		n++
+	rest := dropBuiltinPrefix(args, wordLit)
+	return rest, len(rest) < len(args)
+}
+
+// dropBuiltinPrefix drops the words command and builtin before the name of a
+// command of the shell itself: exit, return, set, trap. shellcmd.Unwrap does
+// not serve here: it drops sudo, env and exec too, and sudo exit ends no shell.
+func dropBuiltinPrefix[T any](words []T, value func(T) string) []T {
+	for len(words) > 0 && (value(words[0]) == "builtin" || value(words[0]) == "command") {
+		words = words[1:]
 	}
-	return args[n:], n > 0
+	return words
 }

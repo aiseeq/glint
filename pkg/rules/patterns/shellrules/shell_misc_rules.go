@@ -420,7 +420,7 @@ func checkRmRfArgument(r *shellRule, src *patternkit.ShellSource) []*core.Violat
 		if inFunc[s.Line] {
 			continue
 		}
-		command := sudoPrefix.ReplaceAllString(patternkit.CommandPrefix.ReplaceAllString(s.Text, ""), "")
+		command, _ := unwrapStep(s.Text)
 		if !rmRecursive.MatchString(command) {
 			continue
 		}

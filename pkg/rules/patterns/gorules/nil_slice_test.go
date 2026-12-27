@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // A slice variable of a nested module seen through a dot import is judged by
@@ -233,7 +234,7 @@ func example() {
 	typed := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			untyped := rule.AnalyzeFile(createNilSliceContext(t, "service.go", tt.code))
+			untyped := rule.AnalyzeFile(rulestest.InMemoryFileContext(t, "service.go", tt.code))
 			for mode, violations := range map[string][]*core.Violation{"untyped": untyped, "typed": typed[tt.name]} {
 				expectMatch := tt.expectMatch
 				if mode == "typed" {
@@ -248,28 +249,6 @@ func example() {
 			}
 		})
 	}
-}
-
-// Helper function
-func createNilSliceContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   rulestest.SplitLines(code),
-		Content: []byte(code),
-	}
-
-	if len(path) > 3 && path[len(path)-3:] == ".go" {
-		parser := core.NewParser()
-		fset, ast, err := parser.ParseGoFile(path, []byte(code))
-		if err != nil {
-			t.Fatalf("Failed to parse Go code: %v", err)
-		}
-		ctx.SetGoAST(fset, ast)
-	}
-
-	return ctx
 }
 
 // Real repros from glint's own sources: a name from the "looks like a slice"
@@ -328,7 +307,7 @@ func find(pattern *regexp.Regexp, content string) string {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := createNilSliceContext(t, "svc.go", tc.code)
+			ctx := rulestest.InMemoryFileContext(t, "svc.go", tc.code)
 			violations := NewNilSliceRule().AnalyzeFile(ctx)
 			if len(violations) != 0 {
 				t.Fatalf("expected no findings, got %d: %s", len(violations), violations[0].Suggestion)
@@ -343,7 +322,7 @@ func find(pattern *regexp.Regexp, content string) string {
 
 // A genuine nil-slice comparison must still be reported.
 func TestNilSliceStillReportsDeclaredSlice(t *testing.T) {
-	ctx := createNilSliceContext(t, "svc.go", `package svc
+	ctx := rulestest.InMemoryFileContext(t, "svc.go", `package svc
 
 func process() int {
 	items := []string{}
