@@ -258,7 +258,10 @@ func checkGrepFilterExits(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 			text = m[2]
 		}
 		elements := pipeElements(text)
-		if len(elements) < 2 || !invertedGrep.MatchString(sudoPrefix.ReplaceAllString(elements[len(elements)-1], "")) || !options.step(s).may(stateErrexit, true) {
+		if len(elements) < 2 {
+			continue
+		}
+		if filter, _ := unwrapStep(elements[len(elements)-1]); !invertedGrep.MatchString(filter) || !options.step(s).may(stateErrexit, true) {
 			continue
 		}
 		out = appendReport(out, src.Report(r, s.Line,

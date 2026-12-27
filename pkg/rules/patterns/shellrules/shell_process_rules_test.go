@@ -190,8 +190,12 @@ echo "$(cat worker.pid)" | xargs kill
 func TestShellPkillMatchesOwnWrapperGoExec(t *testing.T) {
 	project := rulestest.Project(t, map[string]string{"main.go": `package main
 import "os/exec"
+var script string
 func main() {
 	exec.Command("sh", "-c", "pkill -f worker-loop")
+	exec.Command("/bin/bash", "-euo", "pipefail", "-c", "pkill -f worker-loop")
+	exec.Command("bash", "stop.sh", "-c", "pkill -f worker-loop")
+	exec.Command("bash", "-c", script, "pkill -f worker-loop")
 }
 `})
 	rule, ok := rules.Get("shell-pgrep-matches-own-wrapper")
@@ -202,7 +206,7 @@ func main() {
 	require.True(t, ok, "rule must inspect Go exec.Command shell scripts")
 	got, err := goRule.AnalyzeGoProject(project)
 	require.NoError(t, err)
-	require.Len(t, got, 1)
+	assert.Equal(t, []int{5, 6}, rulestest.ViolationLines(got))
 }
 
 // Repro from a real project: a server started in the background was stopped

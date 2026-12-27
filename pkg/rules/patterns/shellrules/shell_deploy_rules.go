@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -68,9 +69,7 @@ func checkDockerPSNameFilterAsRunningCheck(r *shellRule, src *patternkit.ShellSo
 				continue
 			}
 			producer := strings.TrimSpace(elements[0])
-			producer = patternkit.CommandPrefix.ReplaceAllString(producer, "")
-			producer = envPrefix.ReplaceAllString(producer, "")
-			producer = sudoPrefix.ReplaceAllString(producer, "")
+			producer, _ = unwrapStep(producer)
 			if !dockerPSCommand.MatchString(producer) || dockerStatusRun.MatchString(producer) {
 				continue
 			}
@@ -113,9 +112,7 @@ func dockerTeardownInThenBranch(segs []patternkit.ShellSegment, condition patter
 			if strings.HasPrefix(word, "log_") || word == "log" || word == "echo" || word == "printf" || word == "cd" {
 				continue
 			}
-			command = patternkit.CommandPrefix.ReplaceAllString(command, "")
-			command = envPrefix.ReplaceAllString(command, "")
-			command = sudoPrefix.ReplaceAllString(command, "")
+			command, _ = unwrapStep(command)
 			return dockerTeardownLine.MatchString(command)
 		}
 	}
@@ -554,13 +551,22 @@ func quietServiceCall(command string) bool {
 	return loc != nil && !insideQuotes(command, loc[0]+1) && !patternkit.FileRedirect.MatchString(devNullStderr.ReplaceAllString(command, " "))
 }
 
-var sudoPrefix = regexp.MustCompile(`^sudo\s+(?:-[ugCDhpRrT]\s+\S+\s+|-\S+\s+)*`)
-
 var envPrefix = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+`)
 
-// commandWord returns the command a step runs, after if/!/then and
-// environment assignments.
+// commandWord returns the program a step runs, after if/!/then, environment
+// assignments and wrappers such as sudo or nohup.
 func commandWord(command string) string {
+	program, _ := unwrapStep(command)
+	if words := quotedFields(program); len(words) > 0 {
+		return strings.Trim(words[0], "({")
+	}
+	return ""
+}
+
+// unwrapStep returns the text of a step from its program on, without
+// if/!/then, environment assignments and wrappers, and the wrappers in their
+// order, by name: a rule about a wrapper itself, as flock or xargs, reads them.
+func unwrapStep(command string) (program string, via []string) {
 	command = patternkit.CommandPrefix.ReplaceAllString(strings.TrimSpace(command), "")
 	command = envPrefix.ReplaceAllString(command, "")
 	words := quotedFields(command)
@@ -568,14 +574,12 @@ func commandWord(command string) string {
 	for i, raw := range words {
 		values[i] = bashWordText(raw) // the wrappers read the words bash gives them
 	}
-	for i := 0; i < len(words); {
-		next, wrapped := skipCommandWrapper(values, i)
-		if !wrapped {
-			return strings.Trim(words[i], "({")
-		}
-		i = next
+	start, via := shellcmd.Unwrap(values)
+	program = command
+	for _, raw := range words[:start] {
+		program = strings.TrimLeft(program, " \t\n")[len(raw):]
 	}
-	return ""
+	return strings.TrimSpace(program), via
 }
 
 // quotedFields splits a command at its blanks outside quotes, command

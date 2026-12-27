@@ -102,19 +102,11 @@ func calledScript(call *shellcmd.Call) string {
 	if !shellcmd.IsShell(call.Name) {
 		return ""
 	}
-	for _, a := range call.Args {
-		if a == "-c" {
-			return ""
-		}
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		if a = strings.Trim(a, `"'`); scriptSuffix.MatchString(a) {
-			return a
-		}
+	source, _, script := shellcmd.ShellScript(call.Name, call.Args)
+	if script = strings.Trim(script, `"'`); source != shellcmd.ScriptFile || !scriptSuffix.MatchString(script) {
 		return ""
 	}
-	return ""
+	return script
 }
 
 func isRunScript(name string) bool {
