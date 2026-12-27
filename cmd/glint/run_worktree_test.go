@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
 
 func TestWorktreeProjectJournalAndStats(t *testing.T) {
@@ -18,6 +21,9 @@ func TestWorktreeProjectJournalAndStats(t *testing.T) {
 	worktree := t.TempDir()
 	gitdir := filepath.Join(project, ".git", "worktrees", "branch")
 	if err := os.MkdirAll(gitdir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitdir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("../..\n"), 0600); err != nil {
@@ -128,6 +134,15 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	if err := os.MkdirAll(gitdir, 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(gitdir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gitdir, "objects"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gitdir, "refs"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(submodule, ".git"), []byte("gitdir: ../.git/modules/module\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +177,61 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	encoded, _ := json.Marshal(report.RulesWithFindings)
 	if !strings.Contains(string(encoded), `"main_roots":1`) {
 		t.Errorf("legacy findings = %s", encoded)
+	}
+}
+
+// Trees git itself makes without a main checkout glint can name: a worktree of
+// a bare repository and a worktree of a submodule.
+func TestWorktreesWithoutMainCheckout(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	at := func(path string) string { return filepath.Join(base, path) }
+	git := func(dir string, args ...string) {
+		t.Helper()
+		settings := []string{"-C", dir, "-c", "protocol.file.allow=always", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}
+		if out, err := exec.Command("git", append(settings, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	for _, dir := range []string{"library", "app"} {
+		git(base, "init", "-q", dir)
+		git(at(dir), "commit", "-q", "--allow-empty", "-m", "first")
+	}
+	git(base, "clone", "-q", "--bare", "library", "bare")
+	git(at("bare"), "worktree", "add", "-q", at("of-bare"), "-b", "side")
+	git(at("app"), "submodule", "--quiet", "add", at("library"), "module")
+	git(at("app/module"), "worktree", "add", "-q", at("of-module"), "-b", "side")
+
+	for dir, want := range map[string]string{
+		"app": at("app"), "app/module": at("app/module"), "bare": "", "of-bare": "", "of-module": "",
+	} {
+		if got, err := permanentProject(at(dir)); err != nil || got != want {
+			t.Errorf("project of %s = %q, want %q, error %v", dir, got, want, err)
+		}
+	}
+	for _, dir := range []string{"bare", "of-bare", "of-module"} {
+		if got, err := core.OtherWorktreePaths(at(dir)); err != nil || len(got) != 0 {
+			t.Errorf("other worktrees of %s = %v, error %v", dir, got, err)
+		}
+	}
+}
+
+// A .git that is a link to a directory makes a main checkout, as git sees it.
+func TestProjectWithLinkedGitDirectory(t *testing.T) {
+	root, err := filepath.Abs(permanentTestRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apart := filepath.Join(root, "apart")
+	if err := os.Rename(filepath.Join(root, ".git"), apart); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(apart, filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := permanentProject(root); err != nil || got != root {
+		t.Fatalf("project = %q, want %q, error %v", got, root, err)
 	}
 }
 

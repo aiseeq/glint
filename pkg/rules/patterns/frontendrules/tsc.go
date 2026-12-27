@@ -668,6 +668,7 @@ func runWithBuildInfo(tsc, dir string, args []string, buildInfo string, reuse bo
 	if err != nil {
 		return nil, nil, errors.Join(err, removeTempBuildInfo(temp))
 	}
+	// TypeScript writes this build-info file itself, so the replacement cannot use atomicfile's writer.
 	if err := os.Rename(temp, buildInfo); err != nil {
 		return nil, nil, errors.Join(fmt.Errorf("install tsc build info %s: %w", buildInfo, err), removeTempBuildInfo(temp))
 	}

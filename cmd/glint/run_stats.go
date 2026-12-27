@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
+	"github.com/aiseeq/akit/v2/filelock"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/spf13/cobra"
 )
@@ -131,25 +134,11 @@ func runStats(cmd *cobra.Command, _ []string) (retErr error) {
 	if err := ensureRunJournalDirectory(path, "stats"); err != nil {
 		return err
 	}
-	lock, err := openRunJournalLock(path, "stats")
+	lock, err := filelock.Lock(context.Background(), path+".lock", filelock.Shared)
 	if err != nil {
-		return err
-	}
-	locked := false
-	defer func() {
-		if locked {
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("unlock run journal: %w", err))
-			}
-		}
-		if err := lock.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("close run journal lock: %w", err))
-		}
-	}()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
 		return fmt.Errorf("lock run journal for reading: %w", err)
 	}
-	locked = true
+	defer filelock.Unlock(lock)
 	report, err := makeStatsReport(path, statsDays, time.Now())
 	if err != nil {
 		return err
@@ -465,53 +454,21 @@ func foldRotatedJournal(path string) error {
 	return writeDailyAtomic(dailyPath, header, data)
 }
 
-func writeDailyAtomic(path string, header dailyHeader, data map[string]*dailyRecord) (retErr error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".runs-daily-*")
-	if err != nil {
-		return fmt.Errorf("create temporary daily journal: %w", err)
-	}
-	closed := false
-	renamed := false
-	defer func() {
-		if !closed {
-			if err := tmp.Close(); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("close temporary daily journal: %w", err))
+func writeDailyAtomic(path string, header dailyHeader, data map[string]*dailyRecord) error {
+	fill := func(w io.Writer) error {
+		if err := json.NewEncoder(w).Encode(header); err != nil {
+			return fmt.Errorf("encode daily journal header: %w", err)
+		}
+		for _, day := range slices.Sorted(maps.Keys(data)) {
+			if err := json.NewEncoder(w).Encode(data[day]); err != nil {
+				return fmt.Errorf("encode daily journal day %s: %w", day, err)
 			}
 		}
-		if !renamed {
-			if err := os.Remove(tmp.Name()); err != nil && !os.IsNotExist(err) {
-				retErr = errors.Join(retErr, fmt.Errorf("remove temporary daily journal: %w", err))
-			}
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("set temporary daily journal permissions: %w", err)
+		return nil
 	}
-	writer := bufio.NewWriter(tmp)
-	if err := json.NewEncoder(writer).Encode(header); err != nil {
-		return fmt.Errorf("encode daily journal header: %w", err)
+	if err := atomicfile.WriteFuncSync(path, 0o600, fill); err != nil {
+		return fmt.Errorf("write daily journal: %w", err)
 	}
-	days := slices.Sorted(maps.Keys(data))
-	for _, day := range days {
-		if err := json.NewEncoder(writer).Encode(data[day]); err != nil {
-			return fmt.Errorf("encode daily journal day %s: %w", day, err)
-		}
-	}
-	if err := writer.Flush(); err != nil {
-		return fmt.Errorf("flush daily journal: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync daily journal: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		closed = true
-		return fmt.Errorf("close daily journal: %w", err)
-	}
-	closed = true
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("replace daily journal: %w", err)
-	}
-	renamed = true
 	return nil
 }
 

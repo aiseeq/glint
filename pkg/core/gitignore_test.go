@@ -102,6 +102,9 @@ func TestWalkerRespectsAncestorGitignoreFromRepoRoot(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
 	writeTree(t, repo, map[string]string{
+		".git/HEAD":           "ref: refs/heads/main\n",
+		".git/objects/.keep":  "",
+		".git/refs/.keep":     "",
 		".gitignore":          "/front/report/\n",
 		"front/report/big.js": "var x = 1\n",
 		"front/src/app.ts":    "export {}\n",
@@ -197,17 +200,24 @@ func TestOtherWorktreePaths(t *testing.T) {
 	base := t.TempDir()
 	at := func(path string) string { return filepath.Join(base, path) }
 	writeTree(t, base, map[string]string{
-		"main/.git/HEAD":                    "ref: refs/heads/main\n",
-		"main/.git/worktrees/wt/commondir":  "../..\n",
-		"main/.git/worktrees/wt/gitdir":     at("wt/.git") + "\n",
-		"main/.git/worktrees/rel/commondir": "../..\n",
-		"main/.git/worktrees/rel/gitdir":    "../../../../rel/.git\n",
-		"main/.git/modules/sub/HEAD":        "ref: refs/heads/main\n",
-		"main/sub/.git":                     "gitdir: ../.git/modules/sub\n",
-		"wt/.git":                           "gitdir: " + at("main/.git/worktrees/wt") + "\n",
-		"wt/cmd/tool/main.go":               "package main\n",
-		"rel/.git":                          "gitdir: ../main/.git/worktrees/rel\n",
-		"plain/app.go":                      "package app\n",
+		"main/.git/HEAD":                      "ref: refs/heads/main\n",
+		"main/.git/objects/.keep":             "",
+		"main/.git/refs/.keep":                "",
+		"main/.git/worktrees/wt/HEAD":         "ref: refs/heads/main\n",
+		"main/.git/worktrees/wt/commondir":    "../..\n",
+		"main/.git/worktrees/wt/gitdir":       at("wt/.git") + "\n",
+		"main/.git/worktrees/rel/commondir":   "../..\n",
+		"main/.git/worktrees/rel/HEAD":        "ref: refs/heads/main\n",
+		"main/.git/worktrees/rel/gitdir":      "../../../../rel/.git\n",
+		"main/.git/modules/sub/HEAD":          "ref: refs/heads/main\n",
+		"main/.git/modules/sub/objects/.keep": "",
+		"main/.git/modules/sub/refs/.keep":    "",
+		"main/sub/.git":                       "gitdir: ../.git/modules/sub\n",
+		"wt/.git":                             "gitdir: " + at("main/.git/worktrees/wt") + "\n",
+		"wt/cmd/tool/main.go":                 "package main\n",
+		"rel/.git":                            "gitdir: ../main/.git/worktrees/rel\n",
+		"plain/app.go":                        "package app\n",
+		"stale/.git":                          "gitdir: /missing/worktrees/stale\n",
 	})
 
 	for path, want := range map[string][]string{
@@ -221,6 +231,8 @@ func TestOtherWorktreePaths(t *testing.T) {
 		"wt/cmd/tool/main.go": {at("main/cmd/tool/main.go"), at("rel/cmd/tool/main.go")},
 		"plain/app.go":        nil,
 		"wt/cmd/tool/gone.go": {at("main/cmd/tool/gone.go"), at("rel/cmd/tool/gone.go")},
+		"wt/gone/dir/x.go":    {at("main/gone/dir/x.go"), at("rel/gone/dir/x.go")},
+		"stale":               nil,
 	} {
 		got, err := OtherWorktreePaths(at(path))
 		require.NoError(t, err, path)

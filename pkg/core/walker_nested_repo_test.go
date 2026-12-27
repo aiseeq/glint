@@ -87,6 +87,79 @@ func TestWalkerWalksNestedWorktreeAsProjectRoot(t *testing.T) {
 	}
 }
 
+func TestWalkerSkipsEmptyGitMarker(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"nested/main.go":     "package nested\n",
+	})
+	empty := filepath.Join(root, "nested", ".git")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findGitRepoRoot(empty); err != nil || got != root {
+		t.Fatalf("empty marker resolved to %s, want %s, error %v", got, root, err)
+	}
+	if nested, err := hasOwnGit(filepath.Join(root, "nested")); err != nil || nested {
+		t.Fatalf("empty marker is a nested repository: %v, %v", nested, err)
+	}
+	if got := walkedPaths(t, NewWalker(root, DefaultConfig())); got != "nested/main.go" {
+		t.Fatalf("empty marker hid its directory: %s", got)
+	}
+}
+
+// A damaged .git marks a tree apart, as a whole one does: it must not stop the
+// check of the project around it.
+func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		".git/HEAD":          "ref: refs/heads/main\n",
+		".git/objects/.keep": "",
+		".git/refs/.keep":    "",
+		"main.go":            "package main\n",
+		"garbage/.git":       "garbage\n",
+		"garbage/a.go":       "package a\n",
+		"headless/.git/x":    "x\n",
+		"headless/b.go":      "package b\n",
+		"wrong/.git/HEAD":    "garbage\n",
+		"wrong/c.go":         "package c\n",
+	})
+	if got := walkedPaths(t, NewWalker(root, DefaultConfig())); got != "main.go" {
+		t.Fatalf("got %s, want main.go", got)
+	}
+}
+
+// The repository is found through a symbolic link in the terms of the link, so
+// its .gitignore and its nested repositories hold there too.
+func TestWalkerRespectsRepositoryBehindLink(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	writeTree(t, repo, map[string]string{
+		".git/HEAD":            "ref: refs/heads/main\n",
+		".git/objects/.keep":   "",
+		".git/refs/.keep":      "",
+		".git/info/exclude":    "/sub/private/\n",
+		".gitignore":           "/sub/ignored/\n",
+		"sub/main.go":          "package main\n",
+		"sub/ignored/a.go":     "package a\n",
+		"sub/private/b.go":     "package b\n",
+		"sub/nested/.git/HEAD": "ref: refs/heads/main\n",
+		"sub/nested/c.go":      "package c\n",
+	})
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findGitRepoRoot(filepath.Join(link, "sub")); err != nil || got != link {
+		t.Fatalf("root is %s, want %s, error %v", got, link, err)
+	}
+	if got := walkedPaths(t, NewWalker(filepath.Join(link, "sub"), DefaultConfig())); got != "main.go" {
+		t.Fatalf("got %s, want main.go", got)
+	}
+}
+
 func TestWalkerSkipsUnreadableIgnoredDirectoryBeforeLookingForRepository(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any directory")

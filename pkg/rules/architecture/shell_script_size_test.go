@@ -13,6 +13,25 @@ import (
 	"github.com/aiseeq/glint/pkg/core"
 )
 
+func TestRepositoryNeutralEnvKeepsCommandLineSettings(t *testing.T) {
+	settings := []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=safe.directory",
+		"GIT_CONFIG_VALUE_0=/foreign",
+		"GIT_CONFIG_PARAMETERS='safe.directory'='/foreign'",
+	}
+	env, err := repositoryNeutralEnv(append([]string{"GIT_DIR=/foreign/.git", "GIT_PREFIX=sub/"}, settings...))
+	require.NoError(t, err)
+	assert.Equal(t, settings, env)
+}
+
+func neutralEnv(t *testing.T) []string {
+	t.Helper()
+	env, err := repositoryNeutralEnv(os.Environ())
+	require.NoError(t, err)
+	return env
+}
+
 func shellOfSize(size int) string {
 	head := "#!/bin/bash\n"
 	return head + strings.Repeat("x", size-len(head))
@@ -60,7 +79,7 @@ func TestShellScriptSizeRule(t *testing.T) {
 func TestShellScriptSizeRuleOutsideARepository(t *testing.T) {
 	root := t.TempDir()
 	cmd := exec.Command("git", "-C", root, "rev-parse", "--git-dir")
-	cmd.Env = repositoryNeutralEnv(os.Environ())
+	cmd.Env = neutralEnv(t)
 	require.Error(t, cmd.Run(), "the temporary directory must lie outside every repository")
 	assert.Empty(t, analyzeIn(t, NewShellScriptSizeRule(), root, "ops/big.sh", shellOfSize(defaultShellScriptMaxBytes+2048)))
 }
@@ -70,7 +89,7 @@ func emptyRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	cmd := exec.Command("git", "-C", root, "init", "-q")
-	cmd.Env = repositoryNeutralEnv(os.Environ())
+	cmd.Env = neutralEnv(t)
 	require.NoError(t, cmd.Run())
 	return root
 }
@@ -81,7 +100,7 @@ func committedRepo(t *testing.T, files map[string]string) string {
 	root := t.TempDir()
 	git := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = repositoryNeutralEnv(os.Environ())
+		cmd.Env = neutralEnv(t)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
@@ -162,7 +181,7 @@ func TestShellScriptSizeRuleReadsTheCommittedBlob(t *testing.T) {
 	root := committedRepo(t, map[string]string{"ops/big.sh": shellOfSize(limit + 2048), "ops/empty.sh": ""})
 	git := func(args ...string) string {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		cmd.Env = repositoryNeutralEnv(os.Environ())
+		cmd.Env = neutralEnv(t)
 		out, err := cmd.Output()
 		require.NoError(t, err)
 		return strings.TrimSpace(string(out))
@@ -205,7 +224,7 @@ func TestShellScriptSizeRuleTellsAFailedHead(t *testing.T) {
 	limit := defaultShellScriptMaxBytes
 	root := committedRepo(t, map[string]string{"ops/big.sh": shellOfSize(limit + 2048)})
 	cmd := exec.Command("git", "-C", root, "rev-parse", "HEAD:ops/big.sh")
-	cmd.Env = repositoryNeutralEnv(os.Environ())
+	cmd.Env = neutralEnv(t)
 	out, err := cmd.Output()
 	require.NoError(t, err)
 	blob := strings.TrimSpace(string(out))
@@ -229,7 +248,7 @@ func TestShellScriptSizeRuleReadsGitInAnyLocale(t *testing.T) {
 
 	empty := t.TempDir()
 	cmd := exec.Command("git", "-C", empty, "init", "-q")
-	cmd.Env = repositoryNeutralEnv(os.Environ())
+	cmd.Env = neutralEnv(t)
 	require.NoError(t, cmd.Run())
 	found = analyzeIn(t, NewShellScriptSizeRule(), empty, "ops/big.sh", shellOfSize(limit+1))
 	require.Len(t, found, 1)
@@ -245,7 +264,7 @@ func TestShellScriptSizeRuleFollowsMoves(t *testing.T) {
 	git := func(root string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		cmd.Env = repositoryNeutralEnv(os.Environ())
+		cmd.Env = neutralEnv(t)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
@@ -324,7 +343,7 @@ func TestShellScriptSizeRuleSkipsLinks(t *testing.T) {
 	require.NoError(t, os.Symlink("../scripts/check.sh", filepath.Join(root, "githooks", "pre-commit")))
 	require.NoError(t, os.Symlink("check.sh", filepath.Join(root, "scripts", "link.sh")))
 	cmd := exec.Command("git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "links")
-	cmd.Env = repositoryNeutralEnv(os.Environ())
+	cmd.Env = neutralEnv(t)
 	require.NoError(t, exec.Command("git", "-C", root, "add", "-A").Run())
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))

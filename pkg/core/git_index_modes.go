@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 // runGitIndexModes lists the index entries of the repository with the top
@@ -51,15 +53,19 @@ func GitIndexModes(root, pathspec string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make %s absolute: %w", root, err)
 	}
-	repo := findGitRepoRoot(abs)
-	if inside, err := hasOwnGit(repo); err != nil || !inside {
-		return map[string]string{}, err
+	git, readErr := readGitRoot(abs)
+	if errors.Is(readErr, gitroot.ErrNotRepository) {
+		return map[string]string{}, nil
+	}
+	repo, err := findGitRepoRoot(abs)
+	if err != nil {
+		return nil, err
 	}
 	key := indexModesKey{repo: repo, pathspec: pathspec}
 	// The state of the index joins the key: a mode changed between two runs
 	// in one process changes the answer.
-	if gitDir, gitDirErr := resolveGitDir(repo); gitDirErr == nil && gitDir != "" {
-		if info, statErr := os.Stat(filepath.Join(gitDir, "index")); statErr == nil {
+	if readErr == nil {
+		if info, statErr := os.Stat(filepath.Join(git.GitDir, "index")); statErr == nil {
 			key.hasIndex = true
 			key.indexSize = info.Size()
 			key.indexMtime = info.ModTime().UnixNano()

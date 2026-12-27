@@ -11,8 +11,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/aiseeq/glint/pkg/rules"
 )
@@ -126,6 +131,42 @@ func TestAppendRunJournalConcurrentWrites(t *testing.T) {
 	if lines != writers {
 		t.Fatalf("got %d journal lines, want %d", lines, writers)
 	}
+}
+
+func TestRunJournalOperationsWaitForDirectFlock(t *testing.T) {
+	requireWaitsForLock := func(path string, run func() error) {
+		t.Helper()
+		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX))
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			t.Fatalf("operation passed a held file lock: %v", err)
+		case <-time.After(30 * time.Millisecond):
+		}
+		require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN))
+		require.NoError(t, lock.Close())
+		require.NoError(t, <-done)
+	}
+
+	root := permanentTestRoot(t)
+	appendPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	t.Setenv("GLINT_RUN_LOG", appendPath)
+	requireWaitsForLock(appendPath, func() error { return appendRunJournal(runJournalEntry{Root: root}) })
+
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	if err := os.WriteFile(statsPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GLINT_RUN_LOG", statsPath)
+	oldOutput := statsOutput
+	statsOutput = "json"
+	t.Cleanup(func() { statsOutput = oldOutput })
+	quiet := &cobra.Command{}
+	quiet.SetOut(io.Discard)
+	requireWaitsForLock(statsPath, func() error { return runStats(quiet, nil) })
 }
 
 func TestAppendRunJournalRotates(t *testing.T) {
@@ -297,6 +338,14 @@ func permanentTestRoot(t *testing.T) string {
 		}
 	})
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"objects", "refs"} {
+		if err := os.Mkdir(filepath.Join(root, ".git", dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return root

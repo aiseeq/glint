@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/atomicfile"
 	"github.com/aiseeq/glint/pkg/core"
 	"golang.org/x/mod/modfile"
 )
@@ -235,21 +236,7 @@ func writeHostPaths(file, whose string, paths []string) error {
 	for _, path := range paths {
 		b.WriteString(path + "\n")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", file, err)
-	}
-	if _, err := tmp.WriteString(b.String()); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("write %s: %w", file, err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("write %s: %w", file, err)
-	}
-	if err := os.Rename(tmp.Name(), file); err != nil {
-		_ = os.Remove(tmp.Name())
+	if err := atomicfile.Write(file, []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", file, err)
 	}
 	return nil

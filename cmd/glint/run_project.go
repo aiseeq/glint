@@ -37,25 +37,52 @@ func permanentProject(root string) (string, error) {
 	if isDir, err := directoryExists(abs); err != nil || !isDir {
 		return "", err
 	}
-	checkout, err := enclosingCheckout(abs)
-	if err != nil || checkout == "" {
-		return "", err
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root: %w", err)
 	}
-	main, err := mainCheckout(checkout)
-	if err != nil || main == "" {
-		return "", err
+	repo, err := gitroot.Read(abs)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the repository of the project: %w", err)
+	}
+	main := repo.MainRoot
+	if repo.GitDir == repo.CommonDir {
+		if main, err = ownCheckout(repo); err != nil {
+			return "", err
+		}
+	}
+	if main == "" {
+		return "", nil
 	}
 	if temporary, err := temporaryPath(main); err != nil || temporary {
 		return "", err
 	}
-	if main == checkout {
+	if main == repo.Root {
 		return root, nil
 	}
-	rel, err := filepath.Rel(checkout, abs)
+	rel, err := filepath.Rel(repo.Root, abs)
 	if err != nil {
 		return "", fmt.Errorf("resolve project root in the main checkout: %w", err)
 	}
 	return filepath.Join(main, rel), nil
+}
+
+// ownCheckout returns the top of a checkout that shares its git directory with
+// no other: a repository with a .git directory or a submodule. It is empty for
+// a git directory kept apart from its checkout.
+func ownCheckout(repo gitroot.Repository) (string, error) {
+	isDir, err := directoryExists(filepath.Join(repo.Root, ".git"))
+	if err != nil {
+		return "", err
+	}
+	separator := string(os.PathSeparator)
+	if isDir || strings.Contains(repo.GitDir, separator+".git"+separator+"modules"+separator) {
+		return repo.Root, nil
+	}
+	return "", nil
 }
 
 // directoryExists reports a directory at path; a missing one is no error.
@@ -68,90 +95,6 @@ func directoryExists(path string) (bool, error) {
 		return false, fmt.Errorf("stat project directory: %w", err)
 	}
 	return info.IsDir(), nil
-}
-
-// enclosingCheckout returns the nearest directory at or above dir with a .git
-// entry, empty outside any repository.
-func enclosingCheckout(dir string) (string, error) {
-	for {
-		_, err := os.Stat(filepath.Join(dir, ".git"))
-		if err == nil {
-			return dir, nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("look for a repository: %w", err)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", nil
-		}
-		dir = parent
-	}
-}
-
-// mainCheckout returns the main checkout that a checkout belongs to: itself,
-// unless its .git is a file that leads elsewhere. It is empty when that file
-// leads to no repository, as after the main checkout is removed.
-func mainCheckout(checkout string) (string, error) {
-	marker := filepath.Join(checkout, ".git")
-	if isDir, err := directoryExists(marker); err != nil || isDir {
-		return checkout, err
-	}
-	content, err := os.ReadFile(marker)
-	if err != nil {
-		return "", fmt.Errorf("read the .git file: %w", err)
-	}
-	ref, ok := strings.CutPrefix(strings.TrimSpace(string(content)), "gitdir: ")
-	if !ok {
-		return "", nil
-	}
-	gitdir := resolveGitPath(checkout, strings.TrimSpace(ref))
-	if isDir, err := directoryExists(gitdir); err != nil || !isDir {
-		return "", err
-	}
-	commonBytes, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
-	if errors.Is(err, fs.ErrNotExist) {
-		separator := string(os.PathSeparator)
-		if strings.Contains(gitdir, separator+".git"+separator+"modules"+separator) {
-			return checkout, nil // a submodule
-		}
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the common directory of a worktree: %w", err)
-	}
-	return worktreeMain(gitdir, resolveGitPath(gitdir, strings.TrimSpace(string(commonBytes))))
-}
-
-// worktreeMain returns the main checkout of the worktree whose git directory
-// is gitdir and whose repository is common.
-func worktreeMain(gitdir, common string) (string, error) {
-	rel, err := filepath.Rel(filepath.Join(common, "worktrees"), gitdir)
-	if err != nil {
-		return "", fmt.Errorf("place the worktree in its repository: %w", err)
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", nil
-	}
-	if main := gitroot.MainFromCommon(common); main != "" {
-		return main, nil
-	}
-	// Submodules keep the main checkout's .git file in gitdir.
-	ref, err := os.ReadFile(filepath.Join(common, "gitdir"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the checkout of a submodule: %w", err)
-	}
-	return filepath.Dir(resolveGitPath(common, strings.TrimSpace(string(ref)))), nil
-}
-
-func resolveGitPath(base, path string) string {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
-	}
-	return filepath.Clean(path)
 }
 
 // temporaryPath reports a path no project lives at: under the temporary

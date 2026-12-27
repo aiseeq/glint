@@ -59,7 +59,11 @@ func writeNestedRepoExceptionModule(t *testing.T, inRepository bool) string {
 	}
 	if inRepository {
 		files[".git/HEAD"] = "ref: refs/heads/main\n"
+		files[".git/objects/.keep"] = ""
+		files[".git/refs/.keep"] = ""
 	}
+	files["vendored/lib/.git/objects/.keep"] = ""
+	files["vendored/lib/.git/refs/.keep"] = ""
 	for name, content := range files {
 		path := filepath.Join(root, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))

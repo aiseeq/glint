@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,16 @@ var skipDirectoryCache = struct {
 	sync.Mutex
 	answers map[skipDirectoryCacheKey]bool
 }{answers: make(map[skipDirectoryCacheKey]bool)}
+
+var gitRootCache = struct {
+	sync.Mutex
+	answers map[string]gitRootAnswer
+}{answers: make(map[string]gitRootAnswer)}
+
+type gitRootAnswer struct {
+	repo gitroot.Repository
+	err  error
+}
 
 // gitignoreIndex накапливает паттерны .gitignore по мере обхода проекта и
 // отвечает, игнорирует ли git данный путь. Семантика паттернов (якоря,
@@ -117,7 +128,11 @@ func newGitignoreIndex(projectRoot string) (*gitignoreIndex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve project root %q: %w", projectRoot, err)
 	}
-	idx := &gitignoreIndex{root: findGitRepoRoot(absProject)}
+	repoRoot, err := findGitRepoRoot(absProject)
+	if err != nil {
+		return nil, err
+	}
+	idx := &gitignoreIndex{root: repoRoot}
 	if err := idx.addGitExclude(); err != nil {
 		return nil, err
 	}
@@ -136,33 +151,92 @@ func newGitignoreIndex(projectRoot string) (*gitignoreIndex, error) {
 
 // findGitRepoRoot поднимается от start до каталога, содержащего .git
 // (каталог или файл — worktree). Если репозитория нет, корнем остаётся start:
-// одиночный .gitignore без git тоже выражает волю проекта.
-func findGitRepoRoot(start string) string {
-	dir := start
-	for {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return start
-		}
-		dir = parent
+// одиночный .gitignore без git тоже выражает волю проекта. Корень записан так
+// же, как start: путь через символическую ссылку остаётся путём через неё.
+func findGitRepoRoot(start string) (string, error) {
+	root := repositoryTop(readGitRoot(start))
+	if root == "" {
+		return start, nil
 	}
+	resolved, err := filepath.EvalSymlinks(start)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", start, err)
+	}
+	if resolved == start {
+		return root, nil
+	}
+	rel, err := filepath.Rel(resolved, root)
+	if err != nil {
+		return "", fmt.Errorf("place %s in its repository: %w", start, err)
+	}
+	// A link into the middle of a repository has no path of its own to the top.
+	given := filepath.Join(start, rel)
+	resolved, err = filepath.EvalSymlinks(given)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("resolve %s: %w", given, err)
+	}
+	if resolved != root {
+		return start, nil
+	}
+	return given, nil
+}
+
+// repositoryTop returns the top of the tree readGitRoot found, that of a
+// worktree whose repository is gone too. It is empty without a repository and
+// for one too damaged for git.
+func repositoryTop(repo gitroot.Repository, err error) string {
+	var dangling *gitroot.DanglingGitfileError
+	if errors.As(err, &dangling) {
+		return dangling.Root
+	}
+	return repo.Root
+}
+
+// readGitRoot keeps the answers for the process: the walk asks about the same
+// root for every directory.
+func readGitRoot(root string) (gitroot.Repository, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return gitroot.Repository{}, err
+	}
+	gitRootCache.Lock()
+	defer gitRootCache.Unlock()
+	if answer, ok := gitRootCache.answers[abs]; ok {
+		return answer.repo, answer.err
+	}
+	repo, readErr := gitroot.Read(abs)
+	gitRootCache.answers[abs] = gitRootAnswer{repo: repo, err: readErr}
+	return repo, readErr
 }
 
 // hasOwnGit reports whether dir holds a .git entry of its own: a directory,
 // or a file as a linked worktree and a submodule have. A link is followed: one
-// to nothing or into a loop makes no repository, for git either.
+// to nothing or into a loop makes no repository, for git either, and neither
+// does an empty directory. A damaged entry still marks a tree apart.
 func hasOwnGit(dir string) (bool, error) {
-	_, err := os.Stat(filepath.Join(dir, ".git"))
-	if err == nil {
-		return true, nil
-	}
+	info, err := os.Stat(filepath.Join(dir, ".git"))
 	if os.IsNotExist(err) || errors.Is(err, syscall.ELOOP) {
 		return false, nil
 	}
-	return false, fmt.Errorf("look for a repository in %s: %w", dir, err)
+	if err != nil {
+		return false, fmt.Errorf("look for a repository in %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return true, nil
+	}
+	repo, err := readGitRoot(dir)
+	if errors.Is(err, gitroot.ErrNotRepository) {
+		return false, nil
+	}
+	top := repositoryTop(repo, err)
+	if top == "" {
+		return true, nil
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false, fmt.Errorf("look for a repository in %s: %w", dir, err)
+	}
+	return top == resolved, nil
 }
 
 // insideRepository reports whether dir or a directory above it is the top of
@@ -174,7 +248,11 @@ func insideRepository(dir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("make %s absolute: %w", dir, err)
 	}
-	return hasOwnGit(findGitRepoRoot(abs))
+	top, err := findGitRepoRoot(abs)
+	if err != nil {
+		return false, err
+	}
+	return hasOwnGit(top)
 }
 
 // NestedRepositories returns a test of a path relative to root: whether it
@@ -317,8 +395,8 @@ func shouldSkipDirectory(name, path, root string, explicit []string, insideRepo 
 	key := skipDirectoryCacheKey{root: root, rel: rel}
 	// The state of the index joins the key: a file added to git between two
 	// runs in one process changes the answer.
-	if gitDir, gitDirErr := resolveGitDir(findGitRepoRoot(root)); gitDirErr == nil && gitDir != "" {
-		if info, statErr := os.Stat(filepath.Join(gitDir, "index")); statErr == nil {
+	if repo, readErr := readGitRoot(root); readErr == nil {
+		if info, statErr := os.Stat(filepath.Join(repo.GitDir, "index")); statErr == nil {
 			key.hasIndex = true
 			key.indexSize = info.Size()
 			key.indexMtime = info.ModTime().UnixNano()
@@ -390,15 +468,18 @@ func ancestorChain(root, last string) ([]string, error) {
 // подходящий паттерн. В worktree .git — файл со ссылкой на свой git-dir, а
 // exclude общий и лежит в основном git-dir (commondir).
 func (g *gitignoreIndex) addGitExclude() error {
-	gitDir, err := resolveGitDir(g.root)
-	if err != nil || gitDir == "" {
-		return err
+	repo, err := gitroot.Read(g.root)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
+		return nil
 	}
-	commonDir, err := resolveCommonDir(gitDir)
 	if err != nil {
-		return err
+		// A .git directory without the parts of a repository is none for git.
+		if info, statErr := os.Stat(filepath.Join(g.root, ".git")); statErr == nil && info.IsDir() && !errors.Is(err, fs.ErrPermission) {
+			return nil
+		}
+		return fmt.Errorf("read gitdir metadata: %w", err)
 	}
-	excludePath := filepath.Join(commonDir, "info", "exclude")
+	excludePath := filepath.Join(repo.CommonDir, "info", "exclude")
 	content, err := os.ReadFile(excludePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -410,107 +491,57 @@ func (g *gitignoreIndex) addGitExclude() error {
 	return nil
 }
 
-// resolveGitDir возвращает git-dir репозитория с корнем root: сам .git, если
-// это каталог, или путь из строки gitdir:, если .git — файл (worktree,
-// submodule). Пустая строка без ошибки — .git нет, корень взят без репо.
-func resolveGitDir(root string) (string, error) {
-	dotGit := filepath.Join(root, ".git")
-	info, err := os.Stat(dotGit)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("stat %s: %w", dotGit, err)
-	}
-	if info.IsDir() {
-		return dotGit, nil
-	}
-	content, err := os.ReadFile(dotGit)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", dotGit, err)
-	}
-	line, _, _ := strings.Cut(string(content), "\n")
-	target, ok := strings.CutPrefix(strings.TrimSpace(line), "gitdir:")
-	target = strings.TrimSpace(target)
-	if !ok || target == "" {
-		return "", fmt.Errorf("%s is a file without a gitdir: line", dotGit)
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(root, target)
-	}
-	return target, nil
-}
-
-// resolveCommonDir возвращает общий git-dir: путь из файла commondir
-// (относительно gitDir), если он есть, иначе сам gitDir.
-func resolveCommonDir(gitDir string) (string, error) {
-	path := filepath.Join(gitDir, "commondir")
-	content, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return gitDir, nil
-		}
-		return "", fmt.Errorf("read %s: %w", path, err)
-	}
-	common := strings.TrimSpace(string(content))
-	if common == "" {
-		return "", fmt.Errorf("%s is empty", path)
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(gitDir, common)
-	}
-	return common, nil
-}
-
 // OtherWorktreePaths returns the paths that path stands for in the other
 // worktrees of its repository, the main worktree first: the same path relative
 // to the top of each. There are none for a path outside a repository and in a
 // repository without a main worktree (bare, or a submodule's git directory).
 func OtherWorktreePaths(path string) ([]string, error) {
-	top := path
-	// A file has no .git inside: its worktree is the one of its directory. A
-	// missing path, such as a file removed by the change, walks up from itself.
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		top = filepath.Dir(path)
-	} else if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
+	// A missing path, such as a file removed by the change, is in the worktree
+	// of the nearest directory left above it.
+	dir := path
 	for {
-		gitDir, err := resolveGitDir(top)
-		if err != nil {
-			return nil, err
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			break
 		}
-		if gitDir != "" {
-			common, err := resolveCommonDir(gitDir)
-			if err != nil {
-				return nil, err
-			}
-			main := gitroot.MainFromCommon(common)
-			if main == "" {
-				return nil, nil
-			}
-			rel, err := filepath.Rel(top, path)
-			if err != nil {
-				return nil, fmt.Errorf("path %s in worktree %s: %w", path, top, err)
-			}
-			tops, err := worktreeTops(main, common)
-			if err != nil {
-				return nil, err
-			}
-			var others []string
-			for _, other := range tops {
-				if other != filepath.Clean(top) {
-					others = append(others, filepath.Join(other, rel))
-				}
-			}
-			return others, nil
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("stat %s: %w", dir, err)
 		}
-		parent := filepath.Dir(top)
-		if parent == top {
-			return nil, nil
-		}
-		top = parent
+		dir = filepath.Dir(dir)
 	}
+	repo, err := gitroot.Read(dir)
+	if errors.Is(err, gitroot.ErrNotRepository) || errors.Is(err, gitroot.ErrDanglingGitfile) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the worktree of %s: %w", path, err)
+	}
+	if repo.MainRoot == "" {
+		return nil, nil
+	}
+	below, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil, fmt.Errorf("path %s in directory %s: %w", path, dir, err)
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	rel, err := filepath.Rel(repo.Root, filepath.Join(resolved, below))
+	if err != nil {
+		return nil, fmt.Errorf("path %s in worktree %s: %w", path, repo.Root, err)
+	}
+	tops, err := worktreeTops(repo.MainRoot, repo.CommonDir)
+	if err != nil {
+		return nil, err
+	}
+	var others []string
+	for _, other := range tops {
+		if other != repo.Root {
+			others = append(others, filepath.Join(other, rel))
+		}
+	}
+	return others, nil
 }
 
 // worktreeTops returns the tops of the worktrees of a repository, main

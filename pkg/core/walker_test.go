@@ -334,6 +334,8 @@ func TestWalkerExcludesGitDir(t *testing.T) {
 	gitDir := filepath.Join(tmpDir, ".git", "objects")
 	err := os.MkdirAll(gitDir, 0755)
 	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git", "refs"), 0o755))
 
 	// Create files
 	mainFile := filepath.Join(tmpDir, "main.go")

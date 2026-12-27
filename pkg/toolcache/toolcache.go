@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/aiseeq/akit/v2/atomicfile"
 )
 
 // Disabled makes every Load miss: glint check --no-cache asks the
@@ -132,16 +134,8 @@ func (c *Cache) Store(key string, v any) error {
 	if err != nil {
 		return fmt.Errorf("encode a cache entry: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".entry-*")
-	if err != nil {
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("store a cache entry: %w", err)
-	}
-	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
 	}
 	return c.prune()
 }

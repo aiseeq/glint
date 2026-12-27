@@ -13,8 +13,11 @@ import (
 func TestGitIndexModesRunsGitOncePerIndexState(t *testing.T) {
 	root := t.TempDir()
 	gitDir := filepath.Join(root, ".git")
-	require.NoError(t, os.MkdirAll(gitDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "index"), []byte("index"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "bin"), 0o755))
+	writeTree(t, root, map[string]string{
+		".git/HEAD": "ref: refs/heads/main\n", ".git/index": "index",
+		".git/objects/.keep": "", ".git/refs/.keep": "",
+	})
 
 	oldRun := runGitIndexModes
 	t.Cleanup(func() { runGitIndexModes = oldRun })
@@ -76,7 +79,7 @@ func TestGitIndexModesOutsideRepository(t *testing.T) {
 
 func TestGitIndexModesReportsGitFailure(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".git"), 0o755))
+	writeTree(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 	oldRun := runGitIndexModes
 	t.Cleanup(func() { runGitIndexModes = oldRun })
 	runGitIndexModes = func(string, string) ([]byte, error) {
@@ -92,7 +95,7 @@ func TestGitIndexModesWithoutGitOrWithBrokenOutput(t *testing.T) {
 	t.Cleanup(func() { runGitIndexModes = oldRun })
 	repo := func() string {
 		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, ".git"), 0o755))
+		writeTree(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 		return root
 	}
 
