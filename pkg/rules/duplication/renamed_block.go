@@ -313,9 +313,12 @@ type blockNormalizer struct {
 	// fieldNames keeps a field path from a value from outside the statement
 	// as the placeholder and the field names: a copy touches the same fields.
 	fieldNames bool
-	b          strings.Builder
-	nodes      int
-	stmts      int
+	// failureCalls prints a call that reports to the test, t.Fatalf("...", err),
+	// without its arguments: copies of a helper word the failure differently.
+	failureCalls bool
+	b            strings.Builder
+	nodes        int
+	stmts        int
 }
 
 func newBlockNormalizer(info *types.Info, stmt ast.Stmt) *blockNormalizer {
@@ -345,6 +348,11 @@ func (n *blockNormalizer) walk(root ast.Node) {
 		case *ast.BasicLit:
 			n.leaf(x.Value)
 			return false
+		case *ast.CallExpr:
+			if method := n.failureCall(x); method != "" {
+				n.leaf("t." + method)
+				return false
+			}
 		case *ast.SelectorExpr:
 			if atom, ok := n.selector(x); ok {
 				n.leaf(atom)
@@ -372,6 +380,27 @@ func (n *blockNormalizer) walk(root ast.Node) {
 		n.b.WriteString(nodeKind(node))
 		return true
 	})
+}
+
+// failureCall returns the method of testing.TB a call reports through, Fatal
+// for Fatalf too, or "" when it is another call or failureCalls is off.
+func (n *blockNormalizer) failureCall(call *ast.CallExpr) string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !n.failureCalls || !ok || len(call.Args) == 0 {
+		return "" // err.Error() reports nothing
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	if _, variable := n.info.ObjectOf(id).(*types.Var); !variable {
+		return ""
+	}
+	method := strings.TrimSuffix(sel.Sel.Name, "f")
+	if !slices.Contains(helpers.TestReportMethods, method) {
+		return ""
+	}
+	return method
 }
 
 func (n *blockNormalizer) leaf(text string) {

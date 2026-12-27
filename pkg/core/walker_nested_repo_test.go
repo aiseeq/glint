@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/glint/internal/testtree"
 )
 
 func walkedPaths(t *testing.T, walker *Walker) string {
@@ -40,7 +42,7 @@ var nestedRepoTree = map[string]string{
 
 func TestWalkerSkipsNestedWorktreesAndRepositories(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	got := walkedPaths(t, NewWalker(root, DefaultConfig()))
 	if want := "main.go,tools/run.sh"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
@@ -49,7 +51,7 @@ func TestWalkerSkipsNestedWorktreesAndRepositories(t *testing.T) {
 
 func TestWalkerSkipsNestedRepositoryBelowSubdirectoryRoot(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	got := walkedPaths(t, NewWalker(filepath.Join(root, ".claude"), DefaultConfig()))
 	if got != "" {
 		t.Fatalf("a project directory inside the repository walked the nested worktree: %s", got)
@@ -58,7 +60,7 @@ func TestWalkerSkipsNestedRepositoryBelowSubdirectoryRoot(t *testing.T) {
 
 func TestWalkerWalksRepositoriesUnderDirectoryOutsideAnyRepository(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"a/.git/HEAD": "ref: refs/heads/main\n",
 		"a/a.go":      "package a\n",
 		"b/.git":      "gitdir: /elsewhere/.git/worktrees/b\n",
@@ -72,7 +74,7 @@ func TestWalkerWalksRepositoriesUnderDirectoryOutsideAnyRepository(t *testing.T)
 
 func TestWalkerWalksNestedWorktreeNamedAsScope(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	scope := filepath.Join(root, ".claude/worktrees/agent-1")
 	got := walkedPaths(t, NewWalker(root, DefaultConfig()).WithScopes([]string{scope}))
 	if want := ".claude/worktrees/agent-1/main.go,.claude/worktrees/agent-1/tools/run.sh"; got != want {
@@ -82,7 +84,7 @@ func TestWalkerWalksNestedWorktreeNamedAsScope(t *testing.T) {
 
 func TestWalkerWalksNestedWorktreeAsProjectRoot(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	got := walkedPaths(t, NewWalker(filepath.Join(root, ".claude/worktrees/agent-1"), DefaultConfig()))
 	if want := "main.go,tools/run.sh"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
@@ -91,7 +93,7 @@ func TestWalkerWalksNestedWorktreeAsProjectRoot(t *testing.T) {
 
 func TestWalkerSkipsEmptyGitMarker(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -116,7 +118,7 @@ func TestWalkerSkipsEmptyGitMarker(t *testing.T) {
 // check of the project around it.
 func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -138,7 +140,7 @@ func TestWalkerSkipsDamagedNestedRepositories(t *testing.T) {
 func TestWalkerRespectsRepositoryBehindLink(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
-	writeTree(t, repo, map[string]string{
+	testtree.Write(t, repo, map[string]string{
 		".git/HEAD":            "ref: refs/heads/main\n",
 		".git/objects/.keep":   "",
 		".git/refs/.keep":      "",
@@ -167,7 +169,7 @@ func TestWalkerSkipsUnreadableIgnoredDirectoryBeforeLookingForRepository(t *test
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -190,7 +192,7 @@ func TestWalkerReportsUnreadableDirectoryOnce(t *testing.T) {
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -210,7 +212,7 @@ func TestWalkerReportsUnreadableDirectoryOnce(t *testing.T) {
 
 func TestWalkerWalksDirectoryWithDanglingGitLink(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -230,7 +232,7 @@ func TestWalkerReportsDirectoryItCannotLookIntoForRepository(t *testing.T) {
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",
@@ -250,7 +252,7 @@ func TestWalkerReportsDirectoryItCannotLookIntoForRepository(t *testing.T) {
 
 func TestWalkerWalksDirectoryWithLoopingGitLink(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":          "ref: refs/heads/main\n",
 		".git/objects/.keep": "",
 		".git/refs/.keep":    "",

@@ -8,13 +8,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/internal/testtree"
 )
 
 func TestGitIndexModesRunsGitOncePerIndexState(t *testing.T) {
 	root := t.TempDir()
 	gitDir := filepath.Join(root, ".git")
 	require.NoError(t, os.Mkdir(filepath.Join(root, "bin"), 0o755))
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD": "ref: refs/heads/main\n", ".git/index": "index",
 		".git/objects/.keep": "", ".git/refs/.keep": "",
 	})
@@ -79,7 +81,7 @@ func TestGitIndexModesOutsideRepository(t *testing.T) {
 
 func TestGitIndexModesReportsGitFailure(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
+	testtree.Write(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 	oldRun := runGitIndexModes
 	t.Cleanup(func() { runGitIndexModes = oldRun })
 	runGitIndexModes = func(string, string) ([]byte, error) {
@@ -95,7 +97,7 @@ func TestGitIndexModesWithoutGitOrWithBrokenOutput(t *testing.T) {
 	t.Cleanup(func() { runGitIndexModes = oldRun })
 	repo := func() string {
 		root := t.TempDir()
-		writeTree(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
+		testtree.Write(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/objects/.keep": "", ".git/refs/.keep": ""})
 		return root
 	}
 

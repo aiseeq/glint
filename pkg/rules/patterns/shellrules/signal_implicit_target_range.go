@@ -897,7 +897,7 @@ func rangeDataCall(call *ast.CallExpr, info *types.Info) bool {
 		return fn.Pkg() != nil && (fn.Pkg().Path() == "strings" || fn.Pkg().Path() == "bytes")
 	}
 	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && testingReceiver(info.TypeOf(selector.X)) {
-		for _, prefix := range []string{"Log", "Error", "Fatal", "Skip"} {
+		for _, prefix := range helpers.TestReportMethods {
 			if strings.HasPrefix(fn.Name(), prefix) {
 				return true
 			}

@@ -1,12 +1,14 @@
 package dbrules
 
 import (
-	"strings"
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
 
 func TestSelectStarStructScanRule_Metadata(t *testing.T) {
@@ -85,7 +87,7 @@ func TestSelectStarStructScanRule_Detection(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := createSelectStarContext(t, "repository.go", tt.code)
+			ctx := rulestest.InMemoryFileContext(t, "repository.go", tt.code)
 			violations := rule.AnalyzeFile(ctx)
 			if tt.expectTable == "" {
 				assert.Empty(t, violations, "expected no violations: %s", tt.name)
@@ -101,23 +103,6 @@ func TestSelectStarStructScanRule_Detection(t *testing.T) {
 func TestSelectStarStructScanRule_TestFilesExcluded(t *testing.T) {
 	rule := NewSelectStarStructScanRule()
 	code := "package main\nfunc ex(db *D) {\n\tdb.Get(&x, `SELECT * FROM users WHERE id = $1`)\n}"
-	ctx := createSelectStarContext(t, "repository_test.go", code)
+	ctx := rulestest.InMemoryFileContext(t, "repository_test.go", code)
 	assert.Empty(t, rule.AnalyzeFile(ctx))
-}
-
-func createSelectStarContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   strings.Split(code, "\n"),
-		Content: []byte(code),
-	}
-	parser := core.NewParser()
-	fset, astFile, err := parser.ParseGoFile(path, []byte(code))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	ctx.SetGoAST(fset, astFile)
-	return ctx
 }
