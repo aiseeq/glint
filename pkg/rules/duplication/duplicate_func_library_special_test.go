@@ -251,11 +251,6 @@ func specialCases(t *testing.T, bodies map[string]string) map[string][]string {
 	return messages
 }
 
-func requireSpecialCall(t *testing.T, name, call, body string) {
-	t.Helper()
-	requireSpecialMessage(t, name, call, specialMessages(t, body))
-}
-
 func requireSpecialMessage(t *testing.T, name, call string, messages []string) {
 	t.Helper()
 	require.Len(t, messages, 1)

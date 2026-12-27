@@ -220,9 +220,7 @@ func refundKey(txHash string) string {
 	found := rulestest.RunRuleOnCases(t, rule, uuidModuleFiles, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var own int
-			own = len(found[tt.name])
-			assert.Equal(t, tt.expectedCount, own, "Test: %s\nCode: %s", tt.name, cases[tt.name]["ids/ids.go"])
+			assert.Len(t, found[tt.name], tt.expectedCount, "Test: %s\nCode: %s", tt.name, cases[tt.name]["ids/ids.go"])
 		})
 	}
 }

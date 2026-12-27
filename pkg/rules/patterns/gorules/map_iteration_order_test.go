@@ -463,18 +463,6 @@ func Join(m map[string]int) string {
 	assert.Contains(t, violations[0].Message, "out")
 }
 
-func sortableKeys(t *testing.T, gomod, source string) []any {
-	t.Helper()
-	project := rulestest.Project(t, map[string]string{"go.mod": gomod, "order/order.go": source})
-	violations, err := NewMapIterationOrderRule().AnalyzeGoProject(project)
-	require.NoError(t, err)
-	marks := make([]any, 0, len(violations))
-	for _, v := range violations {
-		marks = append(marks, v.Context["sortable_keys"])
-	}
-	return marks
-}
-
 const orderGoMod = "module example.com/order\n\ngo 1.24\n"
 
 // The fixer sorts the keys with slices.Sorted(maps.Keys(m)); the rule marks the

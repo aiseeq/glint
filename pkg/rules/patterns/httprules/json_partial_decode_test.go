@@ -44,21 +44,8 @@ func Send(n Note) ([]byte, error) { return json.Marshal(n) }
 func Key(n Note) int { return n.Line }
 `
 
-// lostFields runs the rule on noteSource and a file using it, and returns the
-// names of the fields it reports.
-func lostFields(t *testing.T, use string) []string {
-	t.Helper()
-	lost := []string{}
-	for _, violation := range rulestest.RunRuleOnFiles(t, NewJSONIgnoredFieldLostInRoundTripRule(), map[string]string{
-		"note.go": noteSource, "use.go": "package sample\n\n" + use,
-	}) {
-		name, _, _ := strings.Cut(violation.Message, " ")
-		lost = append(lost, name)
-	}
-	slices.Sort(lost)
-	return lost
-}
-
+// lostFieldsCases runs the rule on noteSource and a file using it in every
+// case, and returns the names of the fields it reports by case.
 func lostFieldsCases(t *testing.T, uses map[string]string) map[string][]string {
 	t.Helper()
 	cases := make(map[string]map[string]string, len(uses))
