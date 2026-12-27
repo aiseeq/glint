@@ -1276,6 +1276,42 @@ type preparedRoot struct {
 	// enabledRules excludes typed rules whose root-specific prerequisites are
 	// absent, so they do not add per-file work to unrelated projects.
 	enabledRules []rules.Rule
+	// tools is what the rules that wait for a tool found before the load.
+	tools toolFindings
+}
+
+// toolFindings are the findings of the ToolProcessRules that already ran.
+type toolFindings struct {
+	rules      []rules.Rule
+	violations core.ViolationList
+	panics     rulePanics
+}
+
+// runToolRules runs the rules that wait for a tool, one after another: each
+// tool takes the threads of the run, and the memory of two would add up.
+func runToolRules(contexts []*core.FileContext, enabledRules []rules.Rule, cfg *core.Config) (toolFindings, error) {
+	var done toolFindings
+	for _, rule := range enabledRules {
+		if _, ok := rule.(rules.ToolProcessRule); !ok {
+			continue
+		}
+		only := []rules.Rule{rule}
+		overrides, err := buildSeverityOverrides(cfg, only)
+		if err != nil {
+			return done, err
+		}
+		violations, panics, err := analyzeFilesContained(contexts, only, cfg, overrides, nil)
+		if err != nil {
+			return done, err
+		}
+		if err := validateFindingFiles(violations, only, contexts); err != nil {
+			return done, err
+		}
+		done.rules = append(done.rules, rule)
+		done.violations = append(done.violations, violations...)
+		done.panics = append(done.panics, panics...)
+	}
+	return done, nil
 }
 
 // goProjectLoader loads the typed Go project and hashes the inputs of the load.
@@ -1351,6 +1387,21 @@ func additionalFilePredicate(enabledRules []rules.Rule) (func(string) bool, bool
 	}, true
 }
 
+// sortWalked tells the files every rule reads from those walked for one rule
+// only.
+func (p *preparedRoot) sortWalked(walked []*core.FileContext) {
+	for _, ctx := range walked {
+		switch {
+		case p.walker.ExcludedInstruction(ctx.Path):
+			p.excludedInstructions = append(p.excludedInstructions, ctx)
+		case p.walker.TicketFile(ctx.Path):
+			p.ticketFiles = append(p.ticketFiles, ctx)
+		default:
+			p.contexts = append(p.contexts, ctx)
+		}
+	}
+}
+
 // prepareScopedAnalysis walks the scopes of a root and loads what its rules
 // need.
 func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.Config, enabledRules []rules.Rule, useCache bool) (*preparedRoot, error) {
@@ -1373,15 +1424,7 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	if err != nil {
 		return prepared, err
 	}
-	for _, ctx := range walked {
-		if walker.ExcludedInstruction(ctx.Path) {
-			prepared.excludedInstructions = append(prepared.excludedInstructions, ctx)
-		} else if walker.TicketFile(ctx.Path) {
-			prepared.ticketFiles = append(prepared.ticketFiles, ctx)
-		} else {
-			prepared.contexts = append(prepared.contexts, ctx)
-		}
-	}
+	prepared.sortWalked(walked)
 	contexts := prepared.contexts
 	typedProjectRules = typedProjectRulesForRun(typedProjectRules, contexts)
 	typedFiles := contexts
@@ -1409,6 +1452,9 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 				return prepared, err
 			}
 		}
+	}
+	if prepared.tools, err = runToolRules(contexts, prepared.enabledRules, cfg); err != nil {
+		return prepared, err
 	}
 	// Дерево без Go-файлов (например, frontend): Go-project правилам нечего
 	// анализировать, а загрузка Go-контекста упала бы с "no packages found".
@@ -2071,7 +2117,10 @@ func analyzePrepared(prepared *preparedRoot, enabledRules []rules.Rule, cfg *cor
 	if prepared.enabledRules != nil {
 		enabledRules = prepared.enabledRules
 	}
-	violations, panics, err := analyzeProjectContained(prepared.contexts, prepared.rootFiles, enabledRules, originalEnabledRules, cfg, prepared.project, prepared.cache)
+	toRun := slices.DeleteFunc(slices.Clone(enabledRules), func(rule rules.Rule) bool { return slices.Contains(prepared.tools.rules, rule) })
+	violations, panics, err := analyzeProjectContained(prepared.contexts, prepared.rootFiles, toRun, originalEnabledRules, cfg, prepared.project, prepared.cache)
+	violations = append(violations, prepared.tools.violations...)
+	panics = append(panics, prepared.tools.panics...)
 	if err != nil {
 		return violations, panics, err
 	}
