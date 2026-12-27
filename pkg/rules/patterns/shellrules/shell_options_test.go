@@ -38,6 +38,7 @@ func TestShellOptionsSpellings(t *testing.T) {
 		{"#!/bin/bash -o pipefail\ntrue", false, true},
 		{"#!/usr/bin/env -S bash -euo pipefail\ntrue", true, true},
 		{"#!/usr/bin/env -S -u FOO bash -euo pipefail\ntrue", true, true},
+		{"#!/usr/bin/env -iS bash -euo pipefail\ntrue", true, true},
 		{"#!/usr/bin/env -S FOO=1 bash -euo pipefail\ntrue", true, true},
 		{"#!/bin/bash\nset -e | cat\ntrue", false, false},
 		{"#!/bin/bash\nset -e &\ntrue", false, false},

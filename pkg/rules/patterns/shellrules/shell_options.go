@@ -2,6 +2,7 @@ package shellrules
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -125,6 +126,9 @@ func textTurnsErrexitOn(text string) bool {
 	return on
 }
 
+// envSplit is the option of env that splits its argument: -S, -iS, -vS.
+var envSplit = regexp.MustCompile(`^-[iv0]*S$`)
+
 // shebangOptionChanges returns the options of the interpreter named by the
 // first line of a script: #!/bin/bash -e, #!/usr/bin/env -S bash -euo pipefail.
 func shebangOptionChanges(first string) []optionChange {
@@ -136,7 +140,7 @@ func shebangOptionChanges(first string) []optionChange {
 	// The kernel gives env the rest of the line as one word, and -S makes it
 	// split the word: here it is split already. Unwrap takes env -S for a
 	// script and stops at it.
-	fields = slices.DeleteFunc(fields, func(field string) bool { return field == "-S" })
+	fields = slices.DeleteFunc(fields, envSplit.MatchString)
 	if len(fields) > 0 {
 		start, _ := shellcmd.Unwrap(fields)
 		fields = fields[start:]
