@@ -203,7 +203,7 @@ func (r *HardcodedSecretsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 			if testData && pattern.name == "private_key" && truncatedPEMBlock.MatchString(line) {
 				continue // a test's truncated PEM: a real key body is far longer
 			}
-			notSecret := isStubKey
+			notSecret := isPlaceholderKey
 			if !pattern.highConfidence {
 				notSecret = isNotSecretValue
 			}
@@ -346,24 +346,24 @@ var placeholderMarkers = []string{
 	"process.env", "os.getenv", "os.lookupenv",
 }
 
-// isStubKey reports a key of a known shape written by hand to be replaced: one
+// isPlaceholderKey reports a key of a known shape written by hand to be replaced: one
 // character over and over (ghp_xxxxxxxx) or a phrase (sk-ant-api03-your-key).
-func isStubKey(_, value string) bool {
+func isPlaceholderKey(_, value string) bool {
 	run := 1
 	for i := 1; i < len(value); i++ {
 		if value[i] != value[i-1] || value[i] == '-' {
 			run = 1
 			continue
 		}
-		if run++; run == stubKeyRun {
+		if run++; run == placeholderKeyRun {
 			return true
 		}
 	}
 	return strings.Contains(strings.ToLower(value), "your-")
 }
 
-// stubKeyRun is a run of one character no random key has.
-const stubKeyRun = 12
+// placeholderKeyRun is a run of one character no random key has.
+const placeholderKeyRun = 12
 
 // testConfigMarkers are key fragments of explicit testing configuration
 // (Testing.Security.*, testConfig.*).
