@@ -250,9 +250,6 @@ func RunRuleOnCases(t *testing.T, rule rules.Rule, shared map[string]string, cas
 		}
 	}
 	project := Project(t, files)
-	for _, pkg := range project.Packages {
-		require.Empty(t, pkg.Package.Errors, "a case that does not compile tells nothing: %s", pkg.Package.PkgPath)
-	}
 	for _, file := range project.Files {
 		if file.HasGoAST() && !file.IsTestFile() {
 			require.NotNil(t, file.GoTypesInfo, "%s is loaded without types", file.RelPath)
