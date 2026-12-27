@@ -1,11 +1,13 @@
 package duplication
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
@@ -146,6 +148,233 @@ func makeKeyPEM(t *testing.T) []byte {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.ElementsMatch(t, tt.want, rulestest.ProjectRulePlaces(t, NewDuplicateFuncAcrossPackagesRule(), tt.files))
 		})
+	}
+}
+
+// testHelperPair is a module where packages alpha and beta have a test file
+// each.
+func testHelperPair(alpha, beta string) map[string]string {
+	return map[string]string{
+		"alpha/alpha.go": "package alpha\n", "beta/beta.go": "package beta\n",
+		"alpha/alpha_test.go": "package alpha\n" + alpha, "beta/beta_test.go": "package beta\n" + beta,
+	}
+}
+
+// headerHelper is a helper with a literal of an imported type; declarations
+// of the package follow the helper.
+func headerHelper(key, declarations string) string {
+	return `
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func signedRequest(t *testing.T, url, sig string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = http.Header{` + key + `: {sig}, "Accept": {"application/json"}}
+	if len(req.Header) != 2 {
+		t.Fatal("headers")
+	}
+	return req
+}
+` + declarations
+}
+
+// rowsHelper is a helper with literals that leave their type out.
+func rowsHelper(element, key, declarations string) string {
+	return `
+import (
+	"strings"
+	"testing"
+)
+
+func roleRows(t *testing.T, name string) []` + element + ` {
+	t.Helper()
+	rows := []` + element + `{{` + key + `: "x"}, {` + key + `: strings.TrimSpace(name)}, {` + key + `: strings.ToUpper(name)}}
+	if len(rows) != 3 || strings.Contains(name, "x") {
+		t.Fatal("rows")
+	}
+	for range rows {
+		name = strings.TrimSpace(name) + strings.Repeat("x", 3)
+	}
+	return rows
+}
+` + declarations
+}
+
+// The key of a literal is compared as written only when it is a field: a
+// constant of the package is another value in every package.
+func TestDuplicateFuncAcrossPackagesTestHelperLiteralKeys(t *testing.T) {
+	const fields, constants = "struct{ role string }", "map[string]string"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"constant in a map of an imported type", testHelperPair(
+			headerHelper("sigHeader", "\nconst sigHeader = \"X-A\"\n"), headerHelper("sigHeader", "\nconst sigHeader = \"X-B\"\n")), nil},
+		{"text in a map of an imported type", testHelperPair(headerHelper(`"X-A"`, ""), headerHelper(`"X-A"`, "")), []string{"beta/beta_test.go:9"}},
+		{"constant in a map without its type", testHelperPair(
+			rowsHelper(constants, "role", "\nconst role = \"a\"\n"), rowsHelper(constants, "role", "\nconst role = \"b\"\n")), nil},
+		{"field in a struct without its type", testHelperPair(rowsHelper(fields, "role", ""), rowsHelper(fields, "role", "")), []string{"beta/beta_test.go:8"}},
+		{"field named as a constant of the package", testHelperPair(
+			rowsHelper(fields, "role", "\nconst role = 1\n"), rowsHelper(fields, "role", "\nconst role = 2\n")), []string{"beta/beta_test.go:8"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tt.want, rulestest.ProjectRulePlaces(t, NewDuplicateFuncAcrossPackagesRule(), tt.files))
+		})
+	}
+}
+
+// boundsHelper is a helper that reads a string at two constants of its own.
+func boundsHelper(first, second string) string {
+	return `
+import (
+	"strings"
+	"testing"
+)
+
+func pickPart(t *testing.T, s string) string {
+	t.Helper()
+	const lo = 1
+	const hi = 5
+	if len(s) < 6 {
+		t.Fatal("short")
+	}
+	s = strings.TrimSpace(s) + strings.Repeat("y", 5)
+	if s[` + first + `] == 'x' {
+		return s[` + first + `:]
+	}
+	return s[` + second + `:] + strings.ToUpper(s)
+}
+`
+}
+
+// logHelper is a function that reports through its first parameter.
+func logHelper(imported, param, first, second string) string {
+	return `
+import (
+	"strings"
+	` + imported + `
+)
+
+func publish(` + param + `, name string) string {
+	name = strings.TrimSpace(name) + strings.Repeat("x", 3)
+	if strings.Contains(name, "deleted") {
+		sink.Log(` + first + `)
+		name = strings.ToUpper(name)
+	}
+	if strings.Contains(name, "missing") {
+		sink.Error(` + second + `)
+		name = strings.ToLower(name)
+	}
+	return name + strings.Repeat("y", 2)
+}
+`
+}
+
+func TestDuplicateFuncAcrossPackagesTestHelperBodies(t *testing.T) {
+	keyHelper := func(prefix, signature string) string {
+		return strings.Replace(testKeyImports+testKeyHelper("makeKeyPEM", "t.Fatal(err)"), "func makeKeyPEM(t *testing.T)", prefix+"func "+signature, 1)
+	}
+	initializer := `
+import "strings"
+
+func init() {
+	name := strings.TrimSpace(" a ") + strings.Repeat("x", 3)
+	if strings.Contains(name, "deleted") {
+		name = strings.ToUpper(name) + strings.Repeat("z", 2)
+	}
+	if strings.Contains(name, "missing") {
+		name = strings.ToLower(name) + strings.Repeat("y", 2)
+	}
+	if name == strings.ToTitle(name) {
+		panic(name)
+	}
+}
+`
+	const pool = `
+import (
+	"strings"
+	"testing"
+
+	"example.com/third/mockdb/v4"
+)
+
+func newPool(t *testing.T, name string) *mockdb.Pool {
+	t.Helper()
+	p, err := mockdb.New(strings.TrimSpace(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name == "" {
+		t.Fatal("name")
+	}
+	for i := range 3 {
+		p.Name = p.Name + strings.Repeat("x", i)
+	}
+	return p
+}
+`
+	const bus, tb = `"example.com/rulestest/bus"`, `"testing"`
+	withBus := func(files map[string]string) map[string]string {
+		files["bus/bus.go"] = "package bus\n\ntype Bus struct{}\n\nfunc (Bus) Log(args ...any) {}\n\nfunc (Bus) Error(args ...any) {}\n"
+		return files
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"constants of the helper", testHelperPair(boundsHelper("lo", "hi"), boundsHelper("lo", "hi")), []string{"beta/beta_test.go:8"}},
+		{"constants of the helper swapped", testHelperPair(boundsHelper("lo", "hi"), boundsHelper("hi", "lo")), nil},
+		{"messages of a test", testHelperPair(
+			logHelper(tb, "sink testing.TB", `"a", 1`, "404"), logHelper(tb, "sink testing.TB", `"b"`, `500, "x"`)), []string{"beta/beta_test.go:8"}},
+		{"messages of another type", withBus(testHelperPair(
+			logHelper(bus, "sink bus.Bus", `"a", 1`, "404"), logHelper(bus, "sink bus.Bus", `"b"`, `500, "x"`))), nil},
+		{"package named before its version", testHelperPair(pool, pool), []string{"beta/beta_test.go:10"}},
+		{"function Go calls by itself", testHelperPair(initializer, initializer), nil},
+		{"example go test runs", testHelperPair(keyHelper("", "ExampleKey(t *testing.T)"), keyHelper("", "ExampleKey(t *testing.T)")), nil},
+		{"methods", testHelperPair(keyHelper("type suite struct{}\n\n", "(suite) key(t *testing.T)"), keyHelper("type suite struct{}\n\n", "(suite) key(t *testing.T)")), nil},
+		{"generated file", map[string]string{
+			"alpha/alpha.go": "package alpha\n", "alpha/alpha_test.go": "package alpha\n" + keyHelper("", "key(t *testing.T)"),
+			"beta/beta.go": "package beta\n", "beta/beta_test.go": "// Code generated by tool. DO NOT EDIT.\n\npackage beta\n" + keyHelper("", "key(t *testing.T)"),
+		}, nil},
+		{"test data", map[string]string{
+			"alpha/alpha.go": "package alpha\n", "alpha/alpha_test.go": "package alpha\n" + keyHelper("", "key(t *testing.T)"),
+			"beta/beta.go": "package beta\n", "beta/testdata/beta_test.go": "package beta\n" + keyHelper("", "key(t *testing.T)"),
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tt.want, rulestest.ProjectRulePlaces(t, NewDuplicateFuncAcrossPackagesRule(), tt.files))
+		})
+	}
+}
+
+// A run on some of the files reports the copies in them and still names the
+// original outside them.
+func TestDuplicateFuncAcrossPackagesTestHelperReportScope(t *testing.T) {
+	helper := testKeyImports + testKeyHelper("makeKeyPEM", "t.Fatal(err)")
+	ctx := rulestest.Project(t, testHelperPair(helper, helper))
+	for path, want := range map[string]int{"alpha/alpha_test.go": 0, "beta/beta_test.go": 1} {
+		var scope []*core.FileContext
+		for _, file := range ctx.Files {
+			if file.RelPath == path {
+				scope = append(scope, file)
+			}
+		}
+		require.Len(t, scope, 1)
+		ctx.SetReportFiles(scope)
+		violations, err := NewDuplicateFuncAcrossPackagesRule().AnalyzeGoProject(ctx)
+		require.NoError(t, err)
+		assert.Len(t, violations, want, path)
 	}
 }
 

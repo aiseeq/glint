@@ -36,6 +36,7 @@ type testFuncCopy struct {
 // thing in every package.
 func (r *DuplicateFuncAcrossPackagesRule) testCopies(ctx *core.GoProjectContext) []*core.Violation {
 	names := importedPackageNames(ctx)
+	declared := packageDeclarations(ctx)
 	modules := make(map[string]string)
 	byKey := make(map[string][]testFuncCopy)
 	for _, file := range ctx.Files {
@@ -44,7 +45,7 @@ func (r *DuplicateFuncAcrossPackagesRule) testCopies(ctx *core.GoProjectContext)
 			continue
 		}
 		module := nearestModuleDir(filepath.Dir(file.Path), modules)
-		for _, copied := range testFuncCopies(file, names) {
+		for _, copied := range testFuncCopies(file, names, declared[packageOf(file)]) {
 			key := module + "\x00" + copied.key
 			byKey[key] = append(byKey[key], copied)
 		}
@@ -74,8 +75,8 @@ func (r *DuplicateFuncAcrossPackagesRule) testCopies(ctx *core.GoProjectContext)
 }
 
 // testFuncCopies returns the helpers of a test file large enough to share that
-// use no name of their own package.
-func testFuncCopies(file *core.FileContext, names map[string]string) []testFuncCopy {
+// use no name of their own package, one of declared.
+func testFuncCopies(file *core.FileContext, names map[string]string, declared map[string]bool) []testFuncCopy {
 	var candidates []*ast.FuncDecl
 	for _, decl := range file.GoAST.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
@@ -90,11 +91,11 @@ func testFuncCopies(file *core.FileContext, names map[string]string) []testFuncC
 	info := typeTestFuncs(file, candidates, names)
 	var copies []testFuncCopy
 	for _, fd := range candidates {
-		if usesOwnPackage(fd, info) {
+		if usesOwnPackage(fd, info, declared) {
 			continue
 		}
 		normalizer := newFunctionBlockNormalizer(info, fd)
-		normalizer.failureCalls = true
+		normalizer.testVars = testingParams(fd, info)
 		normalizer.walk(fd.Type)
 		normalizer.walk(fd.Body)
 		if normalizer.nodes >= minimumDuplicateTestFuncNodes {
@@ -104,9 +105,95 @@ func testFuncCopies(file *core.FileContext, names map[string]string) []testFuncC
 	return copies
 }
 
-// testRunnerFunc matches the functions go test calls by name, which every
-// package has its own of.
-var testRunnerFunc = regexp.MustCompile(`^(Test|Benchmark|Fuzz|Example)($|[^a-z])`)
+// testRunnerFunc matches the functions Go calls by itself, which every package
+// has its own of.
+var testRunnerFunc = regexp.MustCompile(`^((Test|Benchmark|Fuzz|Example)($|[^a-z])|init$)`)
+
+// goPackage names a package of the sources: the tests of a directory may be in
+// a package of their own.
+type goPackage struct{ dir, name string }
+
+func packageOf(file *core.FileContext) goPackage {
+	return goPackage{filepath.Dir(file.Path), file.GoAST.Name.Name}
+}
+
+// packageDeclarations returns the names each package declares, its test files
+// included.
+func packageDeclarations(ctx *core.GoProjectContext) map[goPackage]map[string]bool {
+	declared := make(map[goPackage]map[string]bool)
+	for _, file := range ctx.Files {
+		if file == nil || file.GoAST == nil {
+			continue
+		}
+		names := declared[packageOf(file)]
+		if names == nil {
+			names = make(map[string]bool)
+			declared[packageOf(file)] = names
+		}
+		for _, decl := range file.GoAST.Decls {
+			for _, id := range declaredBy(decl) {
+				names[id.Name] = true
+			}
+		}
+	}
+	return declared
+}
+
+// declaredBy returns the names a declaration adds to its package; a method and
+// an import add none.
+func declaredBy(decl ast.Decl) []*ast.Ident {
+	switch d := decl.(type) {
+	case *ast.FuncDecl:
+		if d.Recv == nil {
+			return []*ast.Ident{d.Name}
+		}
+	case *ast.GenDecl:
+		var ids []*ast.Ident
+		for _, spec := range d.Specs {
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				ids = append(ids, s.Name)
+			case *ast.ValueSpec:
+				ids = append(ids, s.Names...)
+			}
+		}
+		return ids
+	}
+	return nil
+}
+
+// testingParams returns the parameters of a function and of the closures in it
+// whose type is of package testing: *testing.T, testing.TB.
+func testingParams(fd *ast.FuncDecl, info *types.Info) map[types.Object]bool {
+	params := make(map[types.Object]bool)
+	ast.Inspect(fd, func(node ast.Node) bool {
+		fn, ok := node.(*ast.FuncType)
+		if !ok {
+			return true
+		}
+		for _, field := range fn.Params.List {
+			typ := field.Type
+			if star, ok := typ.(*ast.StarExpr); ok {
+				typ = star.X
+			}
+			sel, ok := typ.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			id, ok := sel.X.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if pkg, ok := info.Uses[id].(*types.PkgName); ok && pkg.Imported().Path() == "testing" {
+				for _, name := range field.Names {
+					params[info.Defs[name]] = true
+				}
+			}
+		}
+		return true
+	})
+	return params
+}
 
 // typeTestFuncs resolves the names of the functions of a test file, which the
 // project is loaded without: variables and imports by the functions and the
@@ -123,7 +210,8 @@ func typeTestFuncs(file *core.FileContext, funcs []*ast.FuncDecl, names map[stri
 		alone.Decls = append(alone.Decls, fd)
 	}
 	info := &types.Info{
-		Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
+		Types: make(map[ast.Expr]types.TypeAndValue),
+		Defs:  make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
 		Implicits: make(map[ast.Node]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
 	config := types.Config{Importer: emptyPackages(names), Error: func(error) {}}
@@ -138,11 +226,17 @@ type emptyPackages map[string]string
 func (p emptyPackages) Import(importPath string) (*types.Package, error) {
 	name := p[importPath]
 	if name == "" {
-		name = path.Base(importPath)
+		name = assumedPackageName(importPath)
 	}
 	pkg := types.NewPackage(importPath, name)
 	pkg.MarkComplete()
 	return pkg, nil
+}
+
+// assumedPackageName is the name a package that only tests import most likely
+// has: the end of its path without the version.
+func assumedPackageName(importPath string) string {
+	return path.Base(helpers.WithoutMajorVersion(importPath))
 }
 
 // importedPackageNames returns the names of the packages the project loaded and
@@ -160,8 +254,10 @@ func importedPackageNames(ctx *core.GoProjectContext) map[string]string {
 
 // usesOwnPackage reports a function that names something outside itself, its
 // imports and the language. The name of a field or a method after a dot and a
-// field key of a literal have no object either and are compared as written.
-func usesOwnPackage(fd *ast.FuncDecl, info *types.Info) bool {
+// field key of a literal have no object either and are compared as written. A
+// literal of an imported type is a struct or a map, unknown which: its key is a
+// field unless the package declares the name.
+func usesOwnPackage(fd *ast.FuncDecl, info *types.Info, declared map[string]bool) bool {
 	members := make(map[*ast.Ident]bool)
 	own := false
 	for _, root := range []ast.Node{fd.Type, fd.Body} {
@@ -170,13 +266,11 @@ func usesOwnPackage(fd *ast.FuncDecl, info *types.Info) bool {
 			case *ast.SelectorExpr:
 				members[x.Sel] = true
 			case *ast.CompositeLit:
-				switch x.Type.(type) {
-				case *ast.MapType, *ast.ArrayType:
-					return true
-				}
+				known := info.TypeOf(x)
+				unknown := known == nil || known.Underlying() == types.Typ[types.Invalid]
 				for _, elt := range x.Elts {
 					if pair, ok := elt.(*ast.KeyValueExpr); ok {
-						if key, ok := pair.Key.(*ast.Ident); ok {
+						if key, ok := pair.Key.(*ast.Ident); ok && unknown && !declared[key.Name] {
 							members[key] = true
 						}
 					}

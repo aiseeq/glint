@@ -54,7 +54,7 @@ func NewDuplicateFuncAcrossPackagesRule() *DuplicateFuncAcrossPackagesRule {
 	return &DuplicateFuncAcrossPackagesRule{BaseRule: rules.NewBaseRule(
 		"duplicate-func-across-packages",
 		"duplication",
-		"Detects helper functions copied between packages — two copies of one implementation that can drift apart",
+		"Detects helper functions, those of test files too, copied between packages — two copies of one implementation that can drift apart",
 		core.SeverityMedium,
 	)}
 }
