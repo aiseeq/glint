@@ -1,8 +1,9 @@
 package gorules
 
 import (
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,7 +186,7 @@ func replacePlaceholders(query string) string {
 // Without types `total = total + p` has unknown operands: silence, not a
 // guess that anything that is not a literal is a string.
 func TestStringConcatUntypedUnknownOperand(t *testing.T) {
-	ctx := createConcatContext(t, "service.go", `package main
+	ctx := rulestest.InMemoryFileContext(t, "service.go", `package main
 
 func sum(prices []float64) float64 {
 	total := 0.0
@@ -201,7 +202,7 @@ func sum(prices []float64) float64 {
 // Without types a name does not tell the loop's variable from another of its
 // name: the element of the counter is still an accumulation.
 func TestStringConcatUntypedElementOfCounter(t *testing.T) {
-	ctx := createConcatContext(t, "service.go", `package main
+	ctx := rulestest.InMemoryFileContext(t, "service.go", `package main
 
 func annotate(names []string) {
 	for i := 0; i < len(names); i++ {

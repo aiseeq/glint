@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,7 +50,7 @@ func treeWalkedDirs(t *testing.T, root string, respectGitignore bool, skipDirs .
 // repository (a .git directory) below the project.
 func TestRepositoryTreeLeavesOutNestedRepositories(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	if got, want := treeWalkedDirs(t, root, true), ".claude,.claude/worktrees,third_party,tools"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
@@ -61,7 +63,7 @@ func TestRepositoryTreeLeavesOutNestedRepositories(t *testing.T) {
 // are left out all the same; the root itself, even a worktree, is entered.
 func TestRepositoryTreeRootIsAlwaysEntered(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, nestedRepoTree)
+	testtree.Write(t, root, nestedRepoTree)
 	if got := treeWalkedDirs(t, filepath.Join(root, ".claude"), true); got != "worktrees" {
 		t.Fatalf("got %s, want worktrees", got)
 	}
@@ -74,7 +76,7 @@ func TestRepositoryTreeRootIsAlwaysEntered(t *testing.T) {
 // pointed at.
 func TestRepositoryTreeEntersRepositoriesOutsideAnyRepository(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"a/.git/HEAD": "ref: refs/heads/main\n",
 		"a/a.go":      "package a\n",
 		"b/.git":      "gitdir: /elsewhere/.git/worktrees/b\n",
@@ -94,7 +96,7 @@ func TestRepositoryTreeSkipsIgnoredDirectoryBeforeLookingForRepository(t *testin
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":           "ref: refs/heads/main\n",
 		".gitignore":          "/pgdata/\n",
 		"main.go":             "package main\n",
@@ -125,7 +127,7 @@ func TestRepositoryTreeEntersIgnoredDirectoryWithoutRespectGitignore(t *testing.
 		"third_party/lib/.git/HEAD": "ref: refs/heads/main\n",
 		"third_party/lib/lib.go":    "package lib\n",
 	}
-	writeTree(t, root, tree)
+	testtree.Write(t, root, tree)
 	if got, want := treeWalkedDirs(t, root, false), "gen,gen/migrations,third_party"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
@@ -142,7 +144,7 @@ func TestRepositoryTreeEntersIgnoredDirectoryWithoutRespectGitignore(t *testing.
 
 func TestRepositoryTreeMatchesWalkerForTrackedBuildDirectory(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":     "ref: refs/heads/main\n",
 		"build/main.go": "package build\n",
 	})
@@ -167,7 +169,7 @@ func TestRepositoryTreeReportsUnreadableDirectory(t *testing.T) {
 		t.Skip("root reads any directory")
 	}
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		".git/HEAD":      "ref: refs/heads/main\n",
 		"locked/inner/x": "x\n",
 	})

@@ -15,10 +15,11 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/packages"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
-	"golang.org/x/tools/go/packages"
 )
 
 func init() { rules.Register(NewDuplicateFuncAcrossPackagesRule()) }
@@ -40,8 +41,9 @@ func init() { rules.Register(NewDuplicateFuncAcrossPackagesRule()) }
 // namesake. A one-word name (run, handle, parse) is a role every package
 // fills its own way, a function without parameters is a constant in
 // disguise, and a wrapper whose body only calls a function of another
-// package already shares the implementation; test files and mock packages
-// are left out.
+// package already shares the implementation; mock packages are left out.
+// Helpers of test files are compared with each other alone, by their body
+// (testCopies).
 type DuplicateFuncAcrossPackagesRule struct {
 	rules.GoFileFindingRule
 	*rules.BaseRule
@@ -77,10 +79,11 @@ func (r *DuplicateFuncAcrossPackagesRule) AnalyzeGoProject(ctx *core.GoProjectCo
 	graph := newImportGraph(ctx)
 	twins := keyedTwins(byKey, graph)
 	maps.Copy(twins, bodyTwins(byBody, graph))
-	if len(twins) == 0 {
-		return nil, nil
+	violations, err := r.findings(ctx, twins)
+	if err != nil {
+		return nil, err
 	}
-	return r.findings(ctx, twins)
+	return append(violations, r.testCopies(ctx)...), nil
 }
 
 func indexDuplicateFuncs(ctx *core.GoProjectContext) (map[string][]*types.Func, map[string][]*types.Func, error) {

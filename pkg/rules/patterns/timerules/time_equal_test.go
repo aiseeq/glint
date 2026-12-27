@@ -3,11 +3,12 @@ package timerules
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestTimeEqualRule_Metadata(t *testing.T) {
@@ -254,7 +255,7 @@ func example() bool {
 	typed := rulestest.RunRuleOnCases(t, rule, nil, cases)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			untyped := rule.AnalyzeFile(createTimeEqualContext(t, "service.go", tt.code))
+			untyped := rule.AnalyzeFile(rulestest.InMemoryFileContext(t, "service.go", tt.code))
 			for mode, violations := range map[string][]*core.Violation{"untyped": untyped, "typed": typed[tt.name]} {
 				if tt.expectMatch {
 					require.NotEmpty(t, violations, "%s: expected violation for: %s", mode, tt.name)
@@ -265,28 +266,6 @@ func example() bool {
 			}
 		})
 	}
-}
-
-// Helper function
-func createTimeEqualContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   rulestest.SplitLines(code),
-		Content: []byte(code),
-	}
-
-	if len(path) > 3 && path[len(path)-3:] == ".go" {
-		parser := core.NewParser()
-		fset, ast, err := parser.ParseGoFile(path, []byte(code))
-		if err != nil {
-			t.Fatalf("Failed to parse Go code: %v", err)
-		}
-		ctx.SetGoAST(fset, ast)
-	}
-
-	return ctx
 }
 
 // A field or variable declared in a sibling file is judged by its declared

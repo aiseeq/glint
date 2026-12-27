@@ -3,13 +3,15 @@ package sqlschema
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRestrictingReferencesAndUniqueConflicts(t *testing.T) {
 	root := t.TempDir()
-	putMigrationFiles(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE tariffs (
     id SERIAL PRIMARY KEY,

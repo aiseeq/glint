@@ -3,6 +3,8 @@ package sqlschema
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -10,7 +12,7 @@ import (
 func testSchema(t *testing.T) *Schema {
 	t.Helper()
 	root := t.TempDir()
-	putMigrationFiles(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE accounts (id UUID PRIMARY KEY, email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', note TEXT);
 CREATE TABLE positions (

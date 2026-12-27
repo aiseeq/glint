@@ -3,6 +3,8 @@ package sqlschema
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -10,7 +12,7 @@ import (
 func syncSchema(t *testing.T) *Schema {
 	t.Helper()
 	root := t.TempDir()
-	putMigrationFiles(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE journals (id UUID PRIMARY KEY, status TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 CREATE TABLE postings (id UUID PRIMARY KEY, journal_id UUID NOT NULL REFERENCES journals(id), account TEXT, amount NUMERIC, period TEXT);
@@ -126,7 +128,7 @@ func TestStampOverwrites(t *testing.T) {
 // write that leaves the status alone.
 func TestStampOverwritesSkipsConditionalStamp(t *testing.T) {
 	root := t.TempDir()
-	putMigrationFiles(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"migrations/001_init.up.sql": `
 CREATE TABLE requests (id UUID PRIMARY KEY, status TEXT NOT NULL, status_changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 

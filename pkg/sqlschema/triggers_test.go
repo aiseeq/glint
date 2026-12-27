@@ -3,6 +3,8 @@ package sqlschema
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/internal/testtree"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -11,7 +13,7 @@ import (
 // database whatever an UPDATE of the watched column leaves out.
 func TestSetByTriggerOnUpdate(t *testing.T) {
 	root := t.TempDir()
-	putMigrationFiles(t, root, map[string]string{
+	testtree.Write(t, root, map[string]string{
 		"migrations/000001_init.up.sql": `
 CREATE TABLE lots (id UUID PRIMARY KEY, status TEXT, note TEXT, closed_at TIMESTAMPTZ, opened_at TIMESTAMPTZ, failed_at TIMESTAMPTZ);
 CREATE TABLE bids (id UUID PRIMARY KEY, status TEXT, closed_at TIMESTAMPTZ);

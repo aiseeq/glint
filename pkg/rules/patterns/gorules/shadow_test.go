@@ -1,8 +1,9 @@
 package gorules
 
 import (
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 
 	"github.com/aiseeq/glint/pkg/core"
 
@@ -247,7 +248,7 @@ func second() {
 func TestShadowVariableUntypedScopes(t *testing.T) {
 	for _, tt := range shadowCases {
 		t.Run(tt.name, func(t *testing.T) {
-			violations := NewShadowVariableRule().AnalyzeFile(createShadowContext(t, "service.go", tt.code))
+			violations := NewShadowVariableRule().AnalyzeFile(rulestest.InMemoryFileContext(t, "service.go", tt.code))
 			assert.Equal(t, tt.wantLines, shadowViolationLines(violations))
 		})
 	}

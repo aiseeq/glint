@@ -3,10 +3,11 @@ package gorules
 import (
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/core"
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
 func TestShadowVariableRule_Metadata(t *testing.T) {
@@ -133,7 +134,7 @@ func doSomething() error { return nil }
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := createShadowContext(t, "service.go", tt.code)
+			ctx := rulestest.InMemoryFileContext(t, "service.go", tt.code)
 			violations := rule.AnalyzeFile(ctx)
 
 			if tt.expectMatch {
@@ -158,30 +159,8 @@ func example(err error) {
 
 func doSomething() error { return nil }
 `
-	ctx := createShadowContext(t, "service_test.go", code)
+	ctx := rulestest.InMemoryFileContext(t, "service_test.go", code)
 	violations := rule.AnalyzeFile(ctx)
 
 	assert.Empty(t, violations, "Test files should be excluded")
-}
-
-// Helper function
-func createShadowContext(t *testing.T, path, code string) *core.FileContext {
-	t.Helper()
-	ctx := &core.FileContext{
-		Path:    "/" + path,
-		RelPath: path,
-		Lines:   rulestest.SplitLines(code),
-		Content: []byte(code),
-	}
-
-	if len(path) > 3 && path[len(path)-3:] == ".go" {
-		parser := core.NewParser()
-		fset, ast, err := parser.ParseGoFile(path, []byte(code))
-		if err != nil {
-			t.Fatalf("Failed to parse Go code: %v", err)
-		}
-		ctx.SetGoAST(fset, ast)
-	}
-
-	return ctx
 }

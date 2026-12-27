@@ -1,8 +1,9 @@
 package concurrencyrules
 
 import (
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,7 @@ func (s *Store) Do() {
 // `defer s.lock()()` idiom.
 func TestMutexLockAcceptsReturnedUnlockMethodValue(t *testing.T) {
 	assert.Empty(t, rulestest.RunRuleOnFiles(t, NewMutexLockRule(), map[string]string{"store.go": mutexLockReturnsUnlock}))
-	assert.Empty(t, NewMutexLockRule().AnalyzeFile(createMutexContext(t, "store.go", mutexLockReturnsUnlock)))
+	assert.Empty(t, NewMutexLockRule().AnalyzeFile(rulestest.InMemoryFileContext(t, "store.go", mutexLockReturnsUnlock)))
 }
 
 func TestMutexLockTypedReportsSyncMutexWithoutUnlock(t *testing.T) {
