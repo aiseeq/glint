@@ -208,7 +208,7 @@ func looksLikePath(value string) bool {
 }
 
 var (
-	pgrepPattern   = regexp.MustCompile(`\b(pgrep|pkill)\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*f[A-Za-z]*\s+`)
+	pgrepPattern   = regexp.MustCompile(`\b(pgrep|pkill)\s+(?:-[\w=-]+\s+(?:[^-\s]\S*\s+)?)*?(?:-[A-Za-z]*f[A-Za-z]*|--full)\s+`)
 	capturedScript = regexp.MustCompile(`^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\(\s*cat\s*<<`)
 )
 
@@ -258,7 +258,8 @@ func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*co
 			if source != shellcmd.ScriptText {
 				return true
 			}
-			wrapped := "bash -c " + strconv.Quote(body)
+			// Escaped, a $( ... ) of the script is run by the shell of the script.
+			wrapped := "bash -c " + strings.ReplaceAll(strconv.Quote(body), "$", `\$`)
 			ctx := core.NewFileContext(filepath.Join(project.ProjectRoot, "exec-wrapper.sh"), project.ProjectRoot, []byte(wrapped), nil)
 			src, ok := patternkit.ReadShell(ctx)
 			if !ok {
@@ -310,18 +311,26 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		}
 		out = appendReport(out, src.Report(r, line, message, suggestion))
 	}
+	heredoc := heredocBodies(src.Ctx.Lines)
 	for _, l := range src.Lines {
+		if heredoc[l.LineAt(0)] {
+			continue
+		}
 		for _, loc := range pgrepPattern.FindAllStringIndex(l.Text, -1) {
-			rest := l.Text[loc[1]:]
 			options := l.Text[loc[0]:loc[1]]
-			if pgrepExcludesSelf(options) {
+			if pgrepExcludesSelf(options) || inComment(l.Text, loc[0]) {
 				continue
 			}
+			runs, wrapped, end := pgrepRuns(l.Text, loc[0])
+			if !runs {
+				continue
+			}
+			rest := l.Text[loc[1]:max(loc[1], end)]
 			// The script's own command line comes first: inside bash -c the
 			// script still matches, and a class would cure only the wrapper.
 			if namesScript(rest, script) {
 				report(l.LineAt(loc[0]), true)
-			} else if insideQuotes(l.Text, loc[0]) && findsWrapper(rest) {
+			} else if wrapped && findsWrapper(rest) {
 				report(l.LineAt(loc[0]), false)
 			}
 		}
@@ -337,22 +346,88 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		}
 		for _, loc := range pgrepPattern.FindAllStringIndex(body, -1) {
 			options := body[loc[0]:loc[1]]
+			if substitutes(body[:loc[0]]) {
+				continue
+			}
 			if !pgrepExcludesSelf(options) && findsWrapper(body[loc[1]:]) {
 				report(lineOf(starts, sp.open+loc[0]), false)
 			}
 		}
 	}
-	for _, h := range capturedHeredocs(src.Ctx.Lines) {
+	for _, line := range wrappedHeredocPgreps(src.Ctx.Lines, text) {
+		report(line, false)
+	}
+	return out
+}
+
+// wrappedHeredocPgreps returns the lines of the heredocs captured into a
+// variable and passed to bash -c or ssh whose pgrep finds that wrapper.
+func wrappedHeredocPgreps(lines []string, text string) []int {
+	var out []int
+	for _, h := range capturedHeredocs(lines) {
 		if !regexp.MustCompile(`(?:\s-c|\bssh\b[^\n]*)\s+"\$\{?` + h.name + `\}?"`).MatchString(text) {
 			continue
 		}
 		for i := h.first; i < h.last; i++ {
-			if loc := pgrepPattern.FindStringIndex(src.Ctx.Lines[i]); loc != nil && !pgrepExcludesSelf(src.Ctx.Lines[i][loc[0]:loc[1]]) && findsWrapper(src.Ctx.Lines[i][loc[1]:]) {
-				report(i+1, false)
+			if loc := pgrepPattern.FindStringIndex(lines[i]); loc != nil && !pgrepExcludesSelf(lines[i][loc[0]:loc[1]]) && findsWrapper(lines[i][loc[1]:]) {
+				out = append(out, i+1)
 			}
 		}
 	}
 	return out
+}
+
+// pgrepRuns tells whether the pgrep at an offset of a line is a command, not
+// a word of a message, and whether the shell that runs it was given the text
+// as its script (bash -c '...', ssh host '...'): only then does a command line
+// carry the pattern. The script runs what stands outside quotes, in a $( ) of
+// a double-quoted string, in trap and in eval. The command goes no further
+// than end, where the string it stands in closes.
+func pgrepRuns(text string, offset int) (runs, wrapped bool, end int) {
+	runs, end = true, len(text)
+	for _, sp := range quotedSpans(text) {
+		if sp.open >= offset || offset >= sp.close || substitutes(text[sp.open:offset]) {
+			continue
+		}
+		if runsScript(text, sp.open) {
+			return true, true, sp.close
+		}
+		command := invokedCommand(text[:sp.open])
+		runs, end = command == "trap" || command == "eval", sp.close
+	}
+	return runs, false, end
+}
+
+// substitutes reports a text that starts with a double quote and ends inside
+// a $( ) or a backtick of that string: the shell that reads the string runs
+// the command, before the string becomes a script. An escaped \$( is left to
+// the script.
+func substitutes(text string) bool {
+	if text[0] != '"' {
+		return false
+	}
+	backtick := false
+	for i := 1; i < len(text); i++ {
+		switch {
+		case text[i] == '\\':
+			i++
+		case text[i] == '`':
+			backtick = !backtick
+		case strings.HasPrefix(text[i:], "$("):
+			end := substitutionEnd(text, i+2)
+			if end < 0 {
+				return true
+			}
+			i = end
+		}
+	}
+	return backtick
+}
+
+// inComment reports an offset inside a comment of its line.
+func inComment(text string, offset int) bool {
+	head := text[:offset] + "x"
+	return len(patternkit.WithoutComment(head)) < len(head)
 }
 
 // findsWrapper reports a pgrep -f pattern (the text after -f) that matches
@@ -423,10 +498,12 @@ func pgrepArgument(rest string) string {
 
 // pgrepExcludesSelf reports pgrep options (the text up to -f) that keep the
 // running script out of the result: -A leaves out the ancestors of pgrep,
-// and -v returns the processes the pattern does not match. Only clusters of
-// short options count; pgrepPattern takes no long options before -f.
+// and -v returns the processes the pattern does not match.
 func pgrepExcludesSelf(options string) bool {
 	for field := range strings.FieldsSeq(options) {
+		if field == "--ignore-ancestors" || field == "--inverse" {
+			return true
+		}
 		if len(field) > 1 && field[0] == '-' && field[1] != '-' && strings.ContainsAny(field[1:], "Av") {
 			return true
 		}
@@ -434,12 +511,15 @@ func pgrepExcludesSelf(options string) bool {
 	return false
 }
 
+// userShell is su or runuser before the script of its -c.
+var userShell = regexp.MustCompile(`\b(?:su|runuser)\s[^;|&]*-\w*c\s+$`)
+
 // runsScript reports a quoted string at open that is the script of bash -c,
-// sh -c or a remote runner.
+// sh -c, su -c or a remote runner.
 func runsScript(text string, open int) bool {
 	prefix := text[strings.LastIndexByte(text[:open], '\n')+1 : open]
 	_, local := cShellBefore(prefix)
-	return local || remoteRunner.MatchString(invokedCommand(prefix))
+	return local || userShell.MatchString(prefix) || remoteRunner.MatchString(invokedCommand(prefix))
 }
 
 // heredocCapture is a heredoc read into a variable by name=$(cat <<TAG: the
