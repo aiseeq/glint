@@ -115,6 +115,27 @@ func TestEnvKeyMissingFromDeployEnvTemplateOnly(t *testing.T) {
 		}))
 }
 
+// A key that one env template needs is needed, whichever template is read last.
+func TestEnvKeyMissingFromDeployEnvTwoTemplates(t *testing.T) {
+	files := map[string]string{
+		"internal/config/config.go": `package config
+
+import "os"
+
+func Load() (string, string, string) {
+	return os.Getenv("MAIL_HOST"), os.Getenv("PAYMENT_KEY"), os.Getenv("TRACE_URL")
+}
+`,
+		"deploy.mk": "deploy:\n  printf \"ANON_KEY=%s\\n\" a > \"$$deploy_env\"\n",
+	}
+	needsMail := "MAIL_HOST=\n\nPAYMENT_KEY= # optional\n\nTRACE_URL= # optional\n"
+	needsPayment := "PAYMENT_KEY=\n\nMAIL_HOST= # optional\n\nTRACE_URL= # optional\n"
+	files[".env.example"] = needsMail
+	assert.Len(t, patterntest.DeployFindings(t, "env-key-missing-from-deploy-env", files), 1)
+	files[".env.production.example"] = needsPayment
+	assert.Len(t, patterntest.DeployFindings(t, "env-key-missing-from-deploy-env", files), 2)
+}
+
 func TestEnvFileNameExcludesSecretmaskTemplates(t *testing.T) {
 	for name, want := range map[string]bool{
 		".env": true, "backend.env": true, ".env.production": true,

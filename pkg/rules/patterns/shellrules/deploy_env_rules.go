@@ -118,7 +118,16 @@ func (r *EnvKeyMissingFromDeployEnvRule) UseProjectFiles(files []*core.FileConte
 		}
 		switch {
 		case ctx.IsEnvTemplate():
-			readEnvExample(ctx.Lines, example)
+			listed := make(map[string]envExampleKey)
+			readEnvExample(ctx.Lines, listed)
+			for key, ex := range listed {
+				// A key one template needs is needed, whatever another says.
+				if before, ok := example[key]; ok {
+					ex.required = ex.required && !ex.optional || before.required && !before.optional
+					ex.optional = ex.optional && before.optional
+				}
+				example[key] = ex
+			}
 		case patternkit.ProductionGoFile(ctx):
 			if importsTesting(ctx.GoAST) {
 				continue // a test helper package: its keys are the tests'

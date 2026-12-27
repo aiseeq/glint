@@ -29,14 +29,32 @@ type secretPattern struct {
 	// needles are lower-case texts one of which every match contains: a line
 	// holding none of them is skipped without running the regexp, whose
 	// leading \b or (?i) alternation rules out a fast literal-prefix scan.
-	needles        []string
+	needles []string
+	// afterDigit asks for a digit right before the needle: the colon of a
+	// Telegram token follows the id of the bot, and most lines have a colon.
+	afterDigit     bool
 	message        string
 	highConfidence bool
 }
 
 // mayMatch reports whether the lower-cased line holds one of the needles.
 func (p *secretPattern) mayMatch(lowerLine string) bool {
-	return helpers.ContainsAny(lowerLine, p.needles)
+	if !p.afterDigit {
+		return helpers.ContainsAny(lowerLine, p.needles)
+	}
+	for _, needle := range p.needles {
+		for rest := lowerLine; ; {
+			at := strings.Index(rest, needle)
+			if at < 0 {
+				break
+			}
+			if at > 0 && rest[at-1] >= '0' && rest[at-1] <= '9' {
+				return true
+			}
+			rest = rest[at+len(needle):]
+		}
+	}
+	return false
 }
 
 // NewHardcodedSecretsRule creates the rule
@@ -113,7 +131,7 @@ func secretKindPatterns() []*secretPattern {
 		}
 		patterns = append(patterns, &secretPattern{
 			name: patternName, regex: kind.Loose, needles: needles, message: text,
-			highConfidence: kind.Name != "jwt",
+			highConfidence: kind.Name != "jwt", afterDigit: kind.Name == "telegram",
 		})
 	}
 	return patterns
@@ -148,6 +166,15 @@ func (r *HardcodedSecretsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 	contentAt := stringContents(ctx)
 	testData := ctx.IsTestFile() || isTestConfigPath(ctx.RelPath)
 	envTemplate := ctx.IsEnvTemplate()
+	// Most files hold no needle of most patterns: the whole text is asked once,
+	// its lines about the rest alone.
+	text := strings.ToLower(string(ctx.Content))
+	var patterns []*secretPattern
+	for _, pattern := range r.patterns {
+		if (pattern.highConfidence || !testData) && pattern.mayMatch(text) {
+			patterns = append(patterns, pattern)
+		}
+	}
 
 	for lineNum, raw := range ctx.Lines {
 		line, ok := codeOfLine(raw, envTemplate)
@@ -164,19 +191,19 @@ func (r *HardcodedSecretsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 			}
 			continue
 		}
+		if len(patterns) == 0 {
+			continue
+		}
 		lower := strings.ToLower(line)
 
-		for _, pattern := range r.patterns {
-			if testData && !pattern.highConfidence {
-				continue
-			}
+		for _, pattern := range patterns {
 			if !pattern.mayMatch(lower) {
 				continue
 			}
 			if testData && pattern.name == "private_key" && truncatedPEMBlock.MatchString(line) {
 				continue // a test's truncated PEM: a real key body is far longer
 			}
-			var notSecret func(key, value string) bool
+			notSecret := isStubKey
 			if !pattern.highConfidence {
 				notSecret = isNotSecretValue
 			}
@@ -319,6 +346,25 @@ var placeholderMarkers = []string{
 	"process.env", "os.getenv", "os.lookupenv",
 }
 
+// isStubKey reports a key of a known shape written by hand to be replaced: one
+// character over and over (ghp_xxxxxxxx) or a phrase (sk-ant-api03-your-key).
+func isStubKey(_, value string) bool {
+	run := 1
+	for i := 1; i < len(value); i++ {
+		if value[i] != value[i-1] || value[i] == '-' {
+			run = 1
+			continue
+		}
+		if run++; run == stubKeyRun {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(value), "your-")
+}
+
+// stubKeyRun is a run of one character no random key has.
+const stubKeyRun = 12
+
 // testConfigMarkers are key fragments of explicit testing configuration
 // (Testing.Security.*, testConfig.*).
 var testConfigMarkers = []string{"testing.security", "testsecurity", "testconfig"}
@@ -388,7 +434,12 @@ func spellsNameEnding(key, value string) bool {
 
 func (r *HardcodedSecretsRule) maskSecretMatches(line string) string {
 	for _, pattern := range r.patterns {
-		line = pattern.regex.ReplaceAllString(line, "[REDACTED]")
+		// A pattern takes the character on each side of the key, so of two keys
+		// with one character between them a pass sees the first alone.
+		for masked := ""; masked != line; {
+			masked = line
+			line = pattern.regex.ReplaceAllString(line, "[REDACTED]")
+		}
 	}
 	return line
 }

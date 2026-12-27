@@ -305,29 +305,68 @@ func TestHardcodedSecretsIgnoresTextWithKeyPrefix(t *testing.T) {
 	}
 }
 
+// keyBody is the random part of a made-up key.
+func keyBody(length int) string {
+	return strings.Repeat("a1B2c3D4e5", length/10+1)[:length]
+}
+
 func TestHardcodedSecretsUsesSecretmaskKinds(t *testing.T) {
 	keys := map[string]string{
 		"aws_key":             strings.Join([]string{"AK", "IA", "1234567890ABCDEF"}, ""),
 		"stripe_key":          strings.Join([]string{"sk_test_", "1234567890abcdefghijkl"}, ""),
-		"github":              strings.Join([]string{"ghp_", strings.Repeat("a", 36)}, ""),
-		"anthropic":           strings.Join([]string{"sk-ant-", strings.Repeat("a", 40)}, ""),
-		"openai":              strings.Join([]string{"sk-proj-", strings.Repeat("a", 40)}, ""),
-		"slack":               strings.Join([]string{"xoxb-12345-", strings.Repeat("a", 20)}, ""),
-		"telegram":            "123456789:" + strings.Repeat("a", 35),
-		"google":              strings.Join([]string{"AIza", strings.Repeat("a", 35)}, ""),
-		"google_oauth_secret": strings.Join([]string{"GOCSPX-", strings.Repeat("a", 20)}, ""),
-		"resend_key":          strings.Join([]string{"re_", strings.Repeat("a", 20)}, ""),
-		"jwt":                 strings.Join([]string{"eyJ", strings.Repeat("a", 18), ".eyJ", strings.Repeat("b", 18), ".", strings.Repeat("c", 18)}, ""),
-		"gitlab":              strings.Join([]string{"glpat-", strings.Repeat("a", 20)}, ""),
+		"github":              strings.Join([]string{"ghp_", keyBody(36)}, ""),
+		"anthropic":           strings.Join([]string{"sk-ant-", keyBody(40)}, ""),
+		"openai":              strings.Join([]string{"sk-proj-", keyBody(40)}, ""),
+		"slack":               strings.Join([]string{"xoxb-12345-", keyBody(20)}, ""),
+		"telegram":            "123456789:" + keyBody(35),
+		"google":              strings.Join([]string{"AIza", keyBody(35)}, ""),
+		"google_oauth_secret": strings.Join([]string{"GOCSPX-", keyBody(20)}, ""),
+		"resend_key":          strings.Join([]string{"re_", keyBody(20)}, ""),
+		"jwt":                 strings.Join([]string{"eyJ", keyBody(18), ".eyJ", keyBody(18), ".", keyBody(18)}, ""),
+		"gitlab":              strings.Join([]string{"glpat-", keyBody(20)}, ""),
 	}
+	inTests := map[string]bool{"jwt": false} // a token of a fixture
 	for pattern, key := range keys {
 		t.Run(pattern, func(t *testing.T) {
 			ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
 			violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
 			if assert.Len(t, violations, 1) {
 				assert.Equal(t, pattern, violations[0].Context["pattern"])
+				assert.Regexp(t, `^[A-Z][A-Za-z0-9 ]+ detected( in source code)?$`, violations[0].Message)
 			}
+			want, listed := inTests[pattern]
+			ctx = core.NewFileContext("/src/config_test.go", "/src", []byte("package config\n\nconst value = \""+key+"\"\n"), core.DefaultConfig())
+			assert.Equal(t, want || !listed, len(NewHardcodedSecretsRule().AnalyzeFile(ctx)) == 1, "in a test file")
 		})
+	}
+}
+
+// Keys side by side share the character between them: none may reach the output.
+func TestHardcodedSecretsMasksKeysSideBySide(t *testing.T) {
+	first, second, third := "123456789:"+keyBody(35), "987654321:Z"+keyBody(34), "555555555:Y"+keyBody(34)
+	for _, file := range []string{"config.go", "config.sh", ".env.example"} {
+		code := "BOTS=\"" + first + "," + second + "," + third + "\""
+		if file == "config.go" {
+			code = "package config\n\nvar " + code
+		}
+		ctx := core.NewFileContext("/src/"+file, "/src", []byte(code), core.DefaultConfig())
+		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
+		if assert.Len(t, violations, 1, file) {
+			for _, key := range []string{first, second, third} {
+				assert.NotContains(t, violations[0].Code, key[10:], file)
+			}
+		}
+	}
+}
+
+// A key written to be replaced is no secret, whatever its kind.
+func TestHardcodedSecretsIgnoresStubKeys(t *testing.T) {
+	for _, stub := range []string{
+		"ghp_" + strings.Repeat("x", 36), "sk_test_" + strings.Repeat("x", 24), "sk-ant-api03-your-key-goes-here-" + strings.Repeat("0", 11),
+		"123456789:" + strings.Repeat("A", 35),
+	} {
+		ctx := core.NewFileContext("/src/config.sh", "/src", []byte("KEY="+stub), core.DefaultConfig())
+		assert.Empty(t, NewHardcodedSecretsRule().AnalyzeFile(ctx), stub)
 	}
 }
 
@@ -344,7 +383,7 @@ func TestHardcodedSecretsRejectsOrdinaryKindPrefixes(t *testing.T) {
 
 func TestHardcodedSecretsFindsEveryStripePrefix(t *testing.T) {
 	for _, prefix := range []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_"} {
-		key := prefix + strings.Repeat("a", 20)
+		key := prefix + keyBody(20)
 		ctx := core.NewFileContext("/src/config.env", "/src", []byte("VALUE="+key), core.DefaultConfig())
 		violations := NewHardcodedSecretsRule().AnalyzeFile(ctx)
 		if assert.Len(t, violations, 1, prefix) {
