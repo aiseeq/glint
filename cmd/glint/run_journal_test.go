@@ -519,3 +519,12 @@ func TestFoldKeepsExactlyRetentionDays(t *testing.T) {
 		t.Fatalf("want only the day %d days ago kept, got %d days", runJournalRetention-1, len(data))
 	}
 }
+
+// requirePrivateFile requires a file its owner alone reads: the cache and the
+// journal hold lines of private projects.
+func requirePrivateFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), path)
+}
