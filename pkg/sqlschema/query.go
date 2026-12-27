@@ -384,31 +384,23 @@ func walk(m protoreflect.Message, visit func(proto.Message)) {
 
 // eachChild calls visit for every message held in a set field of m, in the
 // order the fields are declared. Range visits only populated fields, but its
-// order can vary between builds, so sort those fields before visiting them.
+// order can vary between builds, so their places are sorted before the visit.
+// Only the places are kept: the list outlives the call of Range on the heap,
+// one for every node of every tree.
 func eachChild(m protoreflect.Message, visit func(field protoreflect.FieldDescriptor, child protoreflect.Message)) {
-	type presentField struct {
-		field protoreflect.FieldDescriptor
-		value protoreflect.Value
-	}
-	var storage [8]presentField
-	fields := storage[:0]
-	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		if field.Message() == nil || field.IsMap() {
-			return true
+	var storage [8]int
+	set := storage[:0]
+	m.Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if field.Message() != nil && !field.IsMap() {
+			set = append(set, field.Index())
 		}
-		// Insertion sort: nodes hold few set fields; it orders
-		// by declaration rather than by protobuf's unstable iteration order.
-		i := len(fields)
-		fields = append(fields, presentField{})
-		for i > 0 && fields[i-1].field.Index() > field.Index() {
-			fields[i] = fields[i-1]
-			i--
-		}
-		fields[i] = presentField{field, value}
 		return true
 	})
-	for _, item := range fields {
-		field, value := item.field, item.value
+	slices.Sort(set)
+	declared := m.Descriptor().Fields()
+	for _, i := range set {
+		field := declared.Get(i)
+		value := m.Get(field)
 		if field.IsList() {
 			list := value.List()
 			for j := range list.Len() {

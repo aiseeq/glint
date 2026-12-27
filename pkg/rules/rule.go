@@ -463,6 +463,14 @@ type ExternalToolRule interface {
 	CheckTools(files []*core.FileContext) error
 }
 
+// ToolProcessRule is an ExternalToolRule that starts processes and waits for
+// them while the files are analyzed. Such rules run before the Go project is
+// loaded: they need nothing of it, and the tools' memory would add to its own.
+type ToolProcessRule interface {
+	ExternalToolRule
+	StartsProcesses()
+}
+
 // ExcludedInstructionReader is a file rule that measures the Claude Code
 // instruction files even where the configuration's exclude patterns leave
 // them out: an exclusion of *.md meant for documentation must not hide a

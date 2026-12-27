@@ -61,6 +61,9 @@ func NewShellcheckRule() *ShellcheckRule {
 // sourced files, not on the script alone.
 func (r *ShellcheckRule) ReadsOtherFiles() bool { return true }
 
+// StartsProcesses marks the rule as one that waits for its tool.
+func (r *ShellcheckRule) StartsProcesses() {}
+
 // CheckTools fails when the files hold a shell script and shellcheck is
 // not installed.
 func (r *ShellcheckRule) CheckTools(files []*core.FileContext) error {

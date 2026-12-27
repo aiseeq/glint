@@ -106,6 +106,9 @@ func (r *TscRule) Configure(settings map[string]any) error {
 // imports and on its tsconfig.
 func (r *TscRule) ReadsOtherFiles() bool { return true }
 
+// StartsProcesses marks the rule as one that waits for its tool.
+func (r *TscRule) StartsProcesses() {}
+
 // reset forgets the previous run's plan and answers.
 func (r *TscRule) reset() {
 	r.files, r.plan, r.planErr = nil, nil, nil
