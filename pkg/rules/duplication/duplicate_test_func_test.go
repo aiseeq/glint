@@ -191,6 +191,19 @@ func dotImport(name, helper string) string {
 	return strings.Replace(helper, "import (\n", "import (\n\t. \"example.com/rulestest/"+name+"\"\n", 1)
 }
 
+// cookieHelper is a helper with a struct literal of an imported type, its value
+// a parameter of the given name.
+func cookieHelper(param string) string {
+	helper := strings.Replace(headerHelper(`"X-A"`, ""), "url, sig string", "url, "+param+" string", 1)
+	helper = strings.Replace(helper, "{sig}", "{"+param+"}", 1)
+	return strings.Replace(helper, "\treturn req\n", "\treq.AddCookie(&http.Cookie{Name: "+param+"})\n\treturn req\n", 1)
+}
+
+// renamedImport gives net/http another name in a helper.
+func renamedImport(helper string) string {
+	return strings.ReplaceAll(strings.Replace(helper, `"net/http"`, `web "net/http"`, 1), "http.", "web.")
+}
+
 // keysHelper is a helper that keys a literal of an imported type by its
 // parameters.
 func keysHelper(params, first, second string) string {
@@ -241,6 +254,8 @@ func TestDuplicateFuncAcrossPackagesTestHelperLiteralKeys(t *testing.T) {
 		}, nil},
 		{"parameters as keys in another order", testHelperPair(keysHelper("first, second", "first", "second"), keysHelper("second, first", "first", "second")), nil},
 		{"parameters as keys by another name", testHelperPair(keysHelper("first, second", "first", "second"), keysHelper("a, b", "a", "b")), []string{"beta/beta_test.go:9"}},
+		{"field in a file with a renamed import", testHelperPair(renamedImport(cookieHelper("sig")), renamedImport(cookieHelper("sig"))), []string{"beta/beta_test.go:9"}},
+		{"parameter named as a field", testHelperPair(cookieHelper("sig"), cookieHelper("Name")), []string{"beta/beta_test.go:9"}},
 		{"text in a map of an imported type", testHelperPair(headerHelper(`"X-A"`, ""), headerHelper(`"X-A"`, "")), []string{"beta/beta_test.go:9"}},
 		{"constant in a map without its type", testHelperPair(
 			rowsHelper(constants, "role", "\nconst role = \"a\"\n"), rowsHelper(constants, "role", "\nconst role = \"b\"\n")), nil},
