@@ -224,6 +224,10 @@ func (r *shellPgrepRule) ReportsOn(ctx *core.FileContext) bool {
 	return ctx.IsGoFile() || ctx.IsShellFile() || ctx.IsMakefile()
 }
 
+// ReadsNonGoFiles: shell scripts and Makefiles go through AnalyzeFile, Go files
+// through AnalyzeGoProject.
+func (r *shellPgrepRule) ReadsNonGoFiles() {}
+
 func (r *shellPgrepRule) RequiresSSA() bool { return false }
 
 func (r *shellPgrepRule) AnalyzeGoProject(project *core.GoProjectContext) ([]*core.Violation, error) {
