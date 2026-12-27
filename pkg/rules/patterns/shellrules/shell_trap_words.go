@@ -71,6 +71,8 @@ func (r trapReader) trapOperands(call *syntax.CallExpr, names []string) (operand
 	if !mayName(call.Args, []string{"trap"}) {
 		return nil, false
 	}
+	// unprefixed reads the words of the source, and here the name of the
+	// command is made by braces: {builtin,trap}. They are read as they expand.
 	for w := range r.words(call.Args) {
 		if ok {
 			operands = append(operands, w)

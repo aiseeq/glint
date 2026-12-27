@@ -1,15 +1,18 @@
 package shellrules
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 func init() {
@@ -178,19 +181,55 @@ func substitutionEnd(text string, start int) int {
 
 var (
 	remoteRunner  = regexp.MustCompile(`^(?:ssh|ssh_\w+|\w+_ssh\w*|\w*remote\w*)$`)
-	cShellBefore  = regexp.MustCompile(`(?:^|[\s;&|(])(?:bash|sh)\s+(?:-[a-z]+\s+)*-c\s*$`)
 	blockKeywords = map[string]bool{"then": true, "else": true, "elif": true, "fi": true, "do": true, "done": true, "esac": true, "{": true, "}": true, ";;": true}
 )
 
-// invokedCommand returns the command whose argument starts where prefix
-// ends: the command word of the last command of prefix, inside a $( too.
-func invokedCommand(prefix string) string {
+// openCommand returns the command whose argument starts where prefix ends:
+// the last command of prefix, inside a $( too.
+func openCommand(prefix string) string {
 	segs := patternkit.Segments(prefix)
 	last := segs[len(segs)-1].Text
 	if i := strings.LastIndex(last, "$("); i >= 0 {
 		last = last[i+2:]
 	}
-	return commandWord(last)
+	return last
+}
+
+func invokedCommand(prefix string) string { return commandWord(openCommand(prefix)) }
+
+// cShell is a sh or bash whose script is the argument that starts where a
+// text ends.
+type cShell struct {
+	at      int  // the offset of its word
+	errexit bool // its options turn errexit on: bash -ec
+}
+
+// cShellBefore finds the shell that runs the argument after prefix as a
+// script. The shell may be an argument itself: ssh host bash -c, docker exec
+// app bash -c.
+func cShellBefore(prefix string) (cShell, bool) {
+	command := openCommand(prefix)
+	if !strings.Contains(command, "sh") {
+		return cShell{}, false
+	}
+	words := quotedFields(command)
+	for i := len(words) - 1; i >= 0; i-- {
+		name := path.Base(bashWordText(strings.TrimLeft(words[i], "({")))
+		if name != "sh" && name != "bash" {
+			continue
+		}
+		args := make([]string, 0, len(words)-i)
+		for _, word := range words[i+1:] {
+			args = append(args, bashWordText(word))
+		}
+		source, index, _ := shellcmd.ShellScript(name, append(args, "script"))
+		if source != shellcmd.ScriptText || index != len(args) {
+			return cShell{}, false
+		}
+		errexit, _ := optionChangesTurn(setOptionChanges(args), "errexit")
+		return cShell{at: strings.LastIndex(prefix, words[i]), errexit: errexit}, true
+	}
+	return cShell{}, false
 }
 
 // checkRemoteScriptErrexit reports a quoted multi-line argument of ssh, of a
@@ -207,18 +246,22 @@ func checkRemoteScriptErrexit(r *shellRule, src *patternkit.ShellSource) []*core
 		lineStart := strings.LastIndexByte(text[:sp.open], '\n') + 1
 		prefix := text[lineStart:sp.open]
 		runner := invokedCommand(prefix)
-		if !cShellBefore.MatchString(prefix) && !remoteRunner.MatchString(runner) {
+		shell, local := cShellBefore(prefix)
+		if !local && !remoteRunner.MatchString(runner) {
 			continue
 		}
-		open, body := sp.open, wordText(text, word)
+		open, marked := sp.open, wordText(text, word)
+		body := strings.ReplaceAll(marked, escapeMark, " ")
 		// ssh host 'sudo bash -c "..."': the script is the inner string.
-		if inner := innerCScript(body); inner != nil && len(word) == 1 {
-			open, body = sp.open+1+inner.open, body[inner.open+1:inner.close]
+		if inner, call := innerCScript(body); inner != nil && len(word) == 1 {
+			open, shell = sp.open+1+inner.open, call
+			body, marked = body[inner.open+1:inner.close], marked[inner.open+1:inner.close]
 		}
-		if !strings.Contains(strings.TrimSpace(body), "\n") || !independentCommands(body) {
+		if shell.errexit || !strings.Contains(strings.TrimSpace(body), "\n") || !independentCommands(body) ||
+			!losesFailure(strings.ReplaceAll(marked, escapeMark, "")) {
 			continue
 		}
-		if cShellBefore.MatchString(prefix) {
+		if local {
 			runner = "bash -c"
 		}
 		out = appendReport(out, src.Report(r, lineOf(starts, open),
@@ -246,8 +289,13 @@ func quotedWords(spans []quotedSpan) [][]quotedSpan {
 	return out
 }
 
+// escapeMark stands in a text where the backslash of an escape was, so that
+// offsets keep their place.
+const escapeMark = "\x00"
+
 // wordText returns the text a word of quoted strings stands for: the bodies
-// of its parts, the double-quoted ones unescaped.
+// of its parts, the double-quoted ones unescaped, with an escapeMark in place
+// of each backslash: \" is a quote of the inner script, not one of the string.
 func wordText(text string, word []quotedSpan) string {
 	var b strings.Builder
 	for _, sp := range word {
@@ -260,14 +308,11 @@ func wordText(text string, word []quotedSpan) string {
 	return b.String()
 }
 
-// unescapeDoubleQuoted returns the text a double-quoted string stands for,
-// each escape padded with a blank so that offsets keep their place: \" is a
-// quote of the inner script, not one of the string.
 func unescapeDoubleQuoted(text string) string {
 	var b strings.Builder
 	for i := 0; i < len(text); i++ {
 		if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("\"\\$`", text[i+1]) >= 0 {
-			b.WriteByte(' ')
+			b.WriteString(escapeMark)
 			b.WriteByte(text[i+1])
 			i++
 			continue
@@ -279,17 +324,71 @@ func unescapeDoubleQuoted(text string) string {
 
 // innerCScript returns the script string of a body that is one bash -c
 // call: its first quoted string follows bash -c, with no command before.
-func innerCScript(body string) *quotedSpan {
+func innerCScript(body string) (*quotedSpan, cShell) {
 	spans := quotedSpans(body)
 	if len(spans) == 0 {
-		return nil
+		return nil, cShell{}
 	}
 	sp := spans[0]
 	before := body[:sp.open]
-	if !cShellBefore.MatchString(before) || strings.Contains(strings.TrimSpace(before), "\n") {
-		return nil
+	shell, ok := cShellBefore(before)
+	if !ok || strings.Contains(strings.TrimSpace(before), "\n") {
+		return nil, cShell{}
 	}
-	return &sp
+	return &sp, shell
+}
+
+// losesFailure reports a script where a command may fail without a word
+// before another one runs. A || list handles its failure, an assignment of
+// plain text has none, and that of a command's output is handled where the
+// next statement checks the variable and may exit. A script that does not
+// parse is not known to handle anything.
+func losesFailure(script string) bool {
+	file := parseShellUnit(script)
+	if file == nil {
+		return true
+	}
+	for i := range len(file.Stmts) - 1 {
+		if list, ok := file.Stmts[i].Cmd.(*syntax.BinaryCmd); ok && list.Op == syntax.OrStmt {
+			continue
+		}
+		call, ok := file.Stmts[i].Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) > 0 || !assignmentHandled(call, file.Stmts[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func assignmentHandled(call *syntax.CallExpr, next *syntax.Stmt) bool {
+	runs, checked, exits := false, false, false
+	syntax.Walk(call, func(node syntax.Node) bool {
+		if _, ok := node.(*syntax.CmdSubst); ok {
+			runs = true
+		}
+		return true
+	})
+	if !runs {
+		return true
+	}
+	list, ok := next.Cmd.(*syntax.BinaryCmd)
+	if !ok || list.Op != syntax.OrStmt {
+		return false
+	}
+	name := call.Assigns[len(call.Assigns)-1].Name.Value
+	syntax.Walk(list.X, func(node syntax.Node) bool {
+		if param, ok := node.(*syntax.ParamExp); ok && param.Param != nil && param.Param.Value == name {
+			checked = true
+		}
+		return true
+	})
+	syntax.Walk(list.Y, func(node syntax.Node) bool {
+		if command, ok := node.(*syntax.CallExpr); ok && len(command.Args) > 0 && wordLit(command.Args[0]) == "exit" {
+			exits = true
+		}
+		return true
+	})
+	return checked && exits
 }
 
 // independentCommands reports a script of two or more commands not joined by
