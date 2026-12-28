@@ -272,18 +272,27 @@ func TestTechDebtRule_RussianBroken(t *testing.T) {
 func TestTechDebtRule_BrokenAcrossWrappedLines(t *testing.T) {
 	rule := NewTechDebtRule()
 	for code, pattern := range map[string]string{
-		"// serveFile отдаёт статику. Версии в её адресе нет, поэтому браузер перепроверяет её: новая разметка\n" +
-			"// не работает со скриптом прошлой выкатки.\nfunc serveFile() {}": "",
+		"// loadPlugin читает расширение с диска. Номера сборки в файле нет, и после обновления старое расширение\n" +
+			"// не работает с новым ядром.\nfunc loadPlugin() {}": "",
 		"\t// Без ключа клиент (старый или новый)\n\t// не работает, поэтому ключ обязателен.": "",
+		"// Без ключа клиент  \r\n// не работает, поэтому ключ обязателен.\r":                  "",
 
-		"// Выгрузка отчёта.\n// не работает":                       "broken_feature",
-		"// Внимание:\n// не работает с новым API":                  "broken_feature",
-		"// Выгрузка отчёта\n// Не работает с новым API":            "broken_feature",
-		"// Выгрузка отчёта\n//\n// не работает с новым API":        "broken_feature",
-		"// ----------\n// не работает с новым API":                 "broken_feature",
-		"retries := 3 // число попыток\n// не работает с новым API": "broken_feature",
-		"// Выгрузка отчёта\n// сломана":                            "broken_feature",
-		"// Пока здесь стоит\n// временное решение":                 "temporary_solution",
+		"/* Выгрузка отчёта */\n// не работает с новым API":                  "broken_feature",
+		"// Выгрузка отчёта…\n// не работает с новым API":                    "broken_feature",
+		"// Выгрузка отчёта.\r\n// не работает с новым API\r":                "broken_feature",
+		"//go:noinline\n// не работает с новым API":                          "broken_feature",
+		"// eslint-disable-next-line no-console\n// не работает с новым API": "broken_feature",
+		"// send(report)\n// не работает с новым API":                        "broken_feature",
+		"//\tsend(отчёт)\n// не работает с новым API":                        "broken_feature",
+		"// не работает с новым API":                                         "broken_feature",
+		"// Выгрузка отчёта.\n// не работает":                                "broken_feature",
+		"// Внимание:\n// не работает с новым API":                           "broken_feature",
+		"// Выгрузка отчёта\n// Не работает с новым API":                     "broken_feature",
+		"// Выгрузка отчёта\n//\n// не работает с новым API":                 "broken_feature",
+		"// ----------\n// не работает с новым API":                          "broken_feature",
+		"retries := 3 // число попыток\n// не работает с новым API":          "broken_feature",
+		"// Выгрузка отчёта\n// сломана":                                     "broken_feature",
+		"// Пока здесь стоит\n// временное решение":                          "temporary_solution",
 	} {
 		ctx := createTechDebtContext(t, "backend/service.go", code)
 		ctx.Lines = strings.Split(code, "\n")

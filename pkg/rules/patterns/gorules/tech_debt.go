@@ -34,7 +34,7 @@ type debtPattern struct {
 	except       *regexp.Regexp
 	exceptUnless *regexp.Regexp
 	// wrapped, when set, matches a line that is no marker when it goes on with
-	// the sentence of the comment line above.
+	// the Russian sentence of the comment line above.
 	wrapped     *regexp.Regexp
 	severity    core.Severity
 	description string
@@ -102,7 +102,7 @@ const brokenCodeNouns = `(?:фич|функци|функционал|код(?:а
 // on line i.
 func (p *debtPattern) excused(lines []string, i int) bool {
 	line := lines[i]
-	if p.wrapped != nil && p.wrapped.MatchString(line) && continuesComment(lines, i) {
+	if p.wrapped != nil && p.wrapped.MatchString(line) && continuesRussianComment(lines, i) {
 		return true
 	}
 	if p.except == nil || !p.except.MatchString(line) {
@@ -111,16 +111,19 @@ func (p *debtPattern) excused(lines []string, i int) bool {
 	return p.exceptUnless == nil || !p.exceptUnless.MatchString(line)
 }
 
-// wordChar matches a character of a word: a line of a comment without one is
-// a divider, not a sentence.
-var wordChar = regexp.MustCompile(`[\p{L}\p{N}]`)
+// cyrillic matches a letter of a Russian word.
+var cyrillic = regexp.MustCompile(`\p{Cyrillic}`)
 
-// continuesComment reports whether the comment on line i goes on with the
-// sentence of the line above, itself a comment and not code with a comment
-// after it.
-func continuesComment(lines []string, i int) bool {
-	above, ok := sentenceAbove(lines, i)
-	return ok && isCommentLine(lines[i-1]) && wordChar.MatchString(above)
+// continuesRussianComment reports whether the // comment on line i goes on
+// with a Russian sentence of the // comment line above. A line without a
+// Russian word is a directive, a divider or code, not the start of the sentence.
+func continuesRussianComment(lines []string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	above, ok := strings.CutPrefix(strings.TrimSpace(lines[i-1]), "//")
+	return ok && !strings.HasPrefix(above, "\t") && cyrillic.MatchString(above) &&
+		!strings.ContainsRune(sentenceMarks+"…", lastRune(above))
 }
 
 func (r *TechDebtRule) initPatterns() {
