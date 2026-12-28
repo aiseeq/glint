@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -263,6 +264,36 @@ func TestTechDebtRule_RussianBroken(t *testing.T) {
 		}
 		require.Len(t, violations, 1, code)
 		assert.Equal(t, "broken_feature", violations[0].Context["pattern"], code)
+	}
+}
+
+// "не работает" that goes on with the sentence of the comment line above is a
+// wrapped phrase about its subject, not a label on the code.
+func TestTechDebtRule_BrokenAcrossWrappedLines(t *testing.T) {
+	rule := NewTechDebtRule()
+	for code, pattern := range map[string]string{
+		"// serveFile отдаёт статику. Версии в её адресе нет, поэтому браузер перепроверяет её: новая разметка\n" +
+			"// не работает со скриптом прошлой выкатки.\nfunc serveFile() {}": "",
+		"\t// Без ключа клиент (старый или новый)\n\t// не работает, поэтому ключ обязателен.": "",
+
+		"// Выгрузка отчёта.\n// не работает":                       "broken_feature",
+		"// Внимание:\n// не работает с новым API":                  "broken_feature",
+		"// Выгрузка отчёта\n// Не работает с новым API":            "broken_feature",
+		"// Выгрузка отчёта\n//\n// не работает с новым API":        "broken_feature",
+		"// ----------\n// не работает с новым API":                 "broken_feature",
+		"retries := 3 // число попыток\n// не работает с новым API": "broken_feature",
+		"// Выгрузка отчёта\n// сломана":                            "broken_feature",
+		"// Пока здесь стоит\n// временное решение":                 "temporary_solution",
+	} {
+		ctx := createTechDebtContext(t, "backend/service.go", code)
+		ctx.Lines = strings.Split(code, "\n")
+		violations := rule.AnalyzeFile(ctx)
+		if pattern == "" {
+			assert.Empty(t, violations, code)
+			continue
+		}
+		require.Len(t, violations, 1, code)
+		assert.Equal(t, pattern, violations[0].Context["pattern"], code)
 	}
 }
 

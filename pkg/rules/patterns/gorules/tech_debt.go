@@ -33,9 +33,12 @@ type debtPattern struct {
 	// not reported by this pattern, unless exceptUnless matches it too.
 	except       *regexp.Regexp
 	exceptUnless *regexp.Regexp
-	severity     core.Severity
-	description  string
-	suggestion   string
+	// wrapped, when set, matches a line that is no marker when it goes on with
+	// the sentence of the comment line above.
+	wrapped     *regexp.Regexp
+	severity    core.Severity
+	description string
+	suggestion  string
 }
 
 // techDebtNeedles are lower-case texts one of which every pattern match
@@ -95,12 +98,29 @@ var unfinishedCodeWords = regexp.MustCompile(`(?i)\b(?:WIP|work[\s-]+in[\s-]+pro
 // before one is about the code, before any other noun about the world.
 const brokenCodeNouns = `(?:фич|функци|функционал|код(?:а|у|ом|е)?(?:\P{L}|$)|реализаци|логик|поведени|тест|сборк|исправлени|фикс|хак|костыл|обход)`
 
-// excused reports whether except takes back a match of the pattern on line.
-func (p *debtPattern) excused(line string) bool {
+// excused reports whether wrapped or except takes back a match of the pattern
+// on line i.
+func (p *debtPattern) excused(lines []string, i int) bool {
+	line := lines[i]
+	if p.wrapped != nil && p.wrapped.MatchString(line) && continuesComment(lines, i) {
+		return true
+	}
 	if p.except == nil || !p.except.MatchString(line) {
 		return false
 	}
 	return p.exceptUnless == nil || !p.exceptUnless.MatchString(line)
+}
+
+// wordChar matches a character of a word: a line of a comment without one is
+// a divider, not a sentence.
+var wordChar = regexp.MustCompile(`[\p{L}\p{N}]`)
+
+// continuesComment reports whether the comment on line i goes on with the
+// sentence of the line above, itself a comment and not code with a comment
+// after it.
+func continuesComment(lines []string, i int) bool {
+	above, ok := sentenceAbove(lines, i)
+	return ok && isCommentLine(lines[i-1]) && wordChar.MatchString(above)
 }
 
 func (r *TechDebtRule) initPatterns() {
@@ -148,7 +168,10 @@ func (r *TechDebtRule) initPatterns() {
 			// "broken" counts as a label or next to a code noun. So does the
 			// Russian adjective "сломанный"; its short form ("сломано") says
 			// that something is broken and counts anywhere.
-			regex:       regexp.MustCompile(`(?i)//\s*(broken\s*(?:[:!(\-—]|$)|broken\s+(?:feature|functionality|code|implementation|logic|behaviou?r|test|build|fix|hack|workaround)\b|не\s+работает|doesn.?t\s+work|сломан[аоы]?(?:\P{L}|$)|сломанн\p{L}*\s*(?:[:!(\-—]|$)|сломанн\p{L}*\s+` + brokenCodeNouns + `)`),
+			regex: regexp.MustCompile(`(?i)//\s*(broken\s*(?:[:!(\-—]|$)|broken\s+(?:feature|functionality|code|implementation|logic|behaviou?r|test|build|fix|hack|workaround)\b|не\s+работает|doesn.?t\s+work|сломан[аоы]?(?:\P{L}|$)|сломанн\p{L}*\s*(?:[:!(\-—]|$)|сломанн\p{L}*\s+` + brokenCodeNouns + `)`),
+			// "новая разметка / не работает со старым скриптом" is a wrapped
+			// phrase about its subject; a capital letter starts a new one.
+			wrapped:     regexp.MustCompile(`^\s*//\s*не\s+работает`),
 			severity:    core.SeverityHigh,
 			description: "Broken feature marker",
 			suggestion:  "Fix the broken feature or remove it",
@@ -204,7 +227,7 @@ func (r *TechDebtRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 
 		for _, patternName := range r.order {
 			pattern := r.patterns[patternName]
-			if pattern.regex.MatchString(line) && !pattern.excused(line) {
+			if pattern.regex.MatchString(line) && !pattern.excused(ctx.Lines, lineNum) {
 				v := r.CreateViolation(ctx.RelPath, lineNum+1, pattern.description)
 				v.Severity = pattern.severity
 				v.WithCode(trimmed)
