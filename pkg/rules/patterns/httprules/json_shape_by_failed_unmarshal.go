@@ -184,17 +184,7 @@ func jsonDecodingFuncs(ctx *core.GoProjectContext) map[*types.Func]map[int]bool 
 				if !ok {
 					continue
 				}
-				params := make(map[types.Object]int)
-				index := 0
-				for _, field := range fn.Type.Params.List {
-					for _, name := range field.Names {
-						params[info.Defs[name]] = index
-						index++
-					}
-					if len(field.Names) == 0 {
-						index++
-					}
-				}
+				params := paramIndexes(info, fn.Type.Params.List)
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
 					if !ok || len(call.Args) != 2 || !patternkit.IsPackageFuncCall(file, info, call, "encoding/json", "Unmarshal") {
@@ -216,6 +206,22 @@ func jsonDecodingFuncs(ctx *core.GoProjectContext) map[*types.Func]map[int]bool 
 		}
 	}
 	return decoders
+}
+
+// paramIndexes returns the named parameters with their positions.
+func paramIndexes(info *types.Info, fields []*ast.Field) map[types.Object]int {
+	params := make(map[types.Object]int)
+	index := 0
+	for _, field := range fields {
+		for _, name := range field.Names {
+			params[info.Defs[name]] = index
+			index++
+		}
+		if len(field.Names) == 0 {
+			index++
+		}
+	}
+	return params
 }
 
 // scalarChain reports a decode into a scalar whose failure decodes the same

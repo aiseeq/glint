@@ -76,6 +76,22 @@ type fixedTablesKey struct{}
 // its concatenations to go unreported.
 const maxFixedLoop = 16
 
+func addSmallFixedTableSpec(tables map[types.Object]bool, info *types.Info, spec ast.Spec) {
+	value, ok := spec.(*ast.ValueSpec)
+	if !ok || len(value.Values) != len(value.Names) {
+		return
+	}
+	for i, name := range value.Names {
+		literal, ok := value.Values[i].(*ast.CompositeLit)
+		if !ok || name.IsExported() || len(literal.Elts) > maxFixedLoop {
+			continue
+		}
+		if obj := info.Defs[name]; obj != nil {
+			tables[obj] = true
+		}
+	}
+}
+
 // smallFixedTables returns the package-level variables of the package whose
 // initializer is a composite literal of at most maxFixedLoop entries and that
 // nothing in the package reassigns or takes the address of. Only unexported
@@ -89,19 +105,7 @@ func smallFixedTables(files []*ast.File, info *types.Info) map[types.Object]bool
 				continue
 			}
 			for _, spec := range gen.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok || len(value.Values) != len(value.Names) {
-					continue
-				}
-				for i, name := range value.Names {
-					literal, ok := value.Values[i].(*ast.CompositeLit)
-					if !ok || name.IsExported() || len(literal.Elts) > maxFixedLoop {
-						continue
-					}
-					if obj := info.Defs[name]; obj != nil {
-						tables[obj] = true
-					}
-				}
+				addSmallFixedTableSpec(tables, info, spec)
 			}
 		}
 	}

@@ -155,22 +155,26 @@ func (r *EnumComparedToForeignLiteralRule) templateForeignLiterals(ctx *core.GoP
 			for _, m := range call.FindAllStringSubmatch(line, -1) {
 				args := templateArgs.FindAllString(m[2], -1)
 				for _, param := range funcs[m[1]] {
-					if param.index >= len(args) {
-						continue
-					}
-					value, err := strconv.Unquote(args[param.index])
-					if err != nil || !enumLiteral.MatchString(value) || param.values[value] {
-						continue
-					}
-					v := r.CreateViolation(param.file.RelPath, param.line, fmt.Sprintf(
-						"%s:%d passes %q to %s, which converts it to %s, and no constant of that type holds it — a value of another set that never matches",
-						filepath.ToSlash(rel), i+1, value, m[1], param.named.Obj().Name()))
-					v.WithCode(strings.TrimSpace(line))
-					v.WithSuggestion("Use a value of " + param.named.Obj().Name() + ", or pass the constant from the handler instead of a literal")
-					violations = append(violations, v)
+					r.appendTemplateForeignLiteral(&violations, rel, i+1, line, m[1], args, param)
 				}
 			}
 		}
 	}
 	return violations, nil
+}
+
+func (r *EnumComparedToForeignLiteralRule) appendTemplateForeignLiteral(violations *[]*core.Violation, rel string, lineNumber int, line, name string, args []string, param templateEnumParam) {
+	if param.index >= len(args) {
+		return
+	}
+	value, err := strconv.Unquote(args[param.index])
+	if err != nil || !enumLiteral.MatchString(value) || param.values[value] {
+		return
+	}
+	v := r.CreateViolation(param.file.RelPath, param.line, fmt.Sprintf(
+		"%s:%d passes %q to %s, which converts it to %s, and no constant of that type holds it — a value of another set that never matches",
+		filepath.ToSlash(rel), lineNumber, value, name, param.named.Obj().Name()))
+	v.WithCode(strings.TrimSpace(line))
+	v.WithSuggestion("Use a value of " + param.named.Obj().Name() + ", or pass the constant from the handler instead of a literal")
+	*violations = append(*violations, v)
 }

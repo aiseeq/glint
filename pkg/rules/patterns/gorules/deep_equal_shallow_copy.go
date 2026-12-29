@@ -84,14 +84,7 @@ func (a *deepEqualFlow) SimpleStmt(stmt ast.Stmt, paths []deepEqualPath, _ struc
 		if decl, ok := n.Decl.(*ast.GenDecl); ok {
 			for _, spec := range decl.Specs {
 				if value, ok := spec.(*ast.ValueSpec); ok {
-					for _, rhs := range value.Values {
-						a.inspectCalls(rhs, paths)
-					}
-					lhs := make([]ast.Expr, len(value.Names))
-					for i, id := range value.Names {
-						lhs[i] = id
-					}
-					a.assign(lhs, value.Values, paths)
+					a.inspectValueSpec(value, paths)
 				}
 			}
 		}
@@ -284,6 +277,31 @@ func (a *deepEqualFlow) constrain(paths []deepEqualPath, obj types.Object, value
 	return out
 }
 
+func (a *deepEqualFlow) inspectValueSpec(value *ast.ValueSpec, paths []deepEqualPath) {
+	for _, rhs := range value.Values {
+		a.inspectCalls(rhs, paths)
+	}
+	lhs := make([]ast.Expr, len(value.Names))
+	for i, id := range value.Names {
+		lhs[i] = id
+	}
+	a.assign(lhs, value.Values, paths)
+}
+
+func (a *deepEqualFlow) copyAssignedClosure(target types.Object, expr ast.Expr) {
+	source, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return
+	}
+	sourceObj := a.info.Uses[source]
+	if sourceObj == nil {
+		return
+	}
+	if closure := a.closures[sourceObj]; closure != nil {
+		a.closures[target] = closure
+	}
+}
+
 func (a *deepEqualFlow) assign(lhs, rhs []ast.Expr, paths []deepEqualPath) {
 	for pathIndex := range paths {
 		p := &paths[pathIndex]
@@ -309,10 +327,8 @@ func (a *deepEqualFlow) assign(lhs, rhs []ast.Expr, paths []deepEqualPath) {
 			if i < len(rhs) {
 				if literal, ok := ast.Unparen(rhs[i]).(*ast.FuncLit); ok {
 					a.closures[obj] = literal
-				} else if source, ok := ast.Unparen(rhs[i]).(*ast.Ident); ok {
-					if sourceObj := a.info.Uses[source]; sourceObj != nil && a.closures[sourceObj] != nil {
-						a.closures[obj] = a.closures[sourceObj]
-					}
+				} else {
+					a.copyAssignedClosure(obj, rhs[i])
 				}
 			}
 			delete(p.aliases, obj)

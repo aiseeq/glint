@@ -370,6 +370,23 @@ func statusArgIndexes(info *types.Info, call *ast.CallExpr, statusParams map[typ
 	return indexes
 }
 
+func markStatusForward(info *types.Info, statusParams map[types.Object]map[int]bool, obj types.Object, forward statusForward) bool {
+	if statusParams[obj][forward.paramIndex] {
+		return false
+	}
+	for _, index := range statusArgIndexes(info, forward.call, statusParams) {
+		if index != forward.argIndex {
+			continue
+		}
+		if statusParams[obj] == nil {
+			statusParams[obj] = map[int]bool{}
+		}
+		statusParams[obj][forward.paramIndex] = true
+		return true
+	}
+	return false
+}
+
 // statusParameters returns, for every project function, the indexes of the
 // int parameters its body passes on as an HTTP status — directly to
 // WriteHeader/http.Error or through another such function.
@@ -401,17 +418,7 @@ func statusParameters(funcs map[types.Object]*declaredFunc) map[types.Object]map
 		for obj, forwards := range candidates {
 			info := funcs[obj].info
 			for _, forward := range forwards {
-				if statusParams[obj][forward.paramIndex] {
-					continue
-				}
-				for _, index := range statusArgIndexes(info, forward.call, statusParams) {
-					if index != forward.argIndex {
-						continue
-					}
-					if statusParams[obj] == nil {
-						statusParams[obj] = map[int]bool{}
-					}
-					statusParams[obj][forward.paramIndex] = true
+				if markStatusForward(info, statusParams, obj, forward) {
 					changed = true
 				}
 			}

@@ -325,10 +325,9 @@ func closerUseOf(stack []ast.Node, info *types.Info, project *closerProject) clo
 				return closerUseClosed
 			}
 			if info != nil {
-				if ident, ok := current.(*ast.Ident); ok {
-					if variable, ok := info.Uses[ident].(*types.Var); ok && project.delegated.closesThrough(variable.Type(), parent.Sel.Name) {
-						return closerUseClosed
-					}
+				ident, _ := current.(*ast.Ident)
+				if variable, ok := info.Uses[ident].(*types.Var); ok && project.delegated.closesThrough(variable.Type(), parent.Sel.Name) {
+					return closerUseClosed
 				}
 			}
 			if !closerField(parent, info) {

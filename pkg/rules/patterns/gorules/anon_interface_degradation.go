@@ -84,24 +84,22 @@ func (r *AnonInterfaceDegradationRule) checkFunctionBody(ctx *core.FileContext, 
 		}
 
 		// Check if next statement is a degradation return
-		if i+1 < len(stmts) {
-			if ret, ok := stmts[i+1].(*ast.ReturnStmt); ok {
-				if r.isDegradationReturn(ret) && !isOptionalInterfaceIdiom(fn, ifStmt, ret) {
-					pos := ctx.PositionFor(ret)
-					lineContent := ctx.GetLine(pos.Line)
-
-					if ctx.IsSuppressed(pos.Line, r.Name()) {
-						continue
-					}
-
-					v := r.CreateViolation(ctx.RelPath, pos.Line,
-						"Silent degradation after anonymous interface assertion - likely dead delegation code")
-					v.WithCode(lineContent)
-					v.WithSuggestion("Remove dead delegation or return explicit error")
-					violations = append(violations, v)
-				}
-			}
+		if i+1 >= len(stmts) {
+			continue
 		}
+		ret, ok := stmts[i+1].(*ast.ReturnStmt)
+		if !ok || !r.isDegradationReturn(ret) || isOptionalInterfaceIdiom(fn, ifStmt, ret) {
+			continue
+		}
+		pos := ctx.PositionFor(ret)
+		if ctx.IsSuppressed(pos.Line, r.Name()) {
+			continue
+		}
+		v := r.CreateViolation(ctx.RelPath, pos.Line,
+			"Silent degradation after anonymous interface assertion - likely dead delegation code")
+		v.WithCode(ctx.GetLine(pos.Line))
+		v.WithSuggestion("Remove dead delegation or return explicit error")
+		violations = append(violations, v)
 	}
 
 	return violations
@@ -216,14 +214,8 @@ func (r *AnonInterfaceDegradationRule) containsAnonymousInterfaceAssertion(ifStm
 	}
 
 	// Check nested ifs in body
-	if ifStmt.Body != nil {
-		for _, stmt := range ifStmt.Body.List {
-			if nested, ok := stmt.(*ast.IfStmt); ok {
-				if r.containsAnonymousInterfaceAssertion(nested) {
-					return true
-				}
-			}
-		}
+	if ifStmt.Body != nil && containsAnonymousAssertionInStatements(ifStmt.Body.List, r.containsAnonymousInterfaceAssertion) {
+		return true
 	}
 
 	// Check else branch
@@ -233,17 +225,21 @@ func (r *AnonInterfaceDegradationRule) containsAnonymousInterfaceAssertion(ifStm
 				return true
 			}
 		}
-		if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok {
-			for _, stmt := range elseBlock.List {
-				if nested, ok := stmt.(*ast.IfStmt); ok {
-					if r.containsAnonymousInterfaceAssertion(nested) {
-						return true
-					}
-				}
-			}
+		if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok && containsAnonymousAssertionInStatements(elseBlock.List, r.containsAnonymousInterfaceAssertion) {
+			return true
 		}
 	}
 
+	return false
+}
+
+func containsAnonymousAssertionInStatements(stmts []ast.Stmt, contains func(*ast.IfStmt) bool) bool {
+	for _, stmt := range stmts {
+		nested, ok := stmt.(*ast.IfStmt)
+		if ok && contains(nested) {
+			return true
+		}
+	}
 	return false
 }
 

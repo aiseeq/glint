@@ -582,16 +582,20 @@ func nilSliceFuncs(ctx *core.GoProjectContext, funcs []patternkit.TypedFunc) map
 			}
 			if src, ok := returnedNilSlice(fn, sources); ok {
 				sources[obj] = src
-				for _, method := range patternkit.ImplementedMethods(ctx, obj) {
-					if _, done := sources[method]; !done {
-						sources[method] = src
-					}
-				}
+				addImplementedNilSliceSources(ctx, sources, obj, src)
 				changed = true
 			}
 		}
 	}
 	return sources
+}
+
+func addImplementedNilSliceSources(ctx *core.GoProjectContext, sources map[*types.Func]nilSliceSource, obj *types.Func, source nilSliceSource) {
+	for _, method := range patternkit.ImplementedMethods(ctx, obj) {
+		if _, done := sources[method]; !done {
+			sources[method] = source
+		}
+	}
 }
 
 // sliceResult reports whether a signature returns a slice, alone or with an
@@ -881,10 +885,13 @@ func nilSliceSinks(fn patternkit.TypedFunc, sources map[*types.Func]nilSliceSour
 					if !ok {
 						continue
 					}
-					if key, ok := kv.Key.(*ast.Ident); ok {
-						if name, ok := listJSONField(typ, key.Name); ok {
-							add(kv.Value, kv, `JSON field "`+name+`"`)
-						}
+					key, ok := kv.Key.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					name, ok := listJSONField(typ, key.Name)
+					if ok {
+						add(kv.Value, kv, `JSON field "`+name+`"`)
 					}
 				}
 			case *types.Map:

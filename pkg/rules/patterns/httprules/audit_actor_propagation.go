@@ -801,16 +801,20 @@ func auditTargetsWithFunctionValues(index *auditCallIndex, sinks map[string]bool
 					continue
 				}
 				callSignature := call.Common().Signature()
-				for _, sink := range sinkFunctions {
-					sinkSignature, _ := auditCallableSignature(sink.Object().Type())
-					if types.Identical(callSignature, sinkSignature) && !slices.Contains(targets[call], sink) {
-						targets[call] = append(targets[call], sink)
-					}
-				}
+				addMatchingAuditSinks(targets, call, callSignature, sinkFunctions)
 			}
 		}
 	}
 	return targets
+}
+
+func addMatchingAuditSinks(targets map[ssa.CallInstruction][]*ssa.Function, call ssa.CallInstruction, callSignature *types.Signature, sinks []*ssa.Function) {
+	for _, sink := range sinks {
+		sinkSignature, _ := auditCallableSignature(sink.Object().Type())
+		if types.Identical(callSignature, sinkSignature) && !slices.Contains(targets[call], sink) {
+			targets[call] = append(targets[call], sink)
+		}
+	}
 }
 
 func (a *auditActorAnalyzer) reportSyntheticActorLoss(state auditState, sourceCall ssa.CallInstruction) error {
@@ -862,12 +866,7 @@ func auditStatusCallsWithoutSiblingAudit(index *auditCallIndex, sourceFunctions 
 				if !ok {
 					continue
 				}
-				for _, target := range index.targets[call] {
-					if target != nil && target.Signature != nil && target.Signature.Recv() != nil &&
-						types.Identical(target.Signature.Recv().Type(), root.Signature.Recv().Type()) {
-						transactionHelpers[target] = true
-					}
-				}
+				markTransactionHelpers(transactionHelpers, index.targets[call], root.Signature.Recv().Type())
 			}
 		}
 	}
@@ -912,6 +911,15 @@ func auditStatusCallsWithoutSiblingAudit(index *auditCallIndex, sourceFunctions 
 		}
 	}
 	return missing
+}
+
+func markTransactionHelpers(helpers map[*ssa.Function]bool, targets []*ssa.Function, receiver types.Type) {
+	for _, target := range targets {
+		if target != nil && target.Signature != nil && target.Signature.Recv() != nil &&
+			types.Identical(target.Signature.Recv().Type(), receiver) {
+			helpers[target] = true
+		}
+	}
 }
 
 // auditNestedFunctions returns the closures of each function among functions,
@@ -1210,29 +1218,36 @@ func (a *auditActorAnalyzer) analyzeFunction(state auditState) error {
 				continue
 			}
 			for _, target := range a.targets[call] {
-				actorAvailable := localHuman || auditActorParameter(root) || a.hasHumanRoot(root)
-				if a.statusWithoutSiblingAudit[call] && a.isSourceFunction(state.function) && actorAvailable && !a.statusCallPassesActor(state, call) {
-					if err := a.report(state, localHuman, call, target, "status_without_sibling_audit", "status change omits the audit write present in a sibling method"); err != nil {
-						return err
-					}
-				}
-				if a.rule.sinks[target.Name()] && a.isSourceFunction(target) {
-					if err := a.inspectSink(state, localHuman, call, target); err != nil {
-						return err
-					}
-					if len(auditCallActuals(call.Common())) != len(target.Params) {
-						continue
-					}
-				}
-				children, err := a.childStates(state, localHuman, call, target)
-				if err != nil {
+				if err := a.analyzeCallTarget(state, localHuman, root, call, target); err != nil {
 					return err
-				}
-				for _, child := range children {
-					a.enqueue(child)
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func (a *auditActorAnalyzer) analyzeCallTarget(state auditState, localHuman bool, root *ssa.Function, call ssa.CallInstruction, target *ssa.Function) error {
+	actorAvailable := localHuman || auditActorParameter(root) || a.hasHumanRoot(root)
+	if a.statusWithoutSiblingAudit[call] && a.isSourceFunction(state.function) && actorAvailable && !a.statusCallPassesActor(state, call) {
+		if err := a.report(state, localHuman, call, target, "status_without_sibling_audit", "status change omits the audit write present in a sibling method"); err != nil {
+			return err
+		}
+	}
+	if a.rule.sinks[target.Name()] && a.isSourceFunction(target) {
+		if err := a.inspectSink(state, localHuman, call, target); err != nil {
+			return err
+		}
+		if len(auditCallActuals(call.Common())) != len(target.Params) {
+			return nil
+		}
+	}
+	children, err := a.childStates(state, localHuman, call, target)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		a.enqueue(child)
 	}
 	return nil
 }

@@ -218,28 +218,33 @@ func comparedStatusCodes(info *types.Info, body *ast.BlockStmt, status string) m
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.BinaryExpr:
-			if (node.Op == token.EQL || node.Op == token.NEQ) && types.ExprString(node.X) == status {
-				if value, ok := intConstant(info, node.Y); ok {
-					codes[value] = true
-				}
+			value, ok := intConstant(info, node.Y)
+			if (node.Op == token.EQL || node.Op == token.NEQ) && types.ExprString(node.X) == status && ok {
+				codes[value] = true
 			}
 		case *ast.SwitchStmt:
 			if node.Tag == nil || types.ExprString(node.Tag) != status {
 				return true
 			}
 			for _, clause := range node.Body.List {
-				if caseClause, ok := clause.(*ast.CaseClause); ok {
-					for _, expr := range caseClause.List {
-						if value, ok := intConstant(info, expr); ok {
-							codes[value] = true
-						}
-					}
-				}
+				addStatusCaseCodes(info, clause, codes)
 			}
 		}
 		return true
 	})
 	return codes
+}
+
+func addStatusCaseCodes(info *types.Info, clause ast.Stmt, codes map[int64]bool) {
+	caseClause, ok := clause.(*ast.CaseClause)
+	if !ok {
+		return
+	}
+	for _, expr := range caseClause.List {
+		if value, ok := intConstant(info, expr); ok {
+			codes[value] = true
+		}
+	}
 }
 
 // excludesOther4xx reports a code above 400 and below 500 among the codes.

@@ -956,16 +956,7 @@ func messageMaps(ctx *core.GoProjectContext) []messageMap {
 				if !ok || !isStringMap(info.TypeOf(lit)) {
 					continue
 				}
-				m := messageMap{name: vs.Names[0].Name, keys: make(map[string]int), path: src.path, pkg: src.pkg.Package.PkgPath}
-				for _, elt := range lit.Elts {
-					kv, ok := elt.(*ast.KeyValueExpr)
-					if !ok {
-						continue
-					}
-					if key, ok := helpers.StringLiteral(kv.Key); ok && translationKey.MatchString(key) {
-						m.keys[key] = src.line(kv)
-					}
-				}
+				m := messageMap{name: vs.Names[0].Name, keys: translationMapKeys(lit, src.line), path: src.path, pkg: src.pkg.Package.PkgPath}
 				if len(m.keys) >= minTranslationKeys && len(m.keys)*5 >= len(lit.Elts)*4 {
 					maps = append(maps, m)
 				}
@@ -1008,6 +999,22 @@ func unevenMessageMaps(maps []messageMap) []projectFinding {
 		}
 	}
 	return findings
+}
+
+func translationMapKeys(lit *ast.CompositeLit, lineOf func(ast.Node) int) map[string]int {
+	keys := make(map[string]int)
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := helpers.StringLiteral(kv.Key)
+		if !ok || !translationKey.MatchString(key) {
+			continue
+		}
+		keys[key] = lineOf(kv)
+	}
+	return keys
 }
 
 // isStringMap reports map[string]string.
@@ -1163,25 +1170,30 @@ func (r *HtmxSelectInheritedByDescendantRequestRule) AnalyzeFile(ctx *core.FileC
 		for parentIndex := child.parent; parentIndex >= 0; parentIndex = tags[parentIndex].parent {
 			parent := tags[parentIndex]
 			if disinheritsHtmx(parent.attrs, "hx-select") || hasHtmxAttribute(parent.attrs, "hx-select") {
-				if hasHtmxAttribute(parent.attrs, "hx-select") &&
-					(hasHtmxAttribute(parent.attrs, "hx-get") || hasHtmxAttribute(parent.attrs, "hx-trigger")) &&
-					!disinheritsHtmx(parent.attrs, "hx-select") && !reported[parentIndex] {
-					line := strings.Count(text[:parent.start], "\n") + 1
-					reported[parentIndex] = true
-					if ctx.IsSuppressed(line, r.Name()) {
-						break
-					}
-					v := r.CreateViolation(ctx.RelPath, line,
-						"This container's hx-select is inherited by a descendant request, so its response may be filtered before swapping into the descendant's target")
-					v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
-					v.WithSuggestion("Add hx-disinherit=\"hx-select\" to this container, or set an appropriate hx-select on the descendant request")
-					violations = append(violations, v)
-				}
+				reportInheritedHtmxSelect(ctx, r, text, parentIndex, parent, reported, &violations)
 				break
 			}
 		}
 	}
 	return violations
+}
+
+func reportInheritedHtmxSelect(ctx *core.FileContext, rule *HtmxSelectInheritedByDescendantRequestRule, text string, parentIndex int, parent htmxHTMLTag, reported map[int]bool, violations *[]*core.Violation) {
+	if !hasHtmxAttribute(parent.attrs, "hx-select") ||
+		(!hasHtmxAttribute(parent.attrs, "hx-get") && !hasHtmxAttribute(parent.attrs, "hx-trigger")) ||
+		disinheritsHtmx(parent.attrs, "hx-select") || reported[parentIndex] {
+		return
+	}
+	line := strings.Count(text[:parent.start], "\n") + 1
+	reported[parentIndex] = true
+	if ctx.IsSuppressed(line, rule.Name()) {
+		return
+	}
+	v := rule.CreateViolation(ctx.RelPath, line,
+		"This container's hx-select is inherited by a descendant request, so its response may be filtered before swapping into the descendant's target")
+	v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
+	v.WithSuggestion("Add hx-disinherit=\"hx-select\" to this container, or set an appropriate hx-select on the descendant request")
+	*violations = append(*violations, v)
 }
 
 func parseHtmxHTMLTags(text string) []htmxHTMLTag {

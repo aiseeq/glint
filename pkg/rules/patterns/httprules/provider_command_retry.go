@@ -281,11 +281,14 @@ func collectRetryBoolParameters(file *ast.File) map[string][]int {
 			if count == 0 {
 				count = 1
 			}
-			if ident, ok := field.Type.(*ast.Ident); ok && ident.Name == "bool" {
-				for index, name := range field.Names {
-					if strings.Contains(strings.ToLower(name.Name), "retry") {
-						parameters[function.Name.Name] = append(parameters[function.Name.Name], position+index)
-					}
+			ident, ok := field.Type.(*ast.Ident)
+			if !ok || ident.Name != "bool" {
+				position += count
+				continue
+			}
+			for index, name := range field.Names {
+				if strings.Contains(strings.ToLower(name.Name), "retry") {
+					parameters[function.Name.Name] = append(parameters[function.Name.Name], position+index)
 				}
 			}
 			position += count

@@ -248,14 +248,20 @@ func (t *jsonRoundTrip) collect(info *types.Info, file *ast.File) {
 				}
 			case *ast.CompositeLit:
 				for _, elt := range node.Elts {
-					if kv, ok := elt.(*ast.KeyValueExpr); ok {
-						if key, ok := kv.Key.(*ast.Ident); ok {
-							if v, ok := info.ObjectOf(key).(*types.Var); ok && v.IsField() {
-								t.written[v] = true
-								assigned = append(assigned, v)
-							}
-						}
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
 					}
+					key, ok := kv.Key.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					v, ok := info.ObjectOf(key).(*types.Var)
+					if !ok || !v.IsField() {
+						continue
+					}
+					t.written[v] = true
+					assigned = append(assigned, v)
 				}
 			case *ast.SelectorExpr:
 				if v := ignoredField(info, node); v != nil && !targets[node] {

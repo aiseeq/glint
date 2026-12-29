@@ -120,19 +120,7 @@ func statusConstants(ctx *core.GoProjectContext) map[string][]string {
 				continue
 			}
 			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok || !strings.HasSuffix(exprName(vs.Type), "Status") || len(vs.Names) != len(vs.Values) {
-					continue
-				}
-				for i, name := range vs.Names {
-					lit, ok := vs.Values[i].(*ast.BasicLit)
-					if !ok {
-						continue
-					}
-					if value, ok := patternkit.GoStringLiteral(lit); ok {
-						constants[value] = append(constants[value], name.Name)
-					}
-				}
+				addStatusConstants(constants, spec)
 			}
 		}
 	}
@@ -141,6 +129,23 @@ func statusConstants(ctx *core.GoProjectContext) map[string][]string {
 		constants[value] = slices.Compact(names)
 	}
 	return constants
+}
+
+func addStatusConstants(constants map[string][]string, spec ast.Spec) {
+	vs, ok := spec.(*ast.ValueSpec)
+	if !ok || !strings.HasSuffix(exprName(vs.Type), "Status") || len(vs.Names) != len(vs.Values) {
+		return
+	}
+	for i, name := range vs.Names {
+		lit, ok := vs.Values[i].(*ast.BasicLit)
+		if !ok {
+			continue
+		}
+		value, ok := patternkit.GoStringLiteral(lit)
+		if ok {
+			constants[value] = append(constants[value], name.Name)
+		}
+	}
 }
 
 // statusLiterals returns the string literals of a file that stand for a status.
@@ -213,18 +218,24 @@ func (c *statusCollector) visit(n ast.Node) bool {
 		}
 	case *ast.SwitchStmt:
 		if n.Tag != nil && statusExpr(n.Tag) {
-			for _, stmt := range n.Body.List {
-				if clause, ok := stmt.(*ast.CaseClause); ok {
-					for _, expr := range clause.List {
-						c.add(expr)
-					}
-				}
-			}
+			c.addSwitchCaseValues(n)
 		}
 	case *ast.CallExpr:
 		c.addArguments(n)
 	}
 	return true
+}
+
+func (c *statusCollector) addSwitchCaseValues(stmt *ast.SwitchStmt) {
+	for _, item := range stmt.Body.List {
+		clause, ok := item.(*ast.CaseClause)
+		if !ok {
+			continue
+		}
+		for _, expr := range clause.List {
+			c.add(expr)
+		}
+	}
 }
 
 // addArguments adds the literals passed to a parameter named status; the

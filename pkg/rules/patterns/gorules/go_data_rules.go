@@ -565,10 +565,12 @@ func mapLiteralSets(file *ast.File) map[string]matchedLiteralSet {
 				continue
 			}
 			for i, value := range valueSpec.Values {
-				if i < len(valueSpec.Names) {
-					if lit, ok := ast.Unparen(value).(*ast.CompositeLit); ok {
-						addMap(valueSpec.Names[i].Name, lit)
-					}
+				if i >= len(valueSpec.Names) {
+					continue
+				}
+				lit, ok := ast.Unparen(value).(*ast.CompositeLit)
+				if ok {
+					addMap(valueSpec.Names[i].Name, lit)
 				}
 			}
 		}

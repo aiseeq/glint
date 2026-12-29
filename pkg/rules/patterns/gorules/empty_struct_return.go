@@ -209,26 +209,23 @@ func (r *EmptyStructReturnRule) checkReturnForEmptyStructWithNilError(ctx *core.
 
 	// Check if any prior result is an empty composite literal
 	for i := 0; i < len(ret.Results)-1; i++ {
-		if lit, ok := ret.Results[i].(*ast.CompositeLit); ok {
-			// Empty struct: SomeType{} or SomeType{} with no elts
-			if len(lit.Elts) == 0 {
-				typeName := r.extractTypeName(lit.Type)
-				if typeName != "" && !r.isAllowedEmptyStruct(typeName) {
-					pos := ctx.PositionFor(ret)
-					lineContent := ctx.GetLine(pos.Line)
-
-					if ctx.IsSuppressed(pos.Line, r.Name()) {
-						return nil
-					}
-
-					v := r.CreateViolation(ctx.RelPath, pos.Line,
-						"Empty "+typeName+"{} returned with nil error hides failure")
-					v.WithCode(lineContent)
-					v.WithSuggestion("Return explicit error instead of nil to propagate failure")
-					return v
-				}
-			}
+		lit, ok := ret.Results[i].(*ast.CompositeLit)
+		if !ok || len(lit.Elts) != 0 {
+			continue
 		}
+		typeName := r.extractTypeName(lit.Type)
+		if typeName == "" || r.isAllowedEmptyStruct(typeName) {
+			continue
+		}
+		pos := ctx.PositionFor(ret)
+		if ctx.IsSuppressed(pos.Line, r.Name()) {
+			return nil
+		}
+		v := r.CreateViolation(ctx.RelPath, pos.Line,
+			"Empty "+typeName+"{} returned with nil error hides failure")
+		v.WithCode(ctx.GetLine(pos.Line))
+		v.WithSuggestion("Return explicit error instead of nil to propagate failure")
+		return v
 	}
 
 	return nil
