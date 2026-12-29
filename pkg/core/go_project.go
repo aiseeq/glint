@@ -769,7 +769,7 @@ func goModuleDirs(root string, goFiles []*FileContext, tolerate bool) ([]string,
 		}
 		if !found {
 			if !tolerate {
-				return nil, nil, fmt.Errorf("load Go project: analyzed file %q is outside a Go module", path)
+				return nil, nil, fmt.Errorf("load Go project: analyzed file %q is outside a Go module; --tolerate-broken-packages checks it without type information", path)
 			}
 			outside = append(outside, SkippedPackage{Reason: fmt.Sprintf("file %q is outside a Go module", path)})
 			continue

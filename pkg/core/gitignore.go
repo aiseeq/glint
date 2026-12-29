@@ -361,6 +361,9 @@ func NestedRepositories(root string) (func(rel string) (bool, error), error) {
 // its own decision.
 // settings.exclude is deliberately not a directory filter here: SQL rules
 // may need migrations from paths excluded only from file analysis.
+//
+// SkipWholeTree among the skip dirs leaves out the root as well: the files of
+// the run have no project around them for a rule to read.
 type RepositoryTree struct {
 	root string
 	// ignore is nil when settings.respect_gitignore is off.
@@ -368,6 +371,10 @@ type RepositoryTree struct {
 	skipNested bool
 	skipDirs   []string
 }
+
+// SkipWholeTree is the entry of the skip dirs under which a RepositoryTree
+// enters nothing.
+const SkipWholeTree = "*"
 
 // NewRepositoryTree tells whether root lies inside a repository and, with
 // respectGitignore (settings.respect_gitignore of the run), loads the ignore
@@ -398,6 +405,9 @@ func NewRepositoryTree(root string, respectGitignore bool, skipDirs ...string) (
 // entries, as filepath.WalkDir visits them; its result is the one to return
 // from the WalkDir function.
 func (t *RepositoryTree) Enter(dir string) error {
+	if slices.Contains(t.skipDirs, SkipWholeTree) {
+		return filepath.SkipDir
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return fmt.Errorf("make %s absolute: %w", dir, err)

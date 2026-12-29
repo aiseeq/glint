@@ -659,6 +659,16 @@ func (c *checkRun) checkRoot(root analysisRoot) error {
 		c.outputFormat = cfg.Settings.Output
 	}
 
+	if lone, err := root.loneFiles(); err != nil {
+		return err
+	} else if lone {
+		alone := *cfg
+		alone.Settings.SkipDirs = []string{core.SkipWholeTree}
+		if err := rules.ConfigureAll(&alone); err != nil {
+			return err
+		}
+	}
+
 	// --no-cache asks shellcheck and tsc again too.
 	toolcache.Disabled = flagNoCache
 	loadDone := timings.phase("load " + projectRoot)
@@ -1027,6 +1037,9 @@ func resolvePaths(args []string, allowFiles bool) ([]string, error) {
 type analysisRoot struct {
 	dir    string
 	scopes []string
+	// configured tells that a .glint.yaml makes dir a project; without one dir
+	// is only where the paths of the run lie.
+	configured bool
 }
 
 // analysisRoots groups the path arguments by the configuration that governs
@@ -1061,7 +1074,7 @@ func analysisRoots(args []string) ([]analysisRoot, error) {
 		if !ok {
 			i = len(roots)
 			index[base] = i
-			roots = append(roots, analysisRoot{dir: base})
+			roots = append(roots, analysisRoot{dir: base, configured: configPath != ""})
 		}
 		roots[i].addScope(path, path == base)
 	}
@@ -1463,9 +1476,19 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	}
 	prepared.sortWalked(walked)
 	contexts := prepared.contexts
+	if projectRuleCount > 0 {
+		if err := refuseOutsideModules(root, contexts); err != nil {
+			return prepared, err
+		}
+	}
+	lone, err := root.loneFiles()
+	if err != nil {
+		return prepared, err
+	}
+	compared := root.walkScopes() != nil && !lone // with the other files of the root
 	typedProjectRules = typedProjectRulesForRun(typedProjectRules, contexts)
 	typedFiles := contexts
-	if len(typedProjectRules) > 0 && root.walkScopes() != nil {
+	if len(typedProjectRules) > 0 && compared {
 		if typedFiles, err = filesOfRoot(projectRoot, cfg, contexts, projectRuleCount == 0, typedProjectImports); err != nil {
 			return prepared, err
 		}
@@ -1481,7 +1504,7 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	// the project rules load and analyze all of it and report on the run's
 	// files, the rules that compare a file with the project index all of it.
 	prepared.rootFiles = contexts
-	if root.walkScopes() != nil && (projectRuleCount > 0 || slices.ContainsFunc(prepared.enabledRules, comparesWithRoot)) {
+	if compared && (projectRuleCount > 0 || slices.ContainsFunc(prepared.enabledRules, comparesWithRoot)) {
 		if len(typedProjectRules) > 0 {
 			prepared.rootFiles = typedFiles
 		} else {
@@ -1532,6 +1555,33 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	prepared.skipped = project.SkippedPackages
 	reportSkippedPackages(prepared.skipped, cfg.Settings.Output)
 	return prepared, nil
+}
+
+// refuseOutsideModules refuses the Go files of a run over some files of a root
+// that no module holds, as the load of the project rules would. It comes
+// before the root is read: without a configuration that is any directory, such
+// as one of temporary files.
+func refuseOutsideModules(root analysisRoot, contexts []*core.FileContext) error {
+	if flagTolerant || root.walkScopes() == nil || !hasGoFiles(contexts) {
+		return nil
+	}
+	if _, err := core.FilesOfRunModules(root.dir, contexts, nil, false); err != nil {
+		return fmt.Errorf("find the Go modules of the run: %w", err)
+	}
+	return nil
+}
+
+// loneFiles reports the files a tolerant run checks by themselves: Go files no
+// configuration governs and no module holds. The other files of their
+// directory are nothing to them and are not read.
+func (r *analysisRoot) loneFiles() (bool, error) {
+	if !flagTolerant || r.configured || r.wholeRoot() || !slices.ContainsFunc(r.scopes, func(scope string) bool {
+		return filepath.Ext(scope) == ".go"
+	}) {
+		return false, nil
+	}
+	_, inModule, err := core.NearestGoModule(r.dir)
+	return !inModule, err
 }
 
 // ticketFilesWanted reports whether the walk must also read YAML files for
