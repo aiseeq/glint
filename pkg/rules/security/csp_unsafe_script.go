@@ -112,11 +112,13 @@ func developmentDecl(decl ast.Decl) bool {
 		return developmentPolicy.MatchString(d.Name.Name)
 	case *ast.GenDecl:
 		for _, spec := range d.Specs {
-			if vs, ok := spec.(*ast.ValueSpec); ok {
-				for _, name := range vs.Names {
-					if developmentPolicy.MatchString(name.Name) {
-						return true
-					}
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range vs.Names {
+				if developmentPolicy.MatchString(name.Name) {
+					return true
 				}
 			}
 		}

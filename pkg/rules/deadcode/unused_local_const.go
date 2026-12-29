@@ -40,17 +40,7 @@ func (r *UnusedSymbolsRule) unusedLocalConstants(ctx *core.FileContext) []*core.
 				// in it, or repeats the expression above: removing one read
 				// by none changes or breaks the others, so the group is one
 				// unit, used when any of its constants is.
-				var names []*ast.Ident
-				used := false
-				for _, spec := range constSpecs(gen) {
-					for _, name := range spec.Names {
-						if name.Name == "_" {
-							continue
-						}
-						names = append(names, name)
-						used = used || namedIn(name.Name, nil, rest)
-					}
-				}
+				names, used := linkedConstNames(gen, rest)
 				if !used {
 					for _, name := range names {
 						report(name)
@@ -79,6 +69,21 @@ func (r *UnusedSymbolsRule) unusedLocalConstants(ctx *core.FileContext) []*core.
 		return true
 	})
 	return violations
+}
+
+func linkedConstNames(gen *ast.GenDecl, rest []ast.Stmt) ([]*ast.Ident, bool) {
+	var names []*ast.Ident
+	used := false
+	for _, spec := range constSpecs(gen) {
+		for _, name := range spec.Names {
+			if name.Name == "_" {
+				continue
+			}
+			names = append(names, name)
+			used = used || namedIn(name.Name, nil, rest)
+		}
+	}
+	return names, used
 }
 
 // localConstDecl returns the constant declaration a statement makes, under

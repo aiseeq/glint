@@ -402,6 +402,20 @@ func changedToolcachePackages(repo, rev string, packages []string) ([]string, er
 	return slices.Sorted(maps.Keys(changedSet)), nil
 }
 
+func confirmedSlowerRules(slower []slowRule, confirmed map[string]slowRule) []slowRule {
+	var reported []slowRule
+	for _, rule := range slower {
+		confirmation, ok := confirmed[rule.name]
+		if !ok {
+			continue
+		}
+		rule.confirmationPrevious = confirmation.previous
+		rule.confirmationDuration = confirmation.duration
+		reported = append(reported, rule)
+	}
+	return reported
+}
+
 func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cacheBase string, oldRuleNames map[string]bool, moved modeMoves, noCache bool, stdout, stderr io.Writer) (int, int, []projectTimings, slowRule) {
 	diffs, errs := 0, 0
 	var slowerByProject []projectTimings
@@ -437,14 +451,7 @@ func compareTargets(targets []string, oldAbs, newAbs, rules, jobs, newCache, cac
 				for _, rule := range confirmed {
 					confirmedByName[rule.name] = rule
 				}
-				var reported []slowRule
-				for _, rule := range slower {
-					if confirmation, ok := confirmedByName[rule.name]; ok {
-						rule.confirmationPrevious = confirmation.previous
-						rule.confirmationDuration = confirmation.duration
-						reported = append(reported, rule)
-					}
-				}
+				reported := confirmedSlowerRules(slower, confirmedByName)
 				if len(reported) > 0 {
 					slowerByProject = append(slowerByProject, projectTimings{project: name, rules: reported})
 				}

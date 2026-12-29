@@ -315,13 +315,7 @@ func partialWriters(use *contextKeyUse) map[contextKeySite]string {
 				}
 				var missing []string
 				for _, id := range whole.order {
-					site := whole.keys[id]
-					if _, has := part.keys[id]; has || keyFamily(site.name) != family {
-						continue
-					}
-					if use.read[id] || use.dynamicRead[use.keyType[id]] {
-						missing = append(missing, site.name)
-					}
+					appendMissingKey(&missing, use, part.keys, id, whole.keys[id], family)
 				}
 				if len(missing) == 0 {
 					continue
@@ -334,6 +328,15 @@ func partialWriters(use *contextKeyUse) map[contextKeySite]string {
 		}
 	}
 	return messages
+}
+
+func appendMissingKey(missing *[]string, use *contextKeyUse, partKeys map[string]contextKeySite, id string, site contextKeySite, family string) {
+	if _, has := partKeys[id]; has || keyFamily(site.name) != family {
+		return
+	}
+	if use.read[id] || use.dynamicRead[use.keyType[id]] {
+		*missing = append(*missing, site.name)
+	}
 }
 
 // keyFamily returns the first word of a key name: Admin for AdminRolesKey,

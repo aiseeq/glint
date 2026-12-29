@@ -82,10 +82,8 @@ func analyzeTypedFiles(
 			}
 			found := analyze(fileCtx, pkg.Package.TypesInfo)
 			if validate {
-				for _, violation := range found {
-					if violation == nil || !sameFilePath(fileCtx, violation.File) {
-						return nil, fmt.Errorf("%s: report callback for %q returned a finding for %q", ruleName, fileCtx.RelPath, violationPath(violation))
-					}
+				if err := validateFileFindings(fileCtx, ruleName, found); err != nil {
+					return nil, err
 				}
 			}
 			violations = append(violations, found...)
@@ -94,6 +92,15 @@ func analyzeTypedFiles(
 
 	sortViolations(violations)
 	return violations, nil
+}
+
+func validateFileFindings(fileCtx *core.FileContext, ruleName string, found []*core.Violation) error {
+	for _, violation := range found {
+		if violation == nil || !sameFilePath(fileCtx, violation.File) {
+			return fmt.Errorf("%s: report callback for %q returned a finding for %q", ruleName, fileCtx.RelPath, violationPath(violation))
+		}
+	}
+	return nil
 }
 
 func violationPath(violation *core.Violation) string {

@@ -66,6 +66,23 @@ type receiverWrapper struct {
 	fields map[int]string
 }
 
+func wrappersInFile(file *core.FileContext, info *types.Info) []receiverWrapper {
+	var wrappers []receiverWrapper
+	for _, decl := range file.GoAST.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		wrapper, ok := wrapperOf(fd, info)
+		if !ok {
+			continue
+		}
+		wrapper.file = file
+		wrappers = append(wrappers, wrapper)
+	}
+	return wrappers
+}
+
 // AnalyzeGoProject reports wrappers package by package.
 func (r *ReceiverWrapperDuplicatesCallRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
 	if ctx == nil {
@@ -84,14 +101,7 @@ func (r *ReceiverWrapperDuplicatesCallRule) AnalyzeGoProject(ctx *core.GoProject
 				continue
 			}
 			files = append(files, file)
-			for _, decl := range file.GoAST.Decls {
-				if fd, ok := decl.(*ast.FuncDecl); ok {
-					if w, ok := wrapperOf(fd, info); ok {
-						w.file = file
-						wrappers = append(wrappers, w)
-					}
-				}
-			}
+			wrappers = append(wrappers, wrappersInFile(file, info)...)
 		}
 		for _, w := range wrappers {
 			direct := directCall(w, files, info)

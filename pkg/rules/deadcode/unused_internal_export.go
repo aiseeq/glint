@@ -348,6 +348,12 @@ func includeExportCandidate(usage *exportUsage, pkgCtx *core.GoPackageContext, i
 		!isTestSupport(pkgCtx.Package.Name, usage.object.Name()), nil
 }
 
+func addExportedNames(names []*ast.Ident, add func(*ast.Ident)) {
+	for _, name := range names {
+		add(name)
+	}
+}
+
 // exportedDeclarations returns the exported package-level objects a file
 // declares, in source order, so findings on one line keep a stable order.
 func exportedDeclarations(file *ast.File, info *types.Info) []*exportUsage {
@@ -375,9 +381,7 @@ func exportedDeclarations(file *ast.File, info *types.Info) []*exportUsage {
 				case *ast.TypeSpec:
 					add(s.Name)
 				case *ast.ValueSpec:
-					for _, name := range s.Names {
-						add(name)
-					}
+					addExportedNames(s.Names, add)
 				}
 			}
 		}
@@ -529,6 +533,17 @@ func methodRequiredByInterface(method *types.Func, interfaces []interfaceType, c
 	return false, nil
 }
 
+func addPromotedMethodOwners(ctx *core.GoProjectContext, owners map[*types.Func][]types.Type, owner types.Type) {
+	for selection := range types.NewMethodSet(owner).Methods() {
+		fn, ok := selection.Obj().(*types.Func)
+		if !ok || len(selection.Index()) <= 1 {
+			continue
+		}
+		key := core.SourceOf(ctx, fn.Origin())
+		owners[key] = append(owners[key], owner)
+	}
+}
+
 // promotedMethodOwners maps a method to the module types that get it by
 // embedding: such a type can satisfy an interface its embedded type alone
 // does not, and the method is called through that interface.
@@ -549,12 +564,7 @@ func promotedMethodOwners(ctx *core.GoProjectContext) map[*types.Func][]types.Ty
 				continue
 			}
 			for _, owner := range []types.Type{named, types.NewPointer(named)} {
-				for selection := range types.NewMethodSet(owner).Methods() {
-					if fn, ok := selection.Obj().(*types.Func); ok && len(selection.Index()) > 1 {
-						key := core.SourceOf(ctx, fn.Origin())
-						owners[key] = append(owners[key], owner)
-					}
-				}
+				addPromotedMethodOwners(ctx, owners, owner)
 			}
 		}
 	}

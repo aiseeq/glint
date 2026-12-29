@@ -178,26 +178,31 @@ func (c *Config) DeadExceptions(files []string, functions func(path string) ([]s
 		cat := c.Categories[category]
 		for _, rule := range slices.Sorted(maps.Keys(cat.Rules)) {
 			for _, exc := range cat.Rules[rule].Exceptions {
-				if exc.File == "" && exc.Files == "" {
-					continue
+				isDead, noFunction, err := deadException(exc, files, functions)
+				if err != nil {
+					return nil, err
 				}
-				matched := slices.DeleteFunc(slices.Clone(files), func(path string) bool { return !exc.CoversFile(path) })
-				noFunction := false
-				if len(matched) > 0 && exc.Function != "" {
-					declared, err := declaresFunction(matched, exc.Function, functions)
-					if err != nil {
-						return nil, err
-					}
-					noFunction = !declared
+				if isDead {
+					dead = append(dead, DeadException{Category: category, Rule: rule, Exception: exc, Source: exc.source, Line: exc.at, NoFunction: noFunction})
 				}
-				if len(matched) > 0 && !noFunction {
-					continue
-				}
-				dead = append(dead, DeadException{Category: category, Rule: rule, Exception: exc, Source: exc.source, Line: exc.at, NoFunction: noFunction})
 			}
 		}
 	}
 	return dead, nil
+}
+
+// deadException reports an exception that covers none of the files, or none
+// that declares its function (noFunction).
+func deadException(exc Exception, files []string, functions func(path string) ([]string, bool, error)) (dead, noFunction bool, err error) {
+	if exc.File == "" && exc.Files == "" {
+		return false, false, nil
+	}
+	matched := slices.DeleteFunc(slices.Clone(files), func(path string) bool { return !exc.CoversFile(path) })
+	if len(matched) == 0 || exc.Function == "" {
+		return len(matched) == 0, false, nil
+	}
+	declared, err := declaresFunction(matched, exc.Function, functions)
+	return !declared, !declared, err
 }
 
 // declaresFunction reports whether one of the files declares the function,

@@ -93,19 +93,22 @@ func tsTokens(lines []string) []tsToken {
 				out = append(out, tsToken{text: line[i:j], kind: tsRegex, line: lineIndex + 1})
 				i = j
 			default:
-				text := line[i : i+1]
-				for _, p := range tsPunctuators {
-					if strings.HasPrefix(line[i:], p) {
-						text = p
-						break
-					}
-				}
+				text := tsPunctuatorAt(line, i)
 				out = append(out, tsToken{text: text, kind: tsPunct, line: lineIndex + 1})
 				i += len(text)
 			}
 		}
 	}
 	return out
+}
+
+func tsPunctuatorAt(line string, start int) string {
+	for _, punctuator := range tsPunctuators {
+		if strings.HasPrefix(line[start:], punctuator) {
+			return punctuator
+		}
+	}
+	return line[start : start+1]
 }
 
 func jsIdentByte(c byte, first bool) bool {

@@ -197,19 +197,7 @@ func nearFuncGroupReports(group []*nearFunc, limit int) []nearFuncReport {
 		}
 		anchor := component[0]
 		for _, copyIndex := range component[1:] {
-			original := anchor
-			if !pairs[anchor][copyIndex].valid {
-				original = -1
-				for _, candidate := range component {
-					pair := pairs[candidate][copyIndex]
-					if !pair.valid {
-						continue
-					}
-					if original < 0 || len(pair.expressions) < len(pairs[original][copyIndex].expressions) {
-						original = candidate
-					}
-				}
-			}
+			original := nearFuncOriginal(component, copyIndex, anchor, pairs)
 			if original >= 0 {
 				reports = append(reports, nearFuncReport{
 					copy: group[copyIndex], original: group[original],
@@ -219,6 +207,23 @@ func nearFuncGroupReports(group []*nearFunc, limit int) []nearFuncReport {
 		}
 	}
 	return reports
+}
+
+func nearFuncOriginal(component []int, copyIndex, anchor int, pairs [][]nearFuncPair) int {
+	if pairs[anchor][copyIndex].valid {
+		return anchor
+	}
+	original := -1
+	for _, candidate := range component {
+		pair := pairs[candidate][copyIndex]
+		if !pair.valid {
+			continue
+		}
+		if original < 0 || len(pair.expressions) < len(pairs[original][copyIndex].expressions) {
+			original = candidate
+		}
+	}
+	return original
 }
 
 func nearFuncLess(a, b *nearFunc) bool {

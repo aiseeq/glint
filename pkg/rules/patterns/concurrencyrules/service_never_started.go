@@ -125,6 +125,16 @@ func runsInBackground(body *ast.BlockStmt) bool {
 	return found
 }
 
+func addParameterInterfaces(fn *types.Func, addInterface func(types.Type)) {
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok {
+		return
+	}
+	for variable := range sig.Params().Variables() {
+		addInterface(variadicElem(variable.Type()))
+	}
+}
+
 func collectServiceUsage(ctx *core.GoProjectContext) (*serviceUsage, error) {
 	usage := &serviceUsage{
 		called:      make(map[*types.Func]bool),
@@ -156,11 +166,7 @@ func collectServiceUsage(ctx *core.GoProjectContext) (*serviceUsage, error) {
 			switch o := obj.(type) {
 			case *types.Func:
 				usage.called[o.Origin()] = true
-				if sig, ok := o.Type().(*types.Signature); ok {
-					for v := range sig.Params().Variables() {
-						addInterface(variadicElem(v.Type()))
-					}
-				}
+				addParameterInterfaces(o, addInterface)
 			case *types.TypeName:
 				addInterface(o.Type())
 			}

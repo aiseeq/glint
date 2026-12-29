@@ -502,9 +502,7 @@ func (c *resultCache) keyProject(projectRoot, inputs string, projectRules []stri
 			if input, keyed := rule.(rules.CacheInputRule); keyed {
 				value, err := input.CacheInputs(projectRoot)
 				if err != nil {
-					if flagTiming || flagVerbose {
-						fmt.Fprintf(os.Stderr, "result cache: %s inputs unavailable: %v\n", rule.Name(), err)
-					}
+					logCacheInputError(rule.Name(), err)
 					delete(c.projectFingerprints, rule.Name())
 					c.projectInputsUnknown[rule.Name()] = true
 					continue
@@ -543,6 +541,12 @@ func (c *resultCache) keyProject(projectRoot, inputs string, projectRules []stri
 		c.projectMiss = "rules"
 	}
 	return c.projectHit
+}
+
+func logCacheInputError(name string, err error) {
+	if flagTiming || flagVerbose {
+		fmt.Fprintf(os.Stderr, "result cache: %s inputs unavailable: %v\n", name, err)
+	}
 }
 
 func (c *resultCache) projectRuleReusable(rule rules.Rule) bool {

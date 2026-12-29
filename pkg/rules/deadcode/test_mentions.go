@@ -136,13 +136,17 @@ func (m *testMentions) declarePackageVars(fileCtx *core.FileContext) {
 		m.packageVars[key] = vars
 	}
 	for _, decl := range fileCtx.GoAST.Decls {
-		if decl, ok := decl.(*ast.GenDecl); ok {
-			for _, spec := range decl.Specs {
-				if spec, ok := spec.(*ast.ValueSpec); ok {
-					for _, name := range spec.Names {
-						vars[name.Name] = true
-					}
-				}
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range value.Names {
+				vars[name.Name] = true
 			}
 		}
 	}

@@ -301,6 +301,12 @@ func goTestFileName(name string) bool {
 	return strings.HasSuffix(name, "_test.go") && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
 }
 
+func addValueDeclNames(names map[string]bool, ids []*ast.Ident) {
+	for _, id := range ids {
+		names[id.Name] = true
+	}
+}
+
 // addDeclNames — top-level names of one _test.go file of the package, internal or external.
 func addDeclNames(names map[string]bool, file *ast.File) {
 	for _, decl := range file.Decls {
@@ -313,9 +319,7 @@ func addDeclNames(names map[string]bool, file *ast.File) {
 				case *ast.TypeSpec:
 					names[sp.Name.Name] = true
 				case *ast.ValueSpec:
-					for _, id := range sp.Names {
-						names[id.Name] = true
-					}
+					addValueDeclNames(names, sp.Names)
 				}
 			}
 		}
@@ -401,42 +405,49 @@ func (r *DocStaleReferenceRule) analyzeFile(fileCtx *core.FileContext, ownPath s
 	}
 	own := fileCtx.GoAST.Name.Name
 	var violations []*core.Violation
+	check := func(line int, text string) {
+		for _, at := range staleRefPattern.FindAllStringSubmatchIndex(text, -1) {
+			if name, ident, stale := mod.staleReference(own, ownPath, imports, text, at); stale {
+				violations = append(violations, r.report(fileCtx, line, name, ident))
+			}
+		}
+	}
 	for _, group := range fileCtx.GoAST.Comments {
 		for _, c := range group.List {
 			first := fileCtx.LineFor(c)
 			for i, text := range strings.Split(c.Text, "\n") {
-				for _, at := range staleRefPattern.FindAllStringSubmatchIndex(text, -1) {
-					name, ident := text[at[2]:at[3]], text[at[4]:at[5]]
-					lead, _ := utf8.DecodeRuneInString(ident)
-					if fileExtensions[ident] || at[6] >= 0 && unicode.IsLower(lead) {
-						continue
-					}
-					// Code in backticks quotes source, of any language: it
-					// means a Go name only as pkg.Exported.
-					if unicode.IsLower(lead) && strings.Count(text[:at[2]], "`")%2 == 1 {
-						continue
-					}
-					if unicode.IsLower(lead) && mod.keyPaths[name][ident] {
-						continue // a key path of a config file or a payload
-					}
-					path, ok := resolvePackage(name, own, ownPath, imports, mod)
-					if !ok {
-						continue
-					}
-					// pkg.Prefix* names a family of names by its prefix.
-					family := at[5] < len(text) && text[at[5]] == '*'
-					if family && !mod.staleFamily(name, path, ident) || !family && !mod.stale(name, path, ident) {
-						continue
-					}
-					if family {
-						ident += "*"
-					}
-					violations = append(violations, r.report(fileCtx, first+i, name, ident))
-				}
+				check(first+i, text)
 			}
 		}
 	}
 	return violations, nil
+}
+
+// staleReference reads the reference at, a match of staleRefPattern in a
+// comment line, and tells whether the module has no such name.
+func (m *modulePackages) staleReference(own, ownPath string, imports map[string]string, text string, at []int) (name, ident string, stale bool) {
+	name, ident = text[at[2]:at[3]], text[at[4]:at[5]]
+	lead, _ := utf8.DecodeRuneInString(ident)
+	if fileExtensions[ident] || at[6] >= 0 && unicode.IsLower(lead) {
+		return name, ident, false
+	}
+	// Code in backticks quotes source, of any language: it means a Go name
+	// only as pkg.Exported.
+	if unicode.IsLower(lead) && strings.Count(text[:at[2]], "`")%2 == 1 {
+		return name, ident, false
+	}
+	if unicode.IsLower(lead) && m.keyPaths[name][ident] {
+		return name, ident, false // a key path of a config file or a payload
+	}
+	path, ok := resolvePackage(name, own, ownPath, imports, m)
+	if !ok {
+		return name, ident, false
+	}
+	// pkg.Prefix* names a family of names by its prefix.
+	if at[5] < len(text) && text[at[5]] == '*' {
+		return name, ident + "*", m.staleFamily(name, path, ident)
+	}
+	return name, ident, m.stale(name, path, ident)
 }
 
 // resolvePackage — the module package a comment means by name: an import of

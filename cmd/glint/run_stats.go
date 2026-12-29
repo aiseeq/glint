@@ -472,6 +472,24 @@ func writeDailyAtomic(path string, header dailyHeader, data map[string]*dailyRec
 	return nil
 }
 
+func recordPositiveFindingRoot(count int, rootSet, sourceRoots, ruleDays map[string]map[string]bool, name, root, day string) {
+	if count <= 0 {
+		return
+	}
+	if rootSet[name] == nil {
+		rootSet[name] = make(map[string]bool)
+	}
+	rootSet[name][root] = true
+	if sourceRoots[name] == nil {
+		sourceRoots[name] = make(map[string]bool)
+	}
+	sourceRoots[name][root] = true
+	if ruleDays[name] == nil {
+		ruleDays[name] = make(map[string]bool)
+	}
+	ruleDays[name][day] = true
+}
+
 func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, start, end time.Time) (statsReport, error) {
 	report := statsReport{Days: days, RulesWithFindings: []statsRuleFinding{}, RulesWithoutFindings: []statsRuleEmpty{}, CPU: []statsCPU{}, CPUNote: "CPU is a lower estimate: the journal records only rules taking at least 5 ms per run."}
 	rootSet := make(map[string]map[string]bool)
@@ -511,21 +529,7 @@ func buildStats(data map[string]*dailyRecord, header dailyHeader, days int, star
 				roots    map[string]map[string]bool
 			}{{r.Findings, mainRoots}, {r.WorktreeFindings, worktreeRoots}} {
 				for name, count := range source.findings {
-					if count <= 0 {
-						continue
-					}
-					if rootSet[name] == nil {
-						rootSet[name] = make(map[string]bool)
-					}
-					rootSet[name][root] = true
-					if source.roots[name] == nil {
-						source.roots[name] = make(map[string]bool)
-					}
-					source.roots[name][root] = true
-					if ruleDays[name] == nil {
-						ruleDays[name] = make(map[string]bool)
-					}
-					ruleDays[name][key] = true
+					recordPositiveFindingRoot(count, rootSet, source.roots, ruleDays, name, root, key)
 				}
 			}
 		}

@@ -288,26 +288,35 @@ func isSQLFragment(literal *ast.BasicLit, parents map[ast.Node]ast.Node, info *t
 			if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" && obj.Name() == "Sprintf" {
 				return true
 			}
-			if ident, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && ident.Name == "append" {
-				for _, arg := range call.Args[1:] {
-					if patternkit.ContainsNode(arg, literal) {
-						return true
-					}
-				}
-			}
-			function, _ := obj.(*types.Func)
-			if indexes := flowingParams[function]; function != nil && len(indexes) > 0 {
-				for index := range indexes {
-					if index < len(call.Args) && patternkit.ContainsNode(call.Args[index], literal) {
-						return true
-					}
-				}
+			if callCarriesSQLFragment(call, literal, obj, flowingParams) {
+				return true
 			}
 		}
 		if composite, ok := node.(*ast.CompositeLit); ok && isClockBypassStringSlice(info.TypeOf(composite)) && patternkit.ContainsNode(composite, literal) {
 			return true
 		}
 		if binary, ok := node.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
+			return true
+		}
+	}
+	return false
+}
+
+func callCarriesSQLFragment(call *ast.CallExpr, literal *ast.BasicLit, obj types.Object, flowingParams map[*types.Func]map[int]bool) bool {
+	if ident, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && ident.Name == "append" {
+		for _, arg := range call.Args[1:] {
+			if patternkit.ContainsNode(arg, literal) {
+				return true
+			}
+		}
+	}
+	function, _ := obj.(*types.Func)
+	indexes := flowingParams[function]
+	if function == nil || len(indexes) == 0 {
+		return false
+	}
+	for index := range indexes {
+		if index < len(call.Args) && patternkit.ContainsNode(call.Args[index], literal) {
 			return true
 		}
 	}

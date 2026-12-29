@@ -163,11 +163,7 @@ func pollWindowOf(info *types.Info, body *ast.BlockStmt, field *types.Var) (poll
 			if window.fetch == nil {
 				if call, ok := ast.Unparen(node.Rhs[0]).(*ast.CallExpr); ok && len(node.Rhs) == 1 && isFetchFrom(info, call, readsField) {
 					window.fetch = call
-					for _, lhs := range node.Lhs {
-						if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
-							window.fetched[info.ObjectOf(id)] = true
-						}
-					}
+					markFetchedIdentifiers(info, node.Lhs, window.fetched)
 					return true
 				}
 				noteDerived(info, node, readsField, derived)
@@ -185,6 +181,15 @@ func pollWindowOf(info *types.Info, body *ast.BlockStmt, field *types.Var) (poll
 		return true
 	})
 	return window, window.fetch != nil && len(window.advances) > 0
+}
+
+func markFetchedIdentifiers(info *types.Info, lhs []ast.Expr, fetched map[types.Object]bool) {
+	for _, expr := range lhs {
+		id, ok := expr.(*ast.Ident)
+		if ok && id.Name != "_" {
+			fetched[info.ObjectOf(id)] = true
+		}
+	}
 }
 
 // noteDerived adds to derived the locals an assignment sets from an

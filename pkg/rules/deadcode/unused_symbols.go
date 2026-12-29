@@ -234,6 +234,19 @@ func excludedTestFunction(name string) bool {
 	return false
 }
 
+func declaredValueKind(tok token.Token) string {
+	if tok == token.CONST {
+		return "constant"
+	}
+	return "variable"
+}
+
+func addDeclaredNames(names []*ast.Ident, kind string, add func(*ast.Ident, string)) {
+	for _, name := range names {
+		add(name, kind)
+	}
+}
+
 // unexportedDeclarations returns the unexported package-level functions,
 // methods, types, variables and constants of a file in source order. main,
 // init, the blank identifier and a method an interface of the package names
@@ -266,13 +279,7 @@ func unexportedDeclarations(fileCtx *core.FileContext, info *types.Info, interfa
 				case *ast.TypeSpec:
 					add(s.Name, "type")
 				case *ast.ValueSpec:
-					kind := "variable"
-					if d.Tok == token.CONST {
-						kind = "constant"
-					}
-					for _, name := range s.Names {
-						add(name, kind)
-					}
+					addDeclaredNames(s.Names, declaredValueKind(d.Tok), add)
 				}
 			}
 		}

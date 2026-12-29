@@ -643,7 +643,7 @@ func checkCaseDrift(r *shellCaseDriftRule, src *patternkit.ShellSource) []*core.
 					continue
 				}
 				out = appendReport(out, src.Report(r, arm.line,
-					"This case classifies the same ids as a case in "+other.path+", which also knows "+strings.Join(sortedStrings(missing), ", ")+" — those ids fall to the default arm here",
+					"This case classifies the same ids as a case in "+other.path+", which also knows "+strings.Join(missing, ", ")+" — those ids fall to the default arm here",
 					"Keep one classification (a function in a sourced library) and call it from both scripts"))
 				break
 			}
@@ -665,6 +665,7 @@ func caseDriftDetails(arm idArm, other projectCaseArm, all map[string]bool) (int
 			missing = append(missing, pattern)
 		}
 	}
+	sort.Strings(missing)
 	return shared, missing
 }
 

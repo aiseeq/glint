@@ -136,11 +136,11 @@ func (r *SilentErrorHandlingRule) analyzeFuncBody(ctx *core.FileContext, ftype *
 		}
 
 		// Skip if we're in a function returning (T, bool) and return includes false
-		if funcReturnsValueBool && r.bodyReturnsFalse(ifStmt.Body) {
+		if funcReturnsValueBool && bodyReturnsIdent(ifStmt.Body, "false") {
 			return true
 		}
 
-		if boolAnswerFunc && r.bodyReturnsBool(ifStmt.Body) {
+		if boolAnswerFunc && bodyReturnsIdent(ifStmt.Body, "true", "false") {
 			return true
 		}
 
@@ -221,43 +221,22 @@ func (r *SilentErrorHandlingRule) funcTypeReturnsValueBool(ftype *ast.FuncType) 
 	return false
 }
 
-// bodyReturnsFalse checks if the body contains return with false
-func (r *SilentErrorHandlingRule) bodyReturnsFalse(body *ast.BlockStmt) bool {
+// bodyReturnsIdent checks if the body contains return with one of the names
+func bodyReturnsIdent(body *ast.BlockStmt, names ...string) bool {
 	if body == nil {
 		return false
 	}
-
 	for _, stmt := range body.List {
-		if retStmt, ok := stmt.(*ast.ReturnStmt); ok {
-			for _, result := range retStmt.Results {
-				ident, ok := result.(*ast.Ident)
-				if ok && ident.Name == "false" {
-					return true
-				}
+		retStmt, ok := stmt.(*ast.ReturnStmt)
+		if !ok {
+			continue
+		}
+		for _, result := range retStmt.Results {
+			if ident, ok := result.(*ast.Ident); ok && slices.Contains(names, ident.Name) {
+				return true
 			}
 		}
 	}
-
-	return false
-}
-
-// bodyReturnsBool checks if the body contains return with true or false
-func (r *SilentErrorHandlingRule) bodyReturnsBool(body *ast.BlockStmt) bool {
-	if body == nil {
-		return false
-	}
-
-	for _, stmt := range body.List {
-		if retStmt, ok := stmt.(*ast.ReturnStmt); ok {
-			for _, result := range retStmt.Results {
-				ident, ok := result.(*ast.Ident)
-				if ok && (ident.Name == "true" || ident.Name == "false") {
-					return true
-				}
-			}
-		}
-	}
-
 	return false
 }
 
