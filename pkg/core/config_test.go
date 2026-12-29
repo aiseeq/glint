@@ -196,6 +196,12 @@ func TestFindConfig(t *testing.T) {
 	found, err = FindConfig(tmpDir)
 	require.NoError(t, err)
 	assert.Equal(t, configPath, found)
+
+	// The name has a dot: another file of a similar name is no configuration.
+	require.NoError(t, os.WriteFile(filepath.Join(subDir, "glint.yaml"), []byte("version: 1"), 0644))
+	found, err = FindConfig(subDir)
+	require.NoError(t, err)
+	assert.Equal(t, configPath, found)
 }
 
 func TestMergeConfigs(t *testing.T) {

@@ -891,7 +891,7 @@ func findProjects(c config) ([]string, error) {
 			if linkedWorktree(path) {
 				return filepath.SkipDir
 			}
-			if _, e := os.Stat(filepath.Join(path, ".glint.yaml")); e == nil {
+			if _, e := os.Stat(filepath.Join(path, core.ConfigFileName)); e == nil {
 				found[path] = true
 			}
 			if len(strings.Split(rel, string(filepath.Separator))) >= 3 {

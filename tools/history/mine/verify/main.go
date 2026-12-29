@@ -49,6 +49,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/output"
 	"github.com/aiseeq/glint/tools/history/internal/hist"
 )
@@ -798,7 +799,7 @@ func (r *replay) checkRoot(commit, tree, root string, files, rules []string, who
 	target := filepath.Join(dest, root)
 	// Today's rules run without the project's configuration: its
 	// exceptions would hide the very findings the replay looks for.
-	for _, config := range []string{filepath.Join(dest, ".glint.yaml"), filepath.Join(target, ".glint.yaml")} {
+	for _, config := range []string{filepath.Join(dest, core.ConfigFileName), filepath.Join(target, core.ConfigFileName)} {
 		if err := os.Remove(config); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, "", err
 		}

@@ -487,17 +487,14 @@ func (c *Config) SeverityOverrideFor(category, rule string) (Severity, bool, err
 	return SeverityLow, false, nil
 }
 
+// ConfigFileName is the configuration file of a project.
+const ConfigFileName = ".glint.yaml"
+
 // FindConfig searches for .glint.yaml in the directory and its parents
 func FindConfig(startDir string) (string, error) {
 	dir := startDir
 	for {
-		configPath := filepath.Join(dir, ".glint.yaml")
-		if _, err := os.Stat(configPath); err == nil {
-			return configPath, nil
-		}
-
-		// Also check for glint.yaml (without dot)
-		configPath = filepath.Join(dir, "glint.yaml")
+		configPath := filepath.Join(dir, ConfigFileName)
 		if _, err := os.Stat(configPath); err == nil {
 			return configPath, nil
 		}

@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/output"
 	"github.com/aiseeq/glint/tools/history/internal/hist"
 )
@@ -211,10 +212,8 @@ func analyzeSlice(repo, hash, glint string) (*record, error) {
 			fmt.Fprintln(os.Stderr, "measure: warning:", err)
 		}
 	}()
-	for _, name := range []string{".glint.yaml", ".glint.yml"} {
-		if err := os.Remove(filepath.Join(wt, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
+	if err := os.Remove(filepath.Join(wt, core.ConfigFileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	sloc, files, err := goSloc(wt)
 	if err != nil {
@@ -433,5 +432,5 @@ func writeDisableConfig(wt string, disabled []string, categories map[string]stri
 			fmt.Fprintf(&b, "      %s:\n        enabled: false\n", rule)
 		}
 	}
-	return os.WriteFile(filepath.Join(wt, ".glint.yaml"), []byte(b.String()), 0o644)
+	return os.WriteFile(filepath.Join(wt, core.ConfigFileName), []byte(b.String()), 0o644)
 }

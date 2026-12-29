@@ -543,7 +543,7 @@ func instructionSizeWalker(root string, cfg *core.Config) *core.Walker {
 
 func nearestConfigRoot(dir string) (string, bool, error) {
 	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
-		info, err := os.Stat(filepath.Join(current, ".glint.yaml"))
+		info, err := os.Stat(filepath.Join(current, core.ConfigFileName))
 		if err == nil && !info.IsDir() {
 			return current, true, nil
 		}
@@ -2812,7 +2812,7 @@ categories:
 	}
 	configContent := b.String()
 
-	filename := ".glint.yaml"
+	filename := core.ConfigFileName
 	if _, err := os.Stat(filename); err == nil {
 		return fmt.Errorf("%s already exists", filename)
 	}

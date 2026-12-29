@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -141,9 +142,19 @@ var (
 	// dotenvPath is .env or a .env.<stage> file.
 	dotenvPath   = regexp.MustCompile(`(?:^|[\s/"'])\.env(?:\.[\w-]+)*(?:["'\s;)]|$)`)
 	textFilter   = regexp.MustCompile(`(?:^|[\s|;(])(?:sed|awk|gawk)\s`)
-	inPlaceEdit  = regexp.MustCompile(`\bsed\s+(?:-[a-zA-Z]*i|--in-place)`)
 	dotenvSyntax = regexp.MustCompile(`\^#|="|\\"|'\\''|"'"'"'`)
 )
+
+// editsInPlace reports a step that edits a file in place: sed -E -i.
+func editsInPlace(step patternkit.ShellSegment) bool {
+	calls := shellCalls(patternkit.CommandPrefix.ReplaceAllString(step.Trimmed(), ""))
+	for i := range calls {
+		if _, inPlace := shellcmd.InPlaceFiles(calls[i].Name, calls[i].Args); inPlace {
+			return true
+		}
+	}
+	return false
+}
 
 // shellRewrites reports sed or awk turning .env into another env file: the
 // program strips comments and quotes its own way, and a value with quotes,
@@ -153,7 +164,7 @@ func (r *HandRolledDotenvParserRule) shellRewrites(src *patternkit.ShellSource) 
 	var out []*core.Violation
 	for _, l := range src.Lines {
 		for _, seg := range patternkit.Segments(l.Text) {
-			if !textFilter.MatchString(seg.Text) || inPlaceEdit.MatchString(seg.Text) || !dotenvPath.MatchString(seg.Text) || !dotenvSyntax.MatchString(seg.Text) || dotenvKeyGrep.MatchString(seg.Text) || dotenvParamKeyGrep.MatchString(seg.Text) {
+			if !textFilter.MatchString(seg.Text) || editsInPlace(seg) || !dotenvPath.MatchString(seg.Text) || !dotenvSyntax.MatchString(seg.Text) || dotenvKeyGrep.MatchString(seg.Text) || dotenvParamKeyGrep.MatchString(seg.Text) {
 				continue
 			}
 			out = appendReport(out, src.Report(r, l.LineAt(seg.Offset),
