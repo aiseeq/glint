@@ -194,6 +194,11 @@ case $1 in stop) ssh node 'pkill -f worker-loop; true';; esac # want
 { /usr/bin/ssh node 'pkill -f worker-loop; true'; } # want
 cat pids | ssh node 'pkill -f worker-loop; true' # want
 sh -c 'pgrep -A -f worker-loop'
+sh -c 'pgrep -f -A worker-loop'
+sh -c 'pgrep -f worker-loop -A'
+sh -c 'pgrep -f -u root worker-loop' # want
+sh -c 'pgrep worker-loop -f' # want
+sh -c 'pgrep -f -v worker-loop'
 sh -c 'pgrep --ignore-ancestors -f worker-loop'
 sh -c 'pgrep --inverse -f worker-loop'
 sh -c 'pkill -x worker; rm -f worker-loop'
@@ -1175,16 +1180,20 @@ Q=$(pgrep -f TestShellPgrepMatchesOwnScript | head -1)
 `)
 }
 
-func TestPgrepExcludesSelf(t *testing.T) {
-	for options, want := range map[string]bool{
-		"pgrep -Af ":      true,
-		"pgrep -v -f ":    true,
-		"pgrep -lf ":      false,
-		"pgrep -n -f ":    false,
-		"pgrep --env -f ": false,
+func TestSelfFindingPattern(t *testing.T) {
+	for rest, want := range map[string]string{
+		"-Af x":            "",
+		"-v -f x":          "",
+		"-f -- -v":         "-v",
+		"-lf x":            "x",
+		"-n -f x | head":   "x",
+		"-f -u root 'a b'": "a b",
+		"--env -f x":       "",
+		"x":                "",
+		"-f":               "",
+		"-f \\\n  x":       "x",
+		"-f # -A x":        "",
 	} {
-		if got := pgrepExcludesSelf(options); got != want {
-			t.Errorf("pgrepExcludesSelf(%q) = %v, want %v", options, got, want)
-		}
+		assert.Equal(t, want, selfFindingPattern("pgrep", rest), rest)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -322,48 +323,13 @@ func badKillArgs(args []string, literal func(int) bool) bool {
 	for i := range args {
 		args[i] = unquote(args[i])
 	}
-	j, sig := 0, ""
-	for j < len(args) {
-		x := args[j]
-		if x == "--" {
-			j++
-			break
-		}
-		if x == "-l" || x == "-L" {
-			return false
-		}
-		if x == "--signal" || x == "-s" || x == "-n" {
-			if j+1 >= len(args) {
-				return false
-			}
-			sig = args[j+1]
-			j += 2
-			continue
-		}
-		if after, ok := strings.CutPrefix(x, "--signal="); ok {
-			sig = after
-			j++
-			continue
-		}
-		if (strings.HasPrefix(x, "-s") || strings.HasPrefix(x, "-n")) && len(x) > 2 {
-			sig = x[2:]
-			j++
-			continue
-		}
-		if strings.HasPrefix(x, "-") && x != "-" {
-			if x == "-1" && sig != "" {
-				break
-			}
-			sig = strings.TrimLeft(x, "-")
-			j++
-			continue
-		}
-		break
-	}
-	if !terminatingShellSignal(sig) {
+	kill := shellcmd.ParseKill(args)
+	if kill.Lists || !terminatingShellSignal(kill.Signal()) && !slices.ContainsFunc(kill.Signals, func(s shellcmd.KillSignal) bool {
+		return s.Later && terminatingShellSignal(s.Value)
+	}) {
 		return false
 	}
-	for ; j < len(args); j++ {
+	for j := kill.Targets; j < len(args); j++ {
 		if args[j] == "-1" || args[j] == "0" {
 			return true
 		}

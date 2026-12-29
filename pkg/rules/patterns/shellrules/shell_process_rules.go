@@ -209,7 +209,7 @@ func looksLikePath(value string) bool {
 }
 
 var (
-	pgrepPattern   = regexp.MustCompile(`\b(pgrep|pkill)\s+(?:-[\w=-]+\s+(?:[^-\s]\S*\s+)?)*?(?:-[A-Za-z]*f[A-Za-z]*|--full)\s+`)
+	pgrepCommand   = regexp.MustCompile(`\b(pgrep|pkill)\s+`)
 	capturedScript = regexp.MustCompile(`^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\(\s*cat\s*<<`)
 )
 
@@ -293,7 +293,7 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 	if !src.Make {
 		script = src.Ctx.RelPath
 	}
-	report := func(line int, self bool) {
+	report := func(line int, self bool, command string) {
 		if reported[line] {
 			return
 		}
@@ -304,13 +304,9 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 			// A class does not help here: the script's command line holds
 			// the name itself, not the pattern, and the class matches it.
 			message = "The -f pattern matches the command line of this script (bash " + filepath.Base(script) + ") — the process command also matches the script and its $( ) subshell"
-			if line > 0 && line <= len(src.Ctx.Lines) {
-				match := pgrepPattern.FindStringSubmatch(src.Ctx.Lines[line-1])
-				if match != nil && match[1] == "pkill" {
-					suggestion = "Use a pidfile or match the intended process name exactly (pkill -x)"
-				} else {
-					suggestion = "Leave out the ancestors of pgrep (pgrep -Af), or match the process name exactly (pgrep -x)"
-				}
+			suggestion = "Leave out the ancestors of pgrep (pgrep -Af), or match the process name exactly (pgrep -x)"
+			if command == "pkill" {
+				suggestion = "Use a pidfile or match the intended process name exactly (pkill -x)"
 			}
 		}
 		out = appendReport(out, src.Report(r, line, message, suggestion))
@@ -321,9 +317,8 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 			continue
 		}
 		var spans []quotedSpan
-		for _, loc := range pgrepPattern.FindAllStringIndex(l.Text, -1) {
-			options := l.Text[loc[0]:loc[1]]
-			if pgrepExcludesSelf(options) || inComment(l.Text, loc[0]) {
+		for _, loc := range pgrepCommand.FindAllStringSubmatchIndex(l.Text, -1) {
+			if inComment(l.Text, loc[0]) {
 				continue
 			}
 			if spans == nil {
@@ -333,13 +328,14 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 			if !runs {
 				continue
 			}
-			rest := l.Text[loc[1]:max(loc[1], end)]
+			command := l.Text[loc[2]:loc[3]]
+			pattern := selfFindingPattern(command, l.Text[loc[1]:max(loc[1], end)])
 			// The script's own command line comes first: inside bash -c the
 			// script still matches, and a class would cure only the wrapper.
-			if namesScript(rest, script) {
-				report(l.LineAt(loc[0]), true)
-			} else if wrapped && findsWrapper(rest) {
-				report(l.LineAt(loc[0]), false)
+			if namesScript(pattern, script) {
+				report(l.LineAt(loc[0]), true, command)
+			} else if wrapped && findsWrapper(pattern) {
+				report(l.LineAt(loc[0]), false, command)
 			}
 		}
 	}
@@ -352,18 +348,17 @@ func checkPgrepOwnWrapper(r *shellRule, src *patternkit.ShellSource) []*core.Vio
 		if !strings.Contains(body, "\n") || !runsScript(text, sp.open) {
 			continue
 		}
-		for _, loc := range pgrepPattern.FindAllStringIndex(body, -1) {
-			options := body[loc[0]:loc[1]]
+		for _, loc := range pgrepCommand.FindAllStringSubmatchIndex(body, -1) {
 			if substitutes(body[:loc[0]]) {
 				continue
 			}
-			if !pgrepExcludesSelf(options) && findsWrapper(body[loc[1]:]) {
-				report(lineOf(starts, sp.open+loc[0]), false)
+			if command := body[loc[2]:loc[3]]; findsWrapper(selfFindingPattern(command, body[loc[1]:])) {
+				report(lineOf(starts, sp.open+loc[0]), false, command)
 			}
 		}
 	}
 	for _, line := range wrappedHeredocPgreps(src.Ctx.Lines, text) {
-		report(line, false)
+		report(line, false, "")
 	}
 	return out
 }
@@ -377,7 +372,8 @@ func wrappedHeredocPgreps(lines []string, text string) []int {
 			continue
 		}
 		for i := h.first; i < h.last; i++ {
-			if loc := pgrepPattern.FindStringIndex(lines[i]); loc != nil && !pgrepExcludesSelf(lines[i][loc[0]:loc[1]]) && findsWrapper(lines[i][loc[1]:]) {
+			loc := pgrepCommand.FindStringSubmatchIndex(lines[i])
+			if loc != nil && findsWrapper(selfFindingPattern(lines[i][loc[2]:loc[3]], lines[i][loc[1]:])) {
 				out = append(out, i+1)
 			}
 		}
@@ -438,21 +434,19 @@ func inComment(text string, offset int) bool {
 	return len(patternkit.WithoutComment(head)) < len(head)
 }
 
-// findsWrapper reports a pgrep -f pattern (the text after -f) that matches
-// the command line of a wrapper carrying it: no [x] class and no ^ anchor.
-func findsWrapper(rest string) bool {
-	pattern := pgrepArgument(rest)
+// findsWrapper reports a pattern of pgrep -f that matches the command line of
+// a wrapper carrying it: no [x] class and no ^ anchor.
+func findsWrapper(pattern string) bool {
 	return pattern != "" && !strings.ContainsAny(pattern, "[$`") && !strings.HasPrefix(pattern, "^")
 }
 
-// namesScript reports a pgrep -f pattern (the text after -f) that matches
-// a command line the script at rel runs with: the interpreter of its
-// shebang or of the caller followed by the path it is started by. pgrep
-// takes an extended POSIX regular expression; a pattern RE2 does not compile
-// (a back reference, or one pgrep rejects as well) matches nothing here, and
-// the rule says nothing about a pattern it cannot read.
-func namesScript(rest, rel string) bool {
-	pattern := pgrepArgument(rest)
+// namesScript reports a pattern of pgrep -f that matches a command line the
+// script at rel runs with: the interpreter of its shebang or of the caller
+// followed by the path it is started by. pgrep takes an extended POSIX regular
+// expression; a pattern RE2 does not compile (a back reference, or one pgrep
+// rejects as well) matches nothing here, and the rule says nothing about a
+// pattern it cannot read.
+func namesScript(pattern, rel string) bool {
 	if pattern == "" || strings.ContainsAny(pattern, "$`") || rel == "" {
 		return false
 	}
@@ -470,53 +464,81 @@ func namesScript(rest, rel string) bool {
 	return true
 }
 
-// pgrepArgument returns the pattern word of pgrep -f (the text after -f)
-// as the shell passes it to pgrep, unquoted: it ends at an unquoted blank, pipe,
-// list operator or the ) of $( ).
-func pgrepArgument(rest string) string {
-	rest = strings.TrimSpace(rest)
-	quote := byte(0)
+// selfFindingPattern returns the pattern of a pgrep or pkill that reads whole
+// command lines and may find the shell that runs it; rest is the text after
+// the command name. It is "" for other calls: without -f, with -A, which
+// leaves out the ancestors, and with -v, which returns what does not match.
+func selfFindingPattern(command, rest string) string {
+	args := firstCommandWords(rest)
+	at, full, ignoresAncestors := shellcmd.PgrepPattern(command, args)
+	if at == len(args) || !full || ignoresAncestors {
+		return ""
+	}
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if i != at && (arg == "--inverse" || inverseFlag.MatchString(arg)) {
+			return ""
+		}
+	}
+	return args[at]
+}
+
+// inverseFlag is -v, alone or among other one-letter options.
+var inverseFlag = regexp.MustCompile(`^-[A-Za-z]*v`)
+
+// firstCommandWords returns the words of the command text starts with, as the
+// shell passes them, unquoted: it ends at an unquoted line end, pipe, list
+// operator, comment or the ) of $( ).
+func firstCommandWords(text string) []string {
+	var words []string
 	var word strings.Builder
-	for i := 0; i < len(rest); i++ {
-		c := rest[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-				continue
-			}
-		} else {
+	quote, started := byte(0), false
+	flush := func() {
+		if started {
+			words = append(words, word.String())
+		}
+		word.Reset()
+		started = false
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 && c == quote {
+			quote = 0
+			continue
+		}
+		if quote == 0 {
 			switch c {
 			case '\'', '"':
-				quote = c
+				quote, started = c, true
 				continue
-			case ' ', '\t', '\n', '|', ')', ';', '&':
-				return word.String()
+			case ' ', '\t':
+				flush()
+				continue
+			case '\n', '|', ')', ';', '&':
+				flush()
+				return words
+			case '#':
+				if !started {
+					return words
+				}
 			}
 		}
 		// A backslash quotes the next character outside quotes, and inside
-		// double quotes only before $, `, " and \ (bash QUOTING).
-		if c == '\\' && i+1 < len(rest) && (quote == 0 || quote == '"' && strings.IndexByte("$`\"\\", rest[i+1]) >= 0) {
+		// double quotes only before $, `, " and \ (bash QUOTING). Before a
+		// line end it goes with the line end.
+		if c == '\\' && i+1 < len(text) && (quote == 0 || quote == '"' && strings.IndexByte("$`\"\\\n", text[i+1]) >= 0) {
 			i++
-			c = rest[i]
+			if c = text[i]; c == '\n' {
+				continue
+			}
 		}
+		started = true
 		word.WriteByte(c)
 	}
-	return word.String()
-}
-
-// pgrepExcludesSelf reports pgrep options (the text up to -f) that keep the
-// running script out of the result: -A leaves out the ancestors of pgrep,
-// and -v returns the processes the pattern does not match.
-func pgrepExcludesSelf(options string) bool {
-	for field := range strings.FieldsSeq(options) {
-		if field == "--ignore-ancestors" || field == "--inverse" {
-			return true
-		}
-		if len(field) > 1 && field[0] == '-' && field[1] != '-' && strings.ContainsAny(field[1:], "Av") {
-			return true
-		}
-	}
-	return false
+	flush()
+	return words
 }
 
 // userShell is su or runuser before the script of its -c.
