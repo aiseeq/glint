@@ -257,6 +257,16 @@ func load(list proposals) part { return part{into: &list} }`,
 	}
 }
 
+// A model of a table read as JSON: the columns of its tags need no query.
+func TestResponseFieldNeverSetTableModelListAddressInAny(t *testing.T) {
+	assert.Empty(t, responseFieldNeverSetLines(t, partsSource(`type Product struct {
+	ID        int  `+"`json:\"id\" db:\"product_id\"`"+`
+	Available bool `+"`json:\"available\" db:\"-\"`"+`
+}
+
+func load(products [2]Product, list []Proposal) []part { return []part{{"/a", &products}, {"/b", &list}} }`)))
+}
+
 func TestResponseFieldNeverSetSentInAny(t *testing.T) {
 	for name, body := range map[string]string{
 		"address of one struct": `func send(p Proposal) part { return part{into: &p} }`,

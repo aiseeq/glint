@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -34,13 +35,14 @@ func init() {
 // Every response carries the zero value, and the screen shows zero
 // withdrawals or a blank client number - with no error anywhere. A struct a
 // decoder fills (json.Unmarshal), itself or inside a generic function it is
-// put in for, is input and left alone. For a struct handed
+// put in for, is input and left alone; so is the element of a list whose
+// address is put into an any (a table of calls with the destination of each).
+// For a struct handed
 // by pointer to an interface parameter or a generic one (sqlx Select/Get,
 // Scan, a copier, jwt claims, a decode[T] helper), a
 // field with a db tag counts as set when some string of the code names the
 // column or some query selects every column, and a field without one counts
-// as set; so does the element of a list whose address is put into an any (a
-// table of calls with the destination of each). A struct converted from
+// as set. A struct converted from
 // another struct (View(src)) is filled by the conversion. Input types - a
 // …Request, …Filter, …Params, …Claims, …Config - are left to unused-field and
 // unused-config-field. never-assigned-field
@@ -77,8 +79,7 @@ type fillSources struct {
 	// converted holds the structs a conversion from another struct builds.
 	converted map[*types.Named]bool
 	// reflected holds the structs handed by pointer to an interface parameter
-	// or to a generic one, and the elements of a list whose address is put into
-	// an any.
+	// or to a generic one.
 	reflected map[*types.Named]bool
 	// words holds the identifier-shaped words of the code's string constants:
 	// the columns and aliases its queries name.
@@ -91,7 +92,8 @@ type fillSources struct {
 	// throughSubfield holds the struct-valued fields filled through their own
 	// fields (s.Dates.Start = first fills s.Dates).
 	throughSubfield map[token.Pos]bool
-	// decoded holds the structs a generic function decodes from JSON.
+	// decoded holds the structs a generic function decodes from JSON and the
+	// elements of a list whose address is put into an any.
 	decoded map[*types.Named]bool
 }
 
@@ -218,6 +220,7 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 		selectAllVars:   make(map[*types.Var]bool),
 		words:           make(map[string]bool),
 		throughSubfield: make(map[token.Pos]bool),
+		decoded:         make(map[*types.Named]bool),
 	}
 	generic := genericJSON{ctx: ctx, putIn: make(map[*types.TypeParam][]types.Type)}
 	for _, pkg := range ctx.Packages {
@@ -266,7 +269,7 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 			})
 		}
 	}
-	sources.decoded = generic.structs()
+	maps.Copy(sources.decoded, generic.structs())
 	if ctx.MultipleModules() {
 		addSourceTypes(ctx, sources.converted, sources.reflected, sources.allColumns, sources.decoded)
 	}
@@ -397,7 +400,7 @@ func (s fillSources) listAddress(destination types.Type, value ast.Expr, info *t
 	}
 	switch elements := list.Underlying().(type) {
 	case *types.Slice, *types.Array, *types.Map:
-		addReachableStructs(s.reflected, elements)
+		addReachableStructs(s.decoded, elements)
 	}
 }
 
