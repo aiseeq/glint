@@ -159,15 +159,7 @@ func (r *SQLConceptTableOwnerRule) AnalyzeFile(ctx *core.FileContext) []*core.Vi
 		conjuncts := sqlschema.Conjuncts(sql)
 		inLists := sqlschema.InLists(sql)
 		for _, concept := range r.concepts {
-			conceptAliases := make(map[int]map[string]bool)
-			for _, sibling := range reads {
-				if conceptTableMatches(concept.table, sibling.Table) {
-					if conceptAliases[sibling.ScopeOffset] == nil {
-						conceptAliases[sibling.ScopeOffset] = make(map[string]bool)
-					}
-					conceptAliases[sibling.ScopeOffset][sibling.Alias] = true
-				}
-			}
+			conceptAliases := conceptReadAliases(reads, concept.table)
 			for _, read := range reads {
 				if !conceptTableMatches(concept.table, read.Table) || isConceptOwner(ctx.RelPath, concept.files) {
 					continue
@@ -192,6 +184,22 @@ func (r *SQLConceptTableOwnerRule) AnalyzeFile(ctx *core.FileContext) []*core.Vi
 		}
 	}
 	return violations
+}
+
+func conceptReadAliases(reads []sqlschema.TableRead, table string) map[int]map[string]bool {
+	aliases := make(map[int]map[string]bool)
+	for _, read := range reads {
+		if !conceptTableMatches(table, read.Table) {
+			continue
+		}
+		scopeAliases := aliases[read.ScopeOffset]
+		if scopeAliases == nil {
+			scopeAliases = make(map[string]bool)
+			aliases[read.ScopeOffset] = scopeAliases
+		}
+		scopeAliases[read.Alias] = true
+	}
+	return aliases
 }
 
 func conceptTableMatches(configured, actual string) bool {

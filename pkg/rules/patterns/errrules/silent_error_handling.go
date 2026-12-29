@@ -230,10 +230,9 @@ func (r *SilentErrorHandlingRule) bodyReturnsFalse(body *ast.BlockStmt) bool {
 	for _, stmt := range body.List {
 		if retStmt, ok := stmt.(*ast.ReturnStmt); ok {
 			for _, result := range retStmt.Results {
-				if ident, ok := result.(*ast.Ident); ok {
-					if ident.Name == "false" {
-						return true
-					}
+				ident, ok := result.(*ast.Ident)
+				if ok && ident.Name == "false" {
+					return true
 				}
 			}
 		}
@@ -251,10 +250,9 @@ func (r *SilentErrorHandlingRule) bodyReturnsBool(body *ast.BlockStmt) bool {
 	for _, stmt := range body.List {
 		if retStmt, ok := stmt.(*ast.ReturnStmt); ok {
 			for _, result := range retStmt.Results {
-				if ident, ok := result.(*ast.Ident); ok {
-					if ident.Name == "true" || ident.Name == "false" {
-						return true
-					}
+				ident, ok := result.(*ast.Ident)
+				if ok && (ident.Name == "true" || ident.Name == "false") {
+					return true
 				}
 			}
 		}

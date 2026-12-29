@@ -109,15 +109,20 @@ func collectGoStringValues(values map[string]string, files []*core.FileContext) 
 				if !ok {
 					continue
 				}
-				for i, name := range spec.Names {
-					if i >= len(spec.Values) {
-						continue
-					}
-					if value, ok := constString(spec.Values[i], values); ok {
-						values[name.Name] = value
-					}
-				}
+				collectGoStringValueSpec(values, spec)
 			}
+		}
+	}
+}
+
+func collectGoStringValueSpec(values map[string]string, spec *ast.ValueSpec) {
+	for i, name := range spec.Names {
+		if i >= len(spec.Values) {
+			continue
+		}
+		value, ok := constString(spec.Values[i], values)
+		if ok {
+			values[name.Name] = value
 		}
 	}
 }
@@ -201,21 +206,31 @@ func returnedSQLStringsWithContext(fn *ast.FuncDecl, values, args map[string]str
 	locals := make(map[string]string)
 	maps.Copy(locals, args)
 	if fn.Type.Params != nil {
-		for _, field := range fn.Type.Params.List {
-			if ident, ok := field.Type.(*ast.Ident); ok && ident.Name == "string" {
-				for _, name := range field.Names {
-					if _, exists := locals[name.Name]; !exists && context != nil {
-						locals[name.Name] = ""
-					}
-				}
-			}
-		}
+		addUnknownStringParams(locals, fn.Type.Params.List, context)
 	}
 	var results []returnedSQLString
 	for _, stmt := range fn.Body.List {
 		inspectSQLStringStatement(stmt, locals, values, &results, context)
 	}
 	return results
+}
+
+func addUnknownStringParams(locals map[string]string, fields []*ast.Field, context *sqlStringContext) {
+	if context == nil {
+		return
+	}
+	for _, field := range fields {
+		ident, ok := field.Type.(*ast.Ident)
+		if !ok || ident.Name != "string" {
+			continue
+		}
+		for _, name := range field.Names {
+			if _, exists := locals[name.Name]; exists {
+				continue
+			}
+			locals[name.Name] = ""
+		}
+	}
 }
 
 func inspectSQLStringStatement(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {

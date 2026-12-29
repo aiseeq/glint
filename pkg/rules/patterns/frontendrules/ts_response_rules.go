@@ -212,12 +212,7 @@ func checkFormNumberPayload(r *tsRule, ctx *core.FileContext, f patternkit.JsFla
 	for open := strings.IndexByte(f.Code, '{'); open >= 0; {
 		if callArgumentObject(f, brackets, open) {
 			if end, ok := f.Closing(open); ok {
-				for _, item := range f.Items(open, end) {
-					text := f.Code[item.Start:item.End]
-					if payloadNumberProperty.MatchString(text) && !hasFallback(f, item) {
-						report(item.Start + len(text) - len(strings.TrimLeft(text, " \t\n")))
-					}
-				}
+				checkFormNumberItems(f, open, end, report)
 			}
 		}
 		next := strings.IndexByte(f.Code[open+1:], '{')
@@ -238,6 +233,16 @@ func checkFormNumberPayload(r *tsRule, ctx *core.FileContext, f patternkit.JsFla
 		}
 	}
 	return out
+}
+
+func checkFormNumberItems(f patternkit.JsFlat, open, end int, report func(int)) {
+	for _, item := range f.Items(open, end) {
+		text := f.Code[item.Start:item.End]
+		if !payloadNumberProperty.MatchString(text) || hasFallback(f, item) {
+			continue
+		}
+		report(item.Start + len(text) - len(strings.TrimLeft(text, " \t\n")))
+	}
 }
 
 var awaitedCallee = regexp.MustCompile(`\bawait\s+[\w$.?]+\s*$`)

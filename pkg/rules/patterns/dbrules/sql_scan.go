@@ -454,11 +454,7 @@ func sqlxFields(st *types.Struct) map[string]*types.Var {
 		}
 		if field.Embedded() && tag == "" {
 			if inner, ok := patternkit.DerefStruct(field.Type()); ok {
-				for name, innerField := range sqlxFields(inner) {
-					if _, taken := fields[name]; !taken {
-						fields[name] = innerField
-					}
-				}
+				mergeEmbeddedSQLXFields(fields, sqlxFields(inner))
 				continue
 			}
 		}
@@ -469,6 +465,15 @@ func sqlxFields(st *types.Struct) map[string]*types.Var {
 		fields[name] = field
 	}
 	return fields
+}
+
+func mergeEmbeddedSQLXFields(fields, embedded map[string]*types.Var) {
+	for name, field := range embedded {
+		if _, exists := fields[name]; exists {
+			continue
+		}
+		fields[name] = field
+	}
 }
 
 // customNameMapper reports a project that sets how sqlx maps columns to

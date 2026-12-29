@@ -169,15 +169,15 @@ func methodBodyBrace(f patternkit.JsFlat, closeParen int) (int, bool) {
 		case '{':
 			if depth == 0 {
 				// A brace right after ':' opens an object return type.
-				if strings.HasSuffix(strings.TrimSpace(f.Code[closeParen+1:i]), ":") {
-					end, ok := f.Closing(i)
-					if !ok {
-						return 0, false
-					}
-					i = end
-					continue
+				if !strings.HasSuffix(strings.TrimSpace(f.Code[closeParen+1:i]), ":") {
+					return i, true
 				}
-				return i, true
+				end, ok := f.Closing(i)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
 			}
 		}
 	}

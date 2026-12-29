@@ -669,16 +669,7 @@ func tsObjectLiteralKeyIndex(code, text string) map[string]bool {
 		if tsObjectLiteralOpen(code, open) {
 			if close, ok := flat.Closing(open); ok {
 				body := text[open+1 : close]
-				for _, match := range tsObjectKey.FindAllStringSubmatch(body, -1) {
-					key := match[1]
-					if key == "" {
-						key = match[2]
-					}
-					keys[key] = true
-				}
-				for _, shorthand := range tsObjectShorthandKey.FindAllStringSubmatch(body, -1) {
-					keys[shorthand[1]] = true
-				}
+				addTSObjectLiteralKeys(keys, body)
 			}
 		}
 		next := strings.IndexByte(code[open+1:], '{')
@@ -688,6 +679,19 @@ func tsObjectLiteralKeyIndex(code, text string) map[string]bool {
 		open += next + 1
 	}
 	return keys
+}
+
+func addTSObjectLiteralKeys(keys map[string]bool, body string) {
+	for _, match := range tsObjectKey.FindAllStringSubmatch(body, -1) {
+		key := match[1]
+		if key == "" {
+			key = match[2]
+		}
+		keys[key] = true
+	}
+	for _, shorthand := range tsObjectShorthandKey.FindAllStringSubmatch(body, -1) {
+		keys[shorthand[1]] = true
+	}
 }
 
 func tsObjectLiteralOpen(code string, open int) bool {

@@ -869,11 +869,8 @@ func newFormattingIndex(f patternkit.JsFlat, functions *patternkit.JsFunctions) 
 				functionNameIndex++
 			}
 			if functionNameIndex < len(functionNames) && functionNames[functionNameIndex][0] < pos {
-				if fn, ok := functions.AtBrace(pos); ok {
-					name := strings.ToLower(fn.Name)
-					if strings.HasPrefix(name, "format") || strings.HasPrefix(name, "money") {
-						functionBraces = append(functionBraces, pos)
-					}
+				if fn, ok := functions.AtBrace(pos); ok && isFormattingFunction(fn.Name) {
+					functionBraces = append(functionBraces, pos)
 				}
 			}
 			if len(parenStack) == 0 {
@@ -927,6 +924,11 @@ func newFormattingIndex(f patternkit.JsFlat, functions *patternkit.JsFunctions) 
 	index.functionMaxEnds = rangePrefixMaxEnds(index.functions)
 	index.callMaxEnds = rangePrefixMaxEnds(index.calls)
 	return index
+}
+
+func isFormattingFunction(name string) bool {
+	name = strings.ToLower(name)
+	return strings.HasPrefix(name, "format") || strings.HasPrefix(name, "money")
 }
 
 func rangePrefixMaxEnds(ranges []formattingRange) []int {

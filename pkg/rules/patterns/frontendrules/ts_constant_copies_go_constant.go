@@ -66,13 +66,19 @@ func (r *TSConstantCopiesGoConstantRule) UseProjectFiles(files []*core.FileConte
 					continue
 				}
 				for i, name := range valueSpec.Names {
-					if value, ok := goNumericValue(valueSpec.Values[i]); ok && !smallBusinessConstant(value) {
-						r.goConstants = append(r.goConstants, goNumericConstant{name: name.Name, value: value})
-					}
+					r.addGoNumericConstant(name, valueSpec.Values[i])
 				}
 			}
 		}
 	}
+}
+
+func (r *TSConstantCopiesGoConstantRule) addGoNumericConstant(name *ast.Ident, expr ast.Expr) {
+	value, ok := goNumericValue(expr)
+	if !ok || smallBusinessConstant(value) {
+		return
+	}
+	r.goConstants = append(r.goConstants, goNumericConstant{name: name.Name, value: value})
 }
 
 func goNumericValue(expr ast.Expr) (float64, bool) {

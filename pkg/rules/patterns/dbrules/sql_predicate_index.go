@@ -39,25 +39,35 @@ func collectSQLPredicateIndex(files []*core.FileContext, values map[string]strin
 				if !predicateName.MatchString(x.Name.Name) || x.Body == nil {
 					continue
 				}
-				for _, returned := range returnedSQLStrings(x, values) {
-					if returned.node != nil && returned.expression != "" && returned.predicateSource {
-						value := formatVerb.ReplaceAllLiteralString(returned.expression, "$9")
-						addPredicateIndex(index, x.Name.Name, ctx, returned.node, value, true)
-					}
-				}
+				indexReturnedPredicateSources(index, x.Name.Name, ctx, returnedSQLStrings(x, values))
 				context := &sqlStringContext{functions: functions, seen: map[string]bool{x.Name.Name: true}}
-				for _, returned := range returnedSQLStringsWithContext(x, values, nil, context) {
-					if returned.node != nil && returned.expression != "" {
-						value := normalizeSQLPredicateSource(returned.expression)
-						addPredicateIndex(index, x.Name.Name, ctx, returned.node, value, false)
-					}
-				}
+				indexContextPredicateSources(index, x.Name.Name, ctx, returnedSQLStringsWithContext(x, values, nil, context))
 			case *ast.GenDecl:
 				indexSQLPredicateValueDecl(index, ctx, x, values)
 			}
 		}
 	}
 	return index
+}
+
+func indexReturnedPredicateSources(index map[string][]predicateConstant, name string, ctx *core.FileContext, returnedSQL []returnedSQLString) {
+	for _, returned := range returnedSQL {
+		if returned.node == nil || returned.expression == "" || !returned.predicateSource {
+			continue
+		}
+		value := formatVerb.ReplaceAllLiteralString(returned.expression, "$9")
+		addPredicateIndex(index, name, ctx, returned.node, value, true)
+	}
+}
+
+func indexContextPredicateSources(index map[string][]predicateConstant, name string, ctx *core.FileContext, returnedSQL []returnedSQLString) {
+	for _, returned := range returnedSQL {
+		if returned.node == nil || returned.expression == "" {
+			continue
+		}
+		value := normalizeSQLPredicateSource(returned.expression)
+		addPredicateIndex(index, name, ctx, returned.node, value, false)
+	}
 }
 
 func normalizeSQLPredicateSource(value string) string {

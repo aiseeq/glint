@@ -288,12 +288,7 @@ func (r *SQLDeleteReferencedWithoutKeyRule) AnalyzeFile(ctx *core.FileContext) [
 		literals := patternkit.SqlLiterals(fn.Body)
 		for _, literal := range literals {
 			for _, del := range sqlschema.Deletes(literal.Text) {
-				var dangling []string
-				for _, ref := range schema.UnkeyedReferences(del.Table) {
-					if !mentionsTable(literals, ref.Table) {
-						dangling = append(dangling, ref.Table+"."+ref.Column)
-					}
-				}
+				dangling := danglingReferences(literals, schema.UnkeyedReferences(del.Table))
 				if len(dangling) == 0 {
 					continue
 				}
@@ -308,6 +303,17 @@ func (r *SQLDeleteReferencedWithoutKeyRule) AnalyzeFile(ctx *core.FileContext) [
 		}
 	}
 	return violations
+}
+
+func danglingReferences(literals []patternkit.SqlLiteral, refs []sqlschema.Reference) []string {
+	var dangling []string
+	for _, ref := range refs {
+		if mentionsTable(literals, ref.Table) {
+			continue
+		}
+		dangling = append(dangling, ref.Table+"."+ref.Column)
+	}
+	return dangling
 }
 
 // mentionsTable reports SQL text of the literals naming the table as a word.

@@ -1232,10 +1232,7 @@ func tscFingerprintChangesWithRefresh(fingerprint tscStatFingerprint, tscPaths [
 					stale = true
 				} else {
 					current.Hash = saved.Hash
-					if !filesCopied {
-						refreshed.Files = append([]tscFileStat(nil), fingerprint.Files...)
-						filesCopied = true
-					}
+					copyTscFilesForRefresh(&refreshed, fingerprint.Files, &filesCopied)
 					refreshed.Files[i] = current
 					changed = true
 				}
@@ -1282,6 +1279,14 @@ func tscFingerprintChangesWithRefresh(fingerprint tscStatFingerprint, tscPaths [
 		changed = true
 	}
 	return stale, reuse, compilerChanged, configChanged, refreshed, changed
+}
+
+func copyTscFilesForRefresh(refreshed *tscStatFingerprint, files []tscFileStat, copied *bool) {
+	if *copied {
+		return
+	}
+	refreshed.Files = append([]tscFileStat(nil), files...)
+	*copied = true
 }
 
 // tscDirVerdict is how a saved directory stamp compares with the directory now.

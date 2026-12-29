@@ -119,15 +119,22 @@ func loggedBeforeExpectedBranch(info *types.Info, stmts []ast.Stmt, errVar *type
 					return logged
 				}
 			case *ast.SwitchStmt:
-				for _, clause := range switchClauses(branch) {
-					if patternkit.MentionsVar(info, clause, errVar) && caseMatchesExpectedOutcome(clause) && hasClientStatus(info, clause) {
-						return logged
-					}
+				if expectedLoggedSwitch(info, branch, errVar) {
+					return logged
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func expectedLoggedSwitch(info *types.Info, branch *ast.SwitchStmt, errVar *types.Var) bool {
+	for _, clause := range switchClauses(branch) {
+		if patternkit.MentionsVar(info, clause, errVar) && caseMatchesExpectedOutcome(clause) && hasClientStatus(info, clause) {
+			return true
+		}
+	}
+	return false
 }
 
 // switchClauses returns the clauses of a switch statement.

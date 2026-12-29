@@ -123,12 +123,7 @@ func queryFedParams(ctx *core.GoProjectContext) map[queryFedParam]bool {
 					continue
 				}
 				caller, _ := info.Defs[fn.Name].(*types.Func)
-				params := make(map[types.Object]int)
-				for i, p := range patternkit.ParamObjects(patternkit.TypedFuncDecl{Decl: fn, Info: info}) {
-					if p != nil {
-						params[p] = i
-					}
-				}
+				params := queryParameterIndexes(fn, info)
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
 					if !ok {
@@ -164,6 +159,16 @@ func queryFedParams(ctx *core.GoProjectContext) map[queryFedParam]bool {
 		}
 	}
 	return fed
+}
+
+func queryParameterIndexes(fn *ast.FuncDecl, info *types.Info) map[types.Object]int {
+	params := make(map[types.Object]int)
+	for i, param := range patternkit.ParamObjects(patternkit.TypedFuncDecl{Decl: fn, Info: info}) {
+		if param != nil {
+			params[param] = i
+		}
+	}
+	return params
 }
 
 // isQueryGet reports X.Get(...) on a url.Values: r.URL.Query().Get("period").

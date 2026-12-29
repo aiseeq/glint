@@ -222,14 +222,8 @@ func returnCarriesCheckedError(fn patternkit.TypedFunc, check *ast.IfStmt, ret *
 	}
 	// For IsSuccess results, the result value is the checked failure carrier.
 	if errIdent == nil {
-		if unary, ok := ast.Unparen(check.Cond).(*ast.UnaryExpr); ok {
-			if call, ok := ast.Unparen(unary.X).(*ast.CallExpr); ok {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-					if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok && fn.Info.Uses[id] != nil {
-						tainted[fn.Info.Uses[id]] = true
-					}
-				}
-			}
+		if obj := checkedSuccessReceiver(fn, check.Cond); obj != nil {
+			tainted[obj] = true
 		}
 	}
 	containsTainted := func(expr ast.Expr) bool {
@@ -260,6 +254,26 @@ func returnCarriesCheckedError(fn patternkit.TypedFunc, check *ast.IfStmt, ret *
 		return true
 	})
 	return containsTainted(result)
+}
+
+func checkedSuccessReceiver(fn patternkit.TypedFunc, cond ast.Expr) types.Object {
+	unary, ok := ast.Unparen(cond).(*ast.UnaryExpr)
+	if !ok {
+		return nil
+	}
+	call, ok := ast.Unparen(unary.X).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	id, ok := ast.Unparen(sel.X).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	return fn.Info.Uses[id]
 }
 
 // strictNotFoundReturn accepts only an explicit sentinel or a fresh not-found

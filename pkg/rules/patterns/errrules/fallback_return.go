@@ -601,12 +601,8 @@ func firstReadBeforeAssign(stmts []ast.Stmt, names map[string]bool) string {
 				if readsRight {
 					return name
 				}
-				for _, lhs := range assign.Lhs {
-					if ident, ok := lhs.(*ast.Ident); ok && ident.Name == name {
-						delete(live, name)
-					} else if readsIdentOutsideLoggers(lhs, name) {
-						return name
-					}
+				if assignmentReadsName(assign, name, live) {
+					return name
 				}
 				continue
 			}
@@ -619,6 +615,19 @@ func firstReadBeforeAssign(stmts []ast.Stmt, names map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+func assignmentReadsName(assign *ast.AssignStmt, name string, live map[string]bool) bool {
+	for _, lhs := range assign.Lhs {
+		if ident, ok := lhs.(*ast.Ident); ok && ident.Name == name {
+			delete(live, name)
+			continue
+		}
+		if readsIdentOutsideLoggers(lhs, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // checksOutcome reports a condition that tests the value for what a failed
@@ -786,12 +795,7 @@ func failedCallResultsForContext(ctx *core.FileContext, stmt ast.Stmt) (map[stri
 		}
 		if tuple, ok := callType.(*types.Tuple); ok && tuple.Len() == len(assign.Lhs) && patternkit.IsErrorType(tuple.At(tuple.Len()-1).Type()) {
 			if ident, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident); ok && ident.Name != "_" {
-				results := make(map[string]bool, len(assign.Lhs)-1)
-				for _, lhs := range assign.Lhs[:len(assign.Lhs)-1] {
-					if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
-						results[id.Name] = true
-					}
-				}
+				results := assignedNames(assign.Lhs[:len(assign.Lhs)-1])
 				return results, ident.Name
 			}
 		}
@@ -801,13 +805,20 @@ func failedCallResultsForContext(ctx *core.FileContext, stmt ast.Stmt) (map[stri
 	if !ok || ident.Name == "_" || (!patternkit.IsErrorVarName(ident.Name) && ident.Name != "e") {
 		return nil, ""
 	}
-	results := make(map[string]bool, len(assign.Lhs)-1)
-	for _, lhs := range assign.Lhs[:len(assign.Lhs)-1] {
-		if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
-			results[id.Name] = true
-		}
-	}
+	results := assignedNames(assign.Lhs[:len(assign.Lhs)-1])
 	return results, ident.Name
+}
+
+func assignedNames(lhsList []ast.Expr) map[string]bool {
+	results := make(map[string]bool, len(lhsList))
+	for _, lhs := range lhsList {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		results[id.Name] = true
+	}
+	return results
 }
 
 // errorNilSuccessCheckName identifies the error variable tested equal to nil.
@@ -1621,19 +1632,6 @@ func (r *FallbackReturnRule) isFallbackReturn(expr ast.Expr) bool {
 		for _, prefix := range fallbackPrefixes {
 			if strings.HasPrefix(nameLower, prefix) {
 				return true
-			}
-		}
-
-		// Check for *Provider, *Service etc with fallback prefix
-		fallbackSuffixes := []string{"provider", "service", "client", "handler"}
-		for _, suffix := range fallbackSuffixes {
-			if strings.HasSuffix(nameLower, suffix) {
-				// Only flag if also has fallback-indicating prefix
-				for _, prefix := range fallbackPrefixes {
-					if strings.HasPrefix(nameLower, prefix) {
-						return true
-					}
-				}
 			}
 		}
 

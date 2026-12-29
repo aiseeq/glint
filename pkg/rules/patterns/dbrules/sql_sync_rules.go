@@ -74,13 +74,18 @@ func (r *SQLChildRowsIncludeVoidedParentRule) UseProjectFiles(files []*core.File
 		}
 		for _, literal := range sqlFragments(ctx.GoAST) {
 			for _, exclusion := range schema.StatusExclusions(literal.Text) {
-				for _, value := range exclusion.Values {
-					if !slices.Contains(r.voided[exclusion.Table], value) {
-						r.voided[exclusion.Table] = append(r.voided[exclusion.Table], value)
-					}
-				}
+				addUniqueStatuses(r.voided, exclusion.Table, exclusion.Values)
 			}
 		}
+	}
+}
+
+func addUniqueStatuses(statuses map[string][]string, table string, values []string) {
+	for _, value := range values {
+		if slices.Contains(statuses[table], value) {
+			continue
+		}
+		statuses[table] = append(statuses[table], value)
 	}
 }
 
