@@ -77,7 +77,8 @@ func (g *genericJSON) structs() map[*types.Named]bool {
 
 // jsonReach returns the named structs and the type parameters JSON fills in a
 // value of the type: through pointers, slices, maps and fields, but not
-// through an unexported field that is not embedded nor one tagged json:"-".
+// through an unexported field that is not embedded nor one tagged json:"-". It
+// stops at a named slice or map, as addReachableStructs does for a direct call.
 func jsonReach(t types.Type) (structs []*types.Named, params []*types.TypeParam) {
 	seen := make(map[types.Type]bool)
 	var walk func(types.Type)
@@ -93,8 +94,8 @@ func jsonReach(t types.Type) (structs []*types.Named, params []*types.TypeParam)
 		case *types.Named:
 			if _, ok := typ.Underlying().(*types.Struct); ok {
 				structs = append(structs, typ)
+				walk(typ.Underlying())
 			}
-			walk(typ.Underlying())
 		case *types.Struct:
 			for i := range typ.NumFields() {
 				field := typ.Field(i)

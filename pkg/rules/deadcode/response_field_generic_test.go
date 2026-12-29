@@ -104,8 +104,9 @@ func Order(body []byte) string {
 }
 
 // A struct the program only sends is still a finding when a generic function
-// sends it, when it fills a field JSON leaves alone, and when its type has a
-// method that decodes but only the one that encodes is called.
+// sends it, when it fills a field JSON leaves alone, when it lies behind a named
+// slice, as with a direct call of the decoder, and when its type has a method
+// that decodes but only the one that encodes is called.
 func TestResponseFieldNeverSetGenericSentOnly(t *testing.T) {
 	const web = `package web
 
@@ -136,6 +137,27 @@ func Use(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	return client.Send(reply{ID: got.Data})
+}
+`,
+		"behind a named slice whose elements decode themselves": `
+type reference struct {
+	ID       int
+	Resolved reply
+}
+
+func (r *reference) UnmarshalJSON(body []byte) (err error) {
+	r.ID, err = client.Call[int](body)
+	return err
+}
+
+type references []reference
+
+func Use(body []byte) ([]byte, error) {
+	got, err := client.Call[references](body)
+	if err != nil {
+		return nil, err
+	}
+	return client.Send(reply{ID: got[0].ID})
 }
 `,
 		"another method decodes": `
