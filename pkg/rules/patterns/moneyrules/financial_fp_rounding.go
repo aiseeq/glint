@@ -116,11 +116,8 @@ func (r *FinancialFPRoundingRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		if isTSJS {
 			if calls := r.roundedMoneyCalls(line, r.jsRoundCall); len(calls) > 0 {
 				message := "Math.floor(money * pct)/100 — FP shimmer can drop a cent; add epsilon or use toFixed"
-				for _, call := range calls {
-					if call.factor == "100" {
-						message = "Math.floor(money * 100)/100 — IEEE-754 shimmer drops cents; use Math.round(v*100)/100 or v.toFixed(2)"
-						break
-					}
+				if hasRoundingFactor(calls, "100") {
+					message = "Math.floor(money * 100)/100 — IEEE-754 shimmer drops cents; use Math.round(v*100)/100 or v.toFixed(2)"
 				}
 				violations = append(violations, r.violation(ctx, i+1, line, message))
 				continue
@@ -138,6 +135,15 @@ func (r *FinancialFPRoundingRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		}
 	}
 	return violations
+}
+
+func hasRoundingFactor(calls []roundedMoney, factor string) bool {
+	for _, call := range calls {
+		if call.factor == factor {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *FinancialFPRoundingRule) shouldSkip(ctx *core.FileContext) bool {

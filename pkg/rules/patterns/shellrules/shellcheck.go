@@ -347,14 +347,9 @@ func followedName(word *syntax.Word) string {
 					name.WriteString(unescapeLit(p.Value))
 				}
 			case *syntax.SglQuoted:
-				text := p.Value
-				if p.Dollar {
-					var err error
-					// expand.Literal fails only on a parameter, command or
-					// arithmetic expansion, and $'…' holds none.
-					if text, err = expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}}); err != nil { //nolint:error-masking,silent-error-handling -- see above
-						return ""
-					}
+				text, ok := followedSingleQuoted(p)
+				if !ok {
+					return ""
 				}
 				name.WriteString(text)
 			default:
@@ -372,6 +367,16 @@ func followedName(word *syntax.Word) string {
 		return ""
 	}
 	return "." + name.String()
+}
+
+func followedSingleQuoted(p *syntax.SglQuoted) (string, bool) {
+	if !p.Dollar {
+		return p.Value, true
+	}
+	// expand.Literal fails only on a parameter, command or arithmetic
+	// expansion, and $'…' holds none.
+	text, err := expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}})
+	return text, err == nil
 }
 
 // shellcheckConfig returns the content of the rc file shellcheck reads for the

@@ -409,6 +409,35 @@ func expressionUsesOSGetenv(root ast.Node, info *types.Info) bool {
 	return found
 }
 
+func addGlobalLiveMethods(globals map[string]map[string]string, entries map[string]liveEntry, values *ast.ValueSpec) {
+	for i, name := range values.Names {
+		if i >= len(values.Values) {
+			continue
+		}
+		call, ok := values.Values[i].(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		id, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		entry, ok := entries[id.Name]
+		if !ok || len(entry.liveMethods) == 0 {
+			continue
+		}
+		globals[name.Name] = liveMethodAddresses(entry)
+	}
+}
+
+func liveMethodAddresses(entry liveEntry) map[string]string {
+	methods := make(map[string]string, len(entry.liveMethods))
+	for method := range entry.liveMethods {
+		methods[method] = entry.address
+	}
+	return methods
+}
+
 func packageGlobalLiveMethods(pkg *core.GoPackageContext, entries map[string]liveEntry) map[string]map[string]string {
 	globals := map[string]map[string]string{}
 	if pkg == nil || pkg.Package == nil {
@@ -428,28 +457,7 @@ func packageGlobalLiveMethods(pkg *core.GoPackageContext, entries map[string]liv
 				if !ok {
 					continue
 				}
-				for i, name := range values.Names {
-					if i >= len(values.Values) {
-						continue
-					}
-					call, ok := values.Values[i].(*ast.CallExpr)
-					if !ok {
-						continue
-					}
-					id, ok := call.Fun.(*ast.Ident)
-					if !ok {
-						continue
-					}
-					entry, ok := entries[id.Name]
-					if !ok || len(entry.liveMethods) == 0 {
-						continue
-					}
-					methods := map[string]string{}
-					for method := range entry.liveMethods {
-						methods[method] = entry.address
-					}
-					globals[name.Name] = methods
-				}
+				addGlobalLiveMethods(globals, entries, values)
 			}
 		}
 	}
@@ -1009,11 +1017,7 @@ func (r *TestExternalServiceRule) inPackageCalls(
 				global, isGlobal := sel.X.(*ast.Ident)
 				if isGlobal {
 					if host, isLive := own.globalMethods[global.Name][sel.Sel.Name]; isLive {
-						if host == "" {
-							host = own.evidence
-						} else {
-							host = "ходит в " + host
-						}
+						host = liveCallHost(host, own.evidence)
 						pos := file.PositionFor(call)
 						v := r.CreateViolation(file.RelPath, pos.Line, fmt.Sprintf(
 							"Тест %s вызывает %s.%s из своего же пакета — пакет %s. Тест не проверяет чужой код и не должен менять внешний мир",
@@ -1074,6 +1078,13 @@ func (r *TestExternalServiceRule) inPackageCalls(
 		return true
 	})
 	return violations
+}
+
+func liveCallHost(host, evidence string) string {
+	if host == "" {
+		return evidence
+	}
+	return "ходит в " + host
 }
 
 // credentialGates reports skips that only check whether a secret is configured,

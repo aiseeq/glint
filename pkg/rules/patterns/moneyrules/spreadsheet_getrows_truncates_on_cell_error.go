@@ -168,11 +168,7 @@ func checkedExcelizeErrorCall(info *types.Info, function ast.Node, methodName st
 		case *ast.IfStmt:
 			if node.Init != nil {
 				if assign, ok := node.Init.(*ast.AssignStmt); ok && assignsExcelizeMethod(info, assign, methodName) {
-					for _, lhs := range assign.Lhs {
-						if ident, ok := lhs.(*ast.Ident); ok {
-							checked[ident.Name] = true
-						}
-					}
+					markCheckedErrorNames(checked, assign.Lhs)
 					if conditionChecksError(node.Cond, checked) {
 						return false
 					}
@@ -202,6 +198,14 @@ func checkedExcelizeErrorCall(info *types.Info, function ast.Node, methodName st
 		}
 	}
 	return false
+}
+
+func markCheckedErrorNames(checked map[string]bool, lhs []ast.Expr) {
+	for _, expr := range lhs {
+		if ident, ok := expr.(*ast.Ident); ok {
+			checked[ident.Name] = true
+		}
+	}
 }
 
 func assignsExcelizeMethod(info *types.Info, assign *ast.AssignStmt, methodName string) bool {

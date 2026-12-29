@@ -438,9 +438,7 @@ func clockCarriers(s scope, bound map[string]bool, fixed map[string]map[int]bool
 			if len(n.Rhs) == 1 && len(n.Lhs) > 1 {
 				if call, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
 					if id, isIdent := ast.Unparen(call.Fun).(*ast.Ident); isIdent && len(fixed[id.Name]) > 0 {
-						for _, lhs := range n.Lhs {
-							carriers[rootName(lhs)] = true
-						}
+						markClockCarrierResults(carriers, n.Lhs)
 					}
 				}
 			}
@@ -464,6 +462,12 @@ func clockCarriers(s scope, bound map[string]bool, fixed map[string]map[int]bool
 	delete(carriers, "_")
 	delete(carriers, "")
 	return carriers
+}
+
+func markClockCarrierResults(carriers map[string]bool, lhs []ast.Expr) {
+	for _, expr := range lhs {
+		carriers[rootName(expr)] = true
+	}
 }
 
 // holdsFixedClock reports a value built with the fixed clock: a func literal

@@ -194,14 +194,7 @@ func (r *HandRolledDotenvParserRule) shellKeyReads(src *patternkit.ShellSource) 
 			stripped = strings.Contains(l.Text, "s/^"+key+"=//")
 		}
 		if !stripped && key != "" {
-			if c := captureVar.FindStringSubmatch(l.Text); c != nil {
-				for _, later := range src.Lines[i+1:] {
-					if strings.Contains(later.Text, "${"+c[1]+"#"+key+"=}") {
-						stripped = true
-						break
-					}
-				}
-			}
+			stripped = laterShellLineStrips(src.Lines[i+1:], l.Text, key)
 		}
 		if !stripped {
 			continue
@@ -211,6 +204,20 @@ func (r *HandRolledDotenvParserRule) shellKeyReads(src *patternkit.ShellSource) 
 			"Source the file in a subshell (set -a; . ./.env; printf '%s' \"$KEY\") or use a dotenv parser"))
 	}
 	return out
+}
+
+func laterShellLineStrips(lines []patternkit.ShellLine, text, key string) bool {
+	capture := captureVar.FindStringSubmatch(text)
+	if capture == nil {
+		return false
+	}
+	needle := "${" + capture[1] + "#" + key + "=}"
+	for _, line := range lines {
+		if strings.Contains(line.Text, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReportsOn reports whether this rule can report on this file.

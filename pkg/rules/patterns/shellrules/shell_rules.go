@@ -111,28 +111,7 @@ func checkPipeTailStatus(r *shellRule, src *patternkit.ShellSource) []*core.Viol
 	for _, shellSrc := range shellsOf(src) {
 		if !makePipefail {
 			for _, unit := range shellSrc.Units() {
-				segs := patternkit.Segments(unit.Text)
-				var options *shellOptions
-				for k := 1; k < len(segs); k++ {
-					loc := statusRead.FindStringIndex(segs[k].Text)
-					if loc == nil {
-						continue
-					}
-					prev := segs[k-1]
-					if !pipeFilters[lastPipeCommand(prev.Text)] || pipeStatusMarker.MatchString(prev.Text) {
-						continue
-					}
-					if options == nil {
-						options = unitShellOptions(shellSrc, unit)
-					}
-					if options.pipefailAt(prev.Offset + len(prev.Text) - len(strings.TrimLeft(prev.Text, " \t\n"))) {
-						continue
-					}
-					line := unit.LineAt(segs[k].Offset + loc[0])
-					out = appendReport(out, shellSrc.Report(r, line,
-						"$? read after a pipeline ending in "+lastPipeCommand(prev.Text)+" — without pipefail it is the status of the filter, and a failed command passes",
-						"Run the recipe or script with set -o pipefail (SHELL := bash, .SHELLFLAGS := -eo pipefail -c), or read ${PIPESTATUS[0]} under bash"))
-				}
+				out = append(out, pipeTailUnitFindings(r, shellSrc, unit)...)
 			}
 		}
 		if !makePipefail {
@@ -141,6 +120,34 @@ func checkPipeTailStatus(r *shellRule, src *patternkit.ShellSource) []*core.Viol
 	}
 	out = append(out, recipeCheckPiped(r, src)...)
 	return append(out, newPipeTailFindings(r, src)...)
+}
+
+func pipeTailUnitFindings(r *shellRule, src *patternkit.ShellSource, unit patternkit.ShellLine) []*core.Violation {
+	var out []*core.Violation
+	segs := patternkit.Segments(unit.Text)
+	var options *shellOptions
+	for k := 1; k < len(segs); k++ {
+		loc := statusRead.FindStringIndex(segs[k].Text)
+		if loc == nil {
+			continue
+		}
+		prev := segs[k-1]
+		command := lastPipeCommand(prev.Text)
+		if !pipeFilters[command] || pipeStatusMarker.MatchString(prev.Text) {
+			continue
+		}
+		if options == nil {
+			options = unitShellOptions(src, unit)
+		}
+		if options.pipefailAt(prev.Offset + len(prev.Text) - len(strings.TrimLeft(prev.Text, " \t\n"))) {
+			continue
+		}
+		line := unit.LineAt(segs[k].Offset + loc[0])
+		out = appendReport(out, src.Report(r, line,
+			"$? read after a pipeline ending in "+command+" — without pipefail it is the status of the filter, and a failed command passes",
+			"Run the recipe or script with set -o pipefail (SHELL := bash, .SHELLFLAGS := -eo pipefail -c), or read ${PIPESTATUS[0]} under bash"))
+	}
+	return out
 }
 
 // shellsOf splits a source into the shells that run it: a script or a
@@ -968,11 +975,13 @@ func checkCapturedFunctionOutput(r *shellRule, src *patternkit.ShellSource) []*c
 				text := patternkit.CommandPrefix.ReplaceAllString(seg.Trimmed(), "")
 				callee, _, _ := strings.Cut(text, " ")
 				logger, ok := funcs[callee]
+				var logged []int
 				if ok && patternkit.WritesToStdout(text) && callee != name && patternkit.LogFunctionName.MatchString(callee) && len(captured[callee]) == 0 {
-					for _, line := range src.StdoutWrites(logger) {
-						add(line, callee+" writes to stdout, and "+name+" calls it while a caller captures $("+name+") — the log lines become part of the captured value",
-							"Write log output to stderr: echo ... >&2")
-					}
+					logged = src.StdoutWrites(logger)
+				}
+				for _, line := range logged {
+					add(line, callee+" writes to stdout, and "+name+" calls it while a caller captures $("+name+") — the log lines become part of the captured value",
+						"Write log output to stderr: echo ... >&2")
 				}
 				if strings.Contains(text, "2>&1") && !patternkit.FileRedirect.MatchString(strings.ReplaceAll(text, "2>&1", "")) && !strings.Contains(text, "$(") && !mergesContainerLog(text) {
 					add(l.LineAt(seg.Offset), "A command of "+name+" merges its stderr into stdout while a caller captures $("+name+") — its output becomes part of the captured value",

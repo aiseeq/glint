@@ -70,11 +70,8 @@ func checkJqNullValue(r *shellRule, src *patternkit.ShellSource) []*core.Violati
 				if !strings.HasPrefix(text, "jq ") || !jqRawOutput(text) || !patternkit.WritesToStdout(text) {
 					continue
 				}
-				for _, c := range captures[name] {
-					if usedAsValue(c.scope, c.variable) {
-						report(l.LineAt(seg.Offset), c.variable)
-						break
-					}
+				if variable := jqCaptureUsedAsValue(captures[name]); variable != "" {
+					report(l.LineAt(seg.Offset), variable)
 				}
 			}
 		}
@@ -92,6 +89,15 @@ func checkJqNullValue(r *shellRule, src *patternkit.ShellSource) []*core.Violati
 		}
 	}
 	return out
+}
+
+func jqCaptureUsedAsValue(captures []capture) string {
+	for _, c := range captures {
+		if usedAsValue(c.scope, c.variable) {
+			return c.variable
+		}
+	}
+	return ""
 }
 
 // capture is a variable a command's output is captured into, with the lines

@@ -496,9 +496,7 @@ func flagMapLookups(feeds *flagFeeds, file *core.FileContext) []flagFinding {
 				if index, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok {
 					checked[index] = true
 					if i < len(node.Rhs) {
-						if appended := appendOfSameMapEntry(feeds.info, node.Rhs[i], index); appended != nil {
-							checked[appended] = true
-						}
+						markAppendedFlagMapEntry(checked, feeds.info, node.Rhs[i], index)
 					}
 				}
 			}
@@ -541,4 +539,10 @@ func flagMapLookups(feeds *flagFeeds, file *core.FileContext) []flagFinding {
 		return true
 	})
 	return found
+}
+
+func markAppendedFlagMapEntry(checked map[*ast.IndexExpr]bool, info *types.Info, rhs ast.Expr, lhs *ast.IndexExpr) {
+	if appended := appendOfSameMapEntry(info, rhs, lhs); appended != nil {
+		checked[appended] = true
+	}
 }

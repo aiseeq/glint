@@ -399,21 +399,33 @@ func packageURLs(pkg *core.GoPackageContext, hostOf func(*ast.BasicLit) string) 
 				if !ok {
 					continue
 				}
-				for i, name := range value.Names {
-					if i >= len(value.Values) {
-						break
-					}
-					if !isStringType(pkg.Package.TypesInfo.TypeOf(value.Values[i])) {
-						continue
-					}
-					if host := literalHost(value.Values[i], hostOf); host != "" && pkg.Package.TypesInfo.Defs[name] != nil {
-						urls[pkg.Package.TypesInfo.Defs[name]] = host
-					}
-				}
+				addPackageURLs(urls, pkg.Package.TypesInfo, value, hostOf)
 			}
 		}
 	}
 	return urls
+}
+
+func addPackageURL(urls map[types.Object]string, info *types.Info, name *ast.Ident, value ast.Expr, hostOf func(*ast.BasicLit) string) {
+	if !isStringType(info.TypeOf(value)) {
+		return
+	}
+	host := literalHost(value, hostOf)
+	if host == "" {
+		return
+	}
+	if object := info.Defs[name]; object != nil {
+		urls[object] = host
+	}
+}
+
+func addPackageURLs(urls map[types.Object]string, info *types.Info, values *ast.ValueSpec, hostOf func(*ast.BasicLit) string) {
+	for i, name := range values.Names {
+		if i >= len(values.Values) {
+			break
+		}
+		addPackageURL(urls, info, name, values.Values[i], hostOf)
+	}
 }
 
 func isStringType(typ types.Type) bool {

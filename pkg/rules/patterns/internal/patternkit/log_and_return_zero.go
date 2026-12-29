@@ -126,15 +126,21 @@ func zeroConstant(expr ast.Expr) constant.Value {
 		}
 		return constant.UnaryOp(e.Op, value, 0)
 	case *ast.CallExpr:
-		if len(e.Args) == 1 {
-			if ident, ok := ast.Unparen(e.Fun).(*ast.Ident); ok {
-				if typ, ok := types.Universe.Lookup(ident.Name).(*types.TypeName); ok {
-					if _, ok := typ.Type().Underlying().(*types.Basic); ok {
-						return zeroConstant(e.Args[0])
-					}
-				}
-			}
+		if len(e.Args) != 1 {
+			return nil
 		}
+		ident, ok := ast.Unparen(e.Fun).(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		typ, ok := types.Universe.Lookup(ident.Name).(*types.TypeName)
+		if !ok {
+			return nil
+		}
+		if _, ok := typ.Type().Underlying().(*types.Basic); !ok {
+			return nil
+		}
+		return zeroConstant(e.Args[0])
 	}
 	return nil
 }

@@ -384,12 +384,16 @@ func handlerCounterParams(file *ast.File) map[string]map[int]bool {
 		index := 0
 		for _, field := range fn.Type.Params.List {
 			for _, name := range field.Names {
-				if bumped[name.Name] {
-					if helpers[fn.Name.Name] == nil {
-						helpers[fn.Name.Name] = make(map[int]bool)
-					}
-					helpers[fn.Name.Name][index] = true
+				if !bumped[name.Name] {
+					index++
+					continue
 				}
+				params := helpers[fn.Name.Name]
+				if params == nil {
+					params = make(map[int]bool)
+					helpers[fn.Name.Name] = params
+				}
+				params[index] = true
 				index++
 			}
 			if len(field.Names) == 0 {

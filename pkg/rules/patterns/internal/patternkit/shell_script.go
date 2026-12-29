@@ -509,24 +509,7 @@ func RedirectedCompoundSegments(lines []ShellLine) map[int]map[int]OutputRedirec
 				continue
 			}
 			for _, syntax := range compoundTokens(text) {
-				switch syntax.word {
-				case "if", "while", "until", "for", "select", "case", "{", "(":
-					if compoundCommandPosition(text, syntax.start) {
-						stack = append(stack, compoundFrame{syntax.word, lineIndex, segment.Offset})
-					}
-				case "fi", "done", "esac", "}", ")":
-					// An unquoted ")" is never an argument: it closes a subshell
-					// after its last command too, as in (cd dir && make).
-					if syntax.word != ")" && !compoundCommandPosition(text, syntax.start) || len(stack) == 0 || !compoundCloseMatches(stack[len(stack)-1].kind, syntax.word) {
-						continue
-					}
-
-					state := stdoutRedirectState(text[syntax.end:])
-					if state != OutputUnchanged {
-						markCompoundRange(states, depths, lines, stack[len(stack)-1], lineIndex, segment.Offset, state, len(stack)-1)
-					}
-					stack = stack[:len(stack)-1]
-				}
+				stack = processCompoundToken(text, syntax, lineIndex, segment.Offset, stack, states, depths, lines)
 			}
 		}
 	}
@@ -544,6 +527,30 @@ func RedirectedCompoundSegments(lines []ShellLine) map[int]map[int]OutputRedirec
 		}
 	}
 	return states
+}
+
+func processCompoundToken(text string, syntax compoundToken, lineIndex, segmentOffset int, stack []compoundFrame, states map[int]map[int]OutputRedirectState, depths map[int]map[int]int, lines []ShellLine) []compoundFrame {
+	switch syntax.word {
+	case "if", "while", "until", "for", "select", "case", "{", "(":
+		if compoundCommandPosition(text, syntax.start) {
+			return append(stack, compoundFrame{syntax.word, lineIndex, segmentOffset})
+		}
+	case "fi", "done", "esac", "}", ")":
+		// An unquoted ")" is never an argument: it closes a subshell
+		// after its last command too, as in (cd dir && make).
+		if syntax.word != ")" && !compoundCommandPosition(text, syntax.start) {
+			return stack
+		}
+		if len(stack) == 0 || !compoundCloseMatches(stack[len(stack)-1].kind, syntax.word) {
+			return stack
+		}
+		state := stdoutRedirectState(text[syntax.end:])
+		if state != OutputUnchanged {
+			markCompoundRange(states, depths, lines, stack[len(stack)-1], lineIndex, segmentOffset, state, len(stack)-1)
+		}
+		return stack[:len(stack)-1]
+	}
+	return stack
 }
 
 type compoundToken struct {

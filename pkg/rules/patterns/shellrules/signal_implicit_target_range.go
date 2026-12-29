@@ -246,9 +246,7 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 						var target *ast.Ident
 						switch lhs := ast.Unparen(lhs).(type) {
 						case *ast.Ident:
-							if lhs.Name != "_" {
-								target = lhs
-							}
+							target = namedRangeTarget(lhs)
 						case *ast.SelectorExpr:
 							target = lhs.Sel
 							propagated[lhs.Sel] = true
@@ -287,6 +285,13 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 		})
 	}
 	return propagated
+}
+
+func namedRangeTarget(id *ast.Ident) *ast.Ident {
+	if id.Name == "_" {
+		return nil
+	}
+	return id
 }
 
 func analyzeRangeCalls(scope ast.Node, tracked *rangeTracked, info *types.Info, pkg *signalPackage, depth int, stack map[*types.Func]bool) (rangeFlowResult, map[*ast.Ident]bool) {

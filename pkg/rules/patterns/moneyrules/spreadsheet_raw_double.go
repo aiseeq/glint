@@ -234,13 +234,10 @@ func spreadsheetAnyFloatAssertions(info *types.Info, body *ast.BlockStmt) map[ty
 					continue
 				}
 				for _, expr := range clause.List {
-					if isFloat64Type(typeExprType(info, expr)) {
-						if obj := info.Implicits[clause]; obj != nil {
-							asserted[obj] = true
-						}
-						asserted[info.Defs[id]] = true
-						asserted[info.Uses[id]] = true
+					if !isFloat64Type(typeExprType(info, expr)) {
+						continue
 					}
+					markFloatTypeSwitch(info, asserted, clause, id)
 				}
 			}
 		}
@@ -276,10 +273,7 @@ func spreadsheetFloatConstructors(info *types.Info, body *ast.BlockStmt, asserte
 			for i, rhs := range node.Rhs {
 				if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok && isDecimalNewFromFloat(info, call) && i < len(node.Lhs) {
 					if id, ok := node.Lhs[i].(*ast.Ident); ok {
-						targets[call] = info.Defs[id]
-						if targets[call] == nil {
-							targets[call] = info.Uses[id]
-						}
+						targets[call] = assignedObject(info, id)
 					}
 				}
 			}
@@ -293,6 +287,21 @@ func spreadsheetFloatConstructors(info *types.Info, body *ast.BlockStmt, asserte
 		return true
 	})
 	return calls, targets, rounded
+}
+
+func markFloatTypeSwitch(info *types.Info, asserted map[types.Object]bool, clause *ast.CaseClause, id *ast.Ident) {
+	if obj := info.Implicits[clause]; obj != nil {
+		asserted[obj] = true
+	}
+	asserted[info.Defs[id]] = true
+	asserted[info.Uses[id]] = true
+}
+
+func assignedObject(info *types.Info, id *ast.Ident) types.Object {
+	if obj := info.Defs[id]; obj != nil {
+		return obj
+	}
+	return info.Uses[id]
 }
 
 func isFloat64Type(typ types.Type) bool {

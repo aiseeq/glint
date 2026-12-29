@@ -211,19 +211,25 @@ func collectLitContexts(file *ast.File) *litContexts {
 			}
 		case *ast.SwitchStmt:
 			if node.Tag != nil && namesChainID(node.Tag) {
-				for _, stmt := range node.Body.List {
-					if clause, ok := stmt.(*ast.CaseClause); ok {
-						for _, value := range clause.List {
-							markLit(contexts.chainID, value)
-						}
-					}
-				}
+				markChainSwitchValues(contexts.chainID, node.Body.List)
 			}
 		}
 		return true
 	})
 
 	return contexts
+}
+
+func markChainSwitchValues(mark map[*ast.BasicLit]bool, statements []ast.Stmt) {
+	for _, stmt := range statements {
+		clause, ok := stmt.(*ast.CaseClause)
+		if !ok {
+			continue
+		}
+		for _, value := range clause.List {
+			markLit(mark, value)
+		}
+	}
 }
 
 // namesChainID reports a key, variable or field named as a chain ID

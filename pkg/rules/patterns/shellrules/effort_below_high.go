@@ -234,12 +234,8 @@ func goNodeHasModelContext(n ast.Node) bool {
 	}
 	if spec, ok := n.(*ast.ValueSpec); ok {
 		for i, name := range spec.Names {
-			if strings.Contains(strings.ToLower(name.Name), "model") && i < len(spec.Values) {
-				if value, ok := spec.Values[i].(*ast.BasicLit); ok && value.Kind == token.STRING {
-					if model, err := strconv.Unquote(value.Value); err == nil && (modelFamilyContextPattern.MatchString(model) || modelNamePattern.MatchString(model)) {
-						return true
-					}
-				}
+			if i < len(spec.Values) && modelValueSpecHasContext(name, spec.Values[i]) {
+				return true
 			}
 		}
 	}
@@ -247,6 +243,18 @@ func goNodeHasModelContext(n ast.Node) bool {
 		return true
 	}
 	return false
+}
+
+func modelValueSpecHasContext(name *ast.Ident, expr ast.Expr) bool {
+	if !strings.Contains(strings.ToLower(name.Name), "model") {
+		return false
+	}
+	value, ok := expr.(*ast.BasicLit)
+	if !ok || value.Kind != token.STRING {
+		return false
+	}
+	model, err := strconv.Unquote(value.Value)
+	return err == nil && (modelFamilyContextPattern.MatchString(model) || modelNamePattern.MatchString(model))
 }
 
 func goModelLaunchCall(call *ast.CallExpr) (bool, error) {
@@ -3142,22 +3150,21 @@ func shellCodexOptions(w []string, lit []bool, start int) (string, bool) {
 			continue
 		}
 		if a == "-c" || a == "--config" {
-			if i+1 < len(w) {
-				if !lit[i+1] {
-					explicit = true
-					i++
-					continue
-				}
-				v := w[i+1]
-				if strings.HasPrefix(strings.ToLower(v), "model_reasoning_effort=") {
-					explicit = true
-					effort := strings.SplitN(v, "=", 2)[1]
-					if effortValuePattern.MatchString(strings.Trim(effort, "\"'")) {
-						return strings.ToLower(strings.Trim(effort, "\"'")), true
-					}
-				}
-				i++
+			if i+1 >= len(w) {
 				continue
+			}
+			i++
+			if !lit[i] {
+				explicit = true
+				continue
+			}
+			v := w[i]
+			if strings.HasPrefix(strings.ToLower(v), "model_reasoning_effort=") {
+				explicit = true
+				effort := strings.Trim(strings.SplitN(v, "=", 2)[1], "\"'")
+				if effortValuePattern.MatchString(effort) {
+					return strings.ToLower(effort), true
+				}
 			}
 			continue
 		}

@@ -638,18 +638,7 @@ func checkCaseDrift(r *shellCaseDriftRule, src *patternkit.ShellSource) []*core.
 	for _, c := range idCases(src) {
 		for _, arm := range c.arms {
 			for _, other := range r.arms {
-				shared := 0
-				var missing []string
-				for p := range arm.set {
-					if other.patterns[p] {
-						shared++
-					}
-				}
-				for p := range other.patterns {
-					if !c.all[p] {
-						missing = append(missing, p)
-					}
-				}
+				shared, missing := caseDriftDetails(arm, other, c.all)
 				if shared < 3 || len(missing) == 0 || equalSets(arm.set, other.patterns) {
 					continue
 				}
@@ -661,6 +650,22 @@ func checkCaseDrift(r *shellCaseDriftRule, src *patternkit.ShellSource) []*core.
 		}
 	}
 	return out
+}
+
+func caseDriftDetails(arm idArm, other projectCaseArm, all map[string]bool) (int, []string) {
+	shared := 0
+	for pattern := range arm.set {
+		if other.patterns[pattern] {
+			shared++
+		}
+	}
+	var missing []string
+	for pattern := range other.patterns {
+		if !all[pattern] {
+			missing = append(missing, pattern)
+		}
+	}
+	return shared, missing
 }
 
 // sortedStrings returns a sorted copy of a list.

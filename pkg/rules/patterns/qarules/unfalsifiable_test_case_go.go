@@ -421,18 +421,22 @@ func packageLevelNames(file *ast.File) map[string]bool {
 			names[current.Name.Name] = true
 		case *ast.GenDecl:
 			for _, spec := range current.Specs {
-				switch value := spec.(type) {
-				case *ast.ValueSpec:
-					for _, name := range value.Names {
-						names[name.Name] = true
-					}
-				case *ast.TypeSpec:
-					names[value.Name.Name] = true
-				}
+				addPackageSpecNames(names, spec)
 			}
 		}
 	}
 	return names
+}
+
+func addPackageSpecNames(names map[string]bool, spec ast.Spec) {
+	switch value := spec.(type) {
+	case *ast.ValueSpec:
+		for _, name := range value.Names {
+			names[name.Name] = true
+		}
+	case *ast.TypeSpec:
+		names[value.Name.Name] = true
+	}
 }
 
 func (idx *bodyOriginIndex) declareFields(fn *ast.FuncType, receiver *ast.FieldList) {
@@ -508,18 +512,26 @@ func (idx *bodyOriginIndex) markBuilderDeclarations(body *ast.BlockStmt) {
 				}
 			}
 		case *ast.AssignStmt:
-			for i, lhs := range current.Lhs {
-				if i < len(current.Rhs) {
-					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
-						if binding := idx.bindings[id.Name]; binding != nil && idx.isBuilderLiteral(current.Rhs[i]) {
-							binding.builder = true
-						}
-					}
-				}
-			}
+			idx.markBuilderAssignments(current)
 		}
 		return true
 	})
+}
+
+func (idx *bodyOriginIndex) markBuilderAssignments(assign *ast.AssignStmt) {
+	for i, lhs := range assign.Lhs {
+		if i >= len(assign.Rhs) {
+			continue
+		}
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		binding := idx.bindings[id.Name]
+		if binding != nil && idx.isBuilderLiteral(assign.Rhs[i]) {
+			binding.builder = true
+		}
+	}
 }
 
 func (idx *bodyOriginIndex) indexScanTargets(body *ast.BlockStmt) {
