@@ -403,51 +403,67 @@ func (r *DocStaleReferenceRule) analyzeFile(fileCtx *core.FileContext, ownPath s
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fileCtx.RelPath, err)
 	}
-	own := fileCtx.GoAST.Name.Name
+	refs := commentReferences{own: fileCtx.GoAST.Name.Name, ownPath: ownPath, imports: imports, mod: mod}
 	var violations []*core.Violation
-	check := func(line int, text string) {
-		for _, at := range staleRefPattern.FindAllStringSubmatchIndex(text, -1) {
-			if name, ident, stale := mod.staleReference(own, ownPath, imports, text, at); stale {
-				violations = append(violations, r.report(fileCtx, line, name, ident))
-			}
-		}
-	}
 	for _, group := range fileCtx.GoAST.Comments {
 		for _, c := range group.List {
 			first := fileCtx.LineFor(c)
 			for i, text := range strings.Split(c.Text, "\n") {
-				check(first+i, text)
+				for _, ref := range refs.staleIn(text) {
+					violations = append(violations, r.report(fileCtx, first+i, ref.pkg, ref.ident))
+				}
 			}
 		}
 	}
 	return violations, nil
 }
 
-// staleReference reads the reference at, a match of staleRefPattern in a
-// comment line, and tells whether the module has no such name.
-func (m *modulePackages) staleReference(own, ownPath string, imports map[string]string, text string, at []int) (name, ident string, stale bool) {
-	name, ident = text[at[2]:at[3]], text[at[4]:at[5]]
+// commentReferences resolves the pkg.Name references in the comments of a file.
+type commentReferences struct {
+	own, ownPath string
+	imports      map[string]string
+	mod          *modulePackages
+}
+
+// staleName is a reference to a name its package does not have.
+type staleName struct{ pkg, ident string }
+
+// staleIn returns the stale references of a comment line.
+func (c *commentReferences) staleIn(text string) []staleName {
+	var found []staleName
+	for _, at := range staleRefPattern.FindAllStringSubmatchIndex(text, -1) {
+		if ref, stale := c.stale(text, at); stale {
+			found = append(found, ref)
+		}
+	}
+	return found
+}
+
+// stale reads the reference at, a match of staleRefPattern in text, and tells
+// whether the module has no such name.
+func (c *commentReferences) stale(text string, at []int) (staleName, bool) {
+	name, ident := text[at[2]:at[3]], text[at[4]:at[5]]
 	lead, _ := utf8.DecodeRuneInString(ident)
 	if fileExtensions[ident] || at[6] >= 0 && unicode.IsLower(lead) {
-		return name, ident, false
+		return staleName{}, false
 	}
 	// Code in backticks quotes source, of any language: it means a Go name
 	// only as pkg.Exported.
 	if unicode.IsLower(lead) && strings.Count(text[:at[2]], "`")%2 == 1 {
-		return name, ident, false
+		return staleName{}, false
 	}
-	if unicode.IsLower(lead) && m.keyPaths[name][ident] {
-		return name, ident, false // a key path of a config file or a payload
+	if unicode.IsLower(lead) && c.mod.keyPaths[name][ident] {
+		return staleName{}, false // a key path of a config file or a payload
 	}
-	path, ok := resolvePackage(name, own, ownPath, imports, m)
+	path, ok := resolvePackage(name, c.own, c.ownPath, c.imports, c.mod)
 	if !ok {
-		return name, ident, false
+		return staleName{}, false
 	}
 	// pkg.Prefix* names a family of names by its prefix.
 	if at[5] < len(text) && text[at[5]] == '*' {
-		return name, ident + "*", m.staleFamily(name, path, ident)
+		return staleName{name, ident + "*"}, c.mod.staleFamily(name, path, ident)
 	}
-	return name, ident, m.stale(name, path, ident)
+	return staleName{name, ident}, c.mod.stale(name, path, ident)
 }
 
 // resolvePackage — the module package a comment means by name: an import of

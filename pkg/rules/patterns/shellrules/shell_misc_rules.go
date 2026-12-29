@@ -638,8 +638,11 @@ func checkCaseDrift(r *shellCaseDriftRule, src *patternkit.ShellSource) []*core.
 	for _, c := range idCases(src) {
 		for _, arm := range c.arms {
 			for _, other := range r.arms {
-				shared, missing := caseDriftDetails(arm, other, c.all)
-				if shared < 3 || len(missing) == 0 || equalSets(arm.set, other.patterns) {
+				if sharedPatterns(arm.set, other.patterns) < 3 || equalSets(arm.set, other.patterns) {
+					continue
+				}
+				missing := missingPatterns(other.patterns, c.all)
+				if len(missing) == 0 {
 					continue
 				}
 				out = appendReport(out, src.Report(r, arm.line,
@@ -652,21 +655,26 @@ func checkCaseDrift(r *shellCaseDriftRule, src *patternkit.ShellSource) []*core.
 	return out
 }
 
-func caseDriftDetails(arm idArm, other projectCaseArm, all map[string]bool) (int, []string) {
+func sharedPatterns(a, b map[string]bool) int {
 	shared := 0
-	for pattern := range arm.set {
-		if other.patterns[pattern] {
+	for pattern := range a {
+		if b[pattern] {
 			shared++
 		}
 	}
+	return shared
+}
+
+// missingPatterns returns the patterns that known lacks, sorted.
+func missingPatterns(patterns, known map[string]bool) []string {
 	var missing []string
-	for pattern := range other.patterns {
-		if !all[pattern] {
+	for pattern := range patterns {
+		if !known[pattern] {
 			missing = append(missing, pattern)
 		}
 	}
 	sort.Strings(missing)
-	return shared, missing
+	return missing
 }
 
 // sortedStrings returns a sorted copy of a list.
