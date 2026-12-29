@@ -47,6 +47,13 @@ type fieldAccess struct {
 	// encoder, following their fields.
 	decoded map[*types.Named]bool
 	encoded map[*types.Named]bool
+	// decodedParams and encodedParams are the type parameters whose values
+	// reach a decoder or an encoder inside a generic function (var out T;
+	// json.Unmarshal(body, &out)), and typeArgs the types the project puts in
+	// for each type parameter: its instances reach the codec as well.
+	decodedParams []*types.TypeParam
+	encodedParams []*types.TypeParam
+	typeArgs      map[*types.TypeParam][]types.Type
 	// boxed are the named structs whose values reach an empty interface - an
 	// any parameter, fixed or variadic, or an element of a literal of any -
 	// following pointers, slices, maps and fields: reflection behind it
@@ -78,6 +85,7 @@ func newFieldAccess() *fieldAccess {
 		decoded:      make(map[*types.Named]bool),
 		encoded:      make(map[*types.Named]bool),
 		boxed:        make(map[*types.Named]bool),
+		typeArgs:     make(map[*types.TypeParam][]types.Type),
 
 		decoderWrappers: make(map[*types.Func][]int),
 		requestDecoded:  make(map[*types.Named]bool),
@@ -115,6 +123,8 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 			access.collect(file, pkg.Package.TypesInfo)
 		}
 	}
+	access.addTypeArguments(access.decoded, access.decodedParams)
+	access.addTypeArguments(access.encoded, access.encodedParams)
 	if ctx.MultipleModules() {
 		addSourceTypes(ctx, access.decoded, access.encoded, access.boxed, access.requestDecoded)
 	}
@@ -241,7 +251,9 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 			a.emptyInterfaceArguments(node, info)
 			a.rawMemory(node, info)
 		case *ast.Ident:
-			a.comparableArguments(node, info)
+			a.typeArguments(node, info)
+		case *ast.FuncDecl:
+			a.receiverTypeParams(node, info)
 		case *ast.TypeAssertExpr:
 			// x.(type) of a type switch and a comma-ok assertion take a nil
 			// interface without panicking.
@@ -334,15 +346,16 @@ func (a *fieldAccess) emptyInterfaceArguments(call *ast.CallExpr, info *types.In
 	}
 }
 
-// comparableArguments marks the types put in for the comparable parameters of
-// a generic function or type: slices.Contains(seen, p) compares p whole.
-func (a *fieldAccess) comparableArguments(name *ast.Ident, info *types.Info) {
+// typeArguments records the types put in for the type parameters of a generic
+// function or type, and marks the ones of comparable parameters:
+// slices.Contains(seen, p) compares p whole.
+func (a *fieldAccess) typeArguments(name *ast.Ident, info *types.Info) {
 	instance, ok := info.Instances[name]
 	if !ok {
 		return
 	}
 	var params *types.TypeParamList
-	switch obj := info.Uses[name].(type) {
+	switch obj := a.ctx.SourceObject(info.Uses[name]).(type) {
 	case *types.Func:
 		params = obj.Signature().TypeParams()
 	case *types.TypeName:
@@ -351,10 +364,89 @@ func (a *fieldAccess) comparableArguments(name *ast.Ident, info *types.Info) {
 		}
 	}
 	for i := range min(params.Len(), instance.TypeArgs.Len()) {
-		if constraint, ok := params.At(i).Constraint().Underlying().(*types.Interface); ok && constraint.IsComparable() {
-			a.markHashed(instance.TypeArgs.At(i))
+		param, arg := params.At(i), instance.TypeArgs.At(i)
+		a.typeArgs[param] = append(a.typeArgs[param], arg)
+		if constraint, ok := param.Constraint().Underlying().(*types.Interface); ok && constraint.IsComparable() {
+			a.markHashed(arg)
 		}
 	}
+}
+
+// receiverTypeParams ties the type parameters a method names in its receiver
+// to the ones its type declares: func (c Client[E]) sees in E what is put in
+// for the T of type Client[T any].
+func (a *fieldAccess) receiverTypeParams(decl *ast.FuncDecl, info *types.Info) {
+	fn, ok := info.Defs[decl.Name].(*types.Func)
+	if !ok || fn.Signature().RecvTypeParams().Len() == 0 {
+		return
+	}
+	receiver := types.Unalias(fn.Signature().Recv().Type())
+	if ptr, ok := receiver.(*types.Pointer); ok {
+		receiver = types.Unalias(ptr.Elem())
+	}
+	named, ok := receiver.(*types.Named)
+	if !ok {
+		return
+	}
+	declared := named.Origin().TypeParams()
+	for i := range min(declared.Len(), fn.Signature().RecvTypeParams().Len()) {
+		param := fn.Signature().RecvTypeParams().At(i)
+		a.typeArgs[param] = append(a.typeArgs[param], declared.At(i))
+	}
+}
+
+// addTypeArguments adds to the set the structs put in for the type parameters,
+// also through other generic functions: in func call[T any]() { Call[T]() } the
+// argument of Call is itself a type parameter.
+func (a *fieldAccess) addTypeArguments(set map[*types.Named]bool, params []*types.TypeParam) {
+	followed := make(map[*types.TypeParam]bool)
+	for len(params) > 0 {
+		param := params[len(params)-1]
+		params = params[:len(params)-1]
+		if followed[param] {
+			continue
+		}
+		followed[param] = true
+		for _, arg := range a.typeArgs[param] {
+			addReachableStructs(set, arg)
+			params = append(params, reachableTypeParams(arg)...)
+		}
+	}
+}
+
+// reachableTypeParams returns the type parameters a value of the type holds,
+// through pointers, slices, maps and fields.
+func reachableTypeParams(t types.Type) []*types.TypeParam {
+	var params []*types.TypeParam
+	seen := make(map[types.Type]bool)
+	var walk func(types.Type)
+	walk = func(t types.Type) {
+		t = types.Unalias(t)
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		switch typ := t.(type) {
+		case *types.TypeParam:
+			params = append(params, typ)
+		case *types.Named:
+			// Only an instance and a type declared inside a generic function
+			// can hold a parameter: the rest of a large model is not walked.
+			obj := typ.Obj()
+			if typ.TypeArgs().Len() == 0 && (obj.Pkg() == nil || obj.Parent() == obj.Pkg().Scope()) {
+				return
+			}
+			walk(typ.Underlying())
+		case *types.Struct:
+			for field := range typ.Fields() {
+				walk(field.Type())
+			}
+		case interface{ Elem() types.Type }: // a pointer, slice, array, map or channel
+			walk(typ.Elem())
+		}
+	}
+	walk(t)
+	return params
 }
 
 // boxedElements records the values of a slice or map literal whose elements
@@ -631,6 +723,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 		for _, i := range params {
 			if i < len(call.Args) {
 				addReachableStructs(a.decoded, info.TypeOf(call.Args[i]))
+				a.decodedParams = append(a.decodedParams, reachableTypeParams(info.TypeOf(call.Args[i]))...)
 				if a.requestWrappers[fn] {
 					addReachableStructs(a.requestDecoded, info.TypeOf(call.Args[i]))
 				}
@@ -644,11 +737,12 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 		}
 	}
 	var target map[*types.Named]bool
+	var params *[]*types.TypeParam
 	switch {
 	case slices.Contains(decodeFuncs, fn.Name()):
-		target = a.decoded
+		target, params = a.decoded, &a.decodedParams
 	case slices.Contains(helpers.EncodeFuncs, fn.Name()):
-		target = a.encoded
+		target, params = a.encoded, &a.encodedParams
 	default:
 		return
 	}
@@ -659,6 +753,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	for i, arg := range call.Args {
 		if isUntypedParam(sig, i) {
 			addReachableStructs(target, info.TypeOf(arg))
+			*params = append(*params, reachableTypeParams(info.TypeOf(arg))...)
 		}
 	}
 }
