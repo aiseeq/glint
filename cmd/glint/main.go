@@ -1036,9 +1036,11 @@ func resolvePaths(args []string, allowFiles bool) ([]string, error) {
 type analysisRoot struct {
 	dir    string
 	scopes []string
-	// alone marks the Go files of a tolerant run that no configuration governs
-	// and no module holds: the other files of their directory are nothing to
-	// them and are not read.
+	// alone marks a root of Go files only that a tolerant run checks though no
+	// configuration governs them and no module holds them: the other files of
+	// their directory are nothing to them and are not read. A file of another
+	// language beside them is compared with the directory, and the root is
+	// read as for that file.
 	alone bool
 }
 
@@ -1047,19 +1049,14 @@ type analysisRoot struct {
 // so findings name files relative to it, the project rules see the files of
 // every path together, and the run keeps one result cache. A directory no
 // configuration governs is a root of its own; a file is a scope of the
-// directory that holds it. Files checked alone are a root apart from the files
-// of other languages beside them, which are still compared with the directory.
+// directory that holds it.
 func analysisRoots(args []string) ([]analysisRoot, error) {
 	paths, err := resolvePaths(args, true)
 	if err != nil {
 		return nil, err
 	}
-	type rootKey struct {
-		dir   string
-		alone bool
-	}
 	var roots []analysisRoot
-	index := make(map[rootKey]int)
+	index := make(map[string]int)
 	for _, path := range paths {
 		dir := path
 		if info, err := os.Stat(path); err != nil {
@@ -1075,20 +1072,16 @@ func analysisRoots(args []string) ([]analysisRoot, error) {
 		if configPath != "" {
 			base = filepath.Dir(configPath)
 		}
-		key := rootKey{dir: base, alone: configPath == "" && path != dir && checkedAlone(path)}
-		i, ok := index[key]
+		i, ok := index[base]
 		if !ok {
 			i = len(roots)
-			index[key] = i
-			roots = append(roots, analysisRoot{dir: base, alone: key.alone})
+			index[base] = i
+			roots = append(roots, analysisRoot{dir: base, alone: true})
 		}
+		roots[i].alone = roots[i].alone && configPath == "" && path != dir && checkedAlone(path)
 		roots[i].addScope(path, path == base)
 	}
-	whole := make(map[string]bool)
-	for _, root := range roots {
-		whole[root.dir] = whole[root.dir] || root.wholeRoot()
-	}
-	return slices.DeleteFunc(roots, func(root analysisRoot) bool { return root.alone && whole[root.dir] }), nil
+	return roots, nil
 }
 
 // checkedAlone reports a file a tolerant run checks without its directory: a

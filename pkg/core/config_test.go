@@ -94,6 +94,14 @@ func TestValidateRejectsUnknownFailOn(t *testing.T) {
 	assert.Contains(t, err.Error(), "settings.fail_on")
 }
 
+func TestValidateRejectsSkipDirThatIsNoName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".glint.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("version: 1\nsettings:\n  skip_dirs: [\"\\0\"]\n"), 0o644))
+
+	_, err := LoadConfig(path)
+	require.ErrorContains(t, err, "settings.skip_dirs[0]")
+}
+
 func TestConfigIsCategoryEnabled(t *testing.T) {
 	cfg := DefaultConfig()
 

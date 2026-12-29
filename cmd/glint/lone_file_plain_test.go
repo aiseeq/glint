@@ -42,7 +42,7 @@ func checkIn(t *testing.T, args ...string) (string, int) {
 func TestCheckLoneGoFileReadsNothingElse(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := writeTree(t, map[string]string{
-		".git/HEAD":         "ref: refs/heads/main\n",
+		".git/HEAD": "ref: refs/heads/main\n", ".git/objects/keep": "", ".git/refs/keep": "",
 		".git/info/exclude": "", ".gitignore": "",
 		"src/old.go":            loneGoFile,
 		"src/beside.go":         "package old\n",
@@ -84,17 +84,28 @@ func TestCheckLoneGoFileReadsNothingElse(t *testing.T) {
 	}
 }
 
-// Files of other languages named beside a Go file checked alone are still
-// compared with their directory.
+// Files of other languages named beside a Go file of no module are still
+// compared with their directory; the modules below, which hold no named file,
+// are not loaded.
 func TestCheckLoneGoFileLeavesOtherLanguages(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := writeTree(t, map[string]string{
 		"old.go": loneGoFile, "m.js": "export const ID = 0;\n", "m.ts": "export const ID = 1;\n",
+		"foreign/go.mod": "invalid module\n", "foreign/a.go": "package foreign\n",
 	})
 	output, code := checkIn(t, "--no-cache", "--tolerate-broken-packages", filepath.Join(root, "old.go"), filepath.Join(root, "m.js"))
 	assert.Equal(t, 1, code, output)
 	assert.Contains(t, output, "js-file-shadows-ts-module")
 	assert.Contains(t, output, "Files analyzed: 2")
+}
+
+// The Go file of a mixed run is skipped by the typed load once.
+func TestCheckLoneGoFileBesideAnotherLanguageIsSkippedOnce(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{"old.go": loneGoFile, "m.js": "export const ID = 0;\n"})
+	output, code := checkIn(t, "--no-cache", "--tolerate-broken-packages", "-o", "json", filepath.Join(root, "old.go"), filepath.Join(root, "m.js"))
+	assert.Zero(t, code, output)
+	assert.Contains(t, output, `"packagesSkipped": 1,`)
 }
 
 // A rule that needs no module does not ask for one.
@@ -130,6 +141,7 @@ func TestAnalysisRootsWholeDirectoryCoversLoneFile(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, roots, 1)
 		assert.True(t, roots[0].wholeRoot())
+		assert.False(t, roots[0].alone)
 	}
 }
 

@@ -426,6 +426,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("settings.output: unknown format %q (known: %s)",
 			c.Settings.Output, strings.Join(OutputFormats, ", "))
 	}
+	for i, name := range c.Settings.SkipDirs {
+		if name == SkipWholeTree {
+			return fmt.Errorf("settings.skip_dirs[%d]: %q cannot be the name of a directory", i, name)
+		}
+	}
 	for i, pattern := range c.Settings.Exclude {
 		if !doublestar.ValidatePattern(pattern) {
 			return fmt.Errorf("settings.exclude[%d]: malformed glob pattern %q", i, pattern)

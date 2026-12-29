@@ -373,8 +373,8 @@ type RepositoryTree struct {
 }
 
 // SkipWholeTree is the entry of the skip dirs under which a RepositoryTree
-// reads and enters nothing. No directory can have this name, so it is none a
-// user configures.
+// reads and enters nothing. No directory can have this name, and a
+// configuration that names it is refused.
 const SkipWholeTree = "\x00"
 
 // NewRepositoryTree tells whether root lies inside a repository and, with
