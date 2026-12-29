@@ -43,10 +43,9 @@ type fieldAccess struct {
 	// reads field by field.
 	hashed map[token.Pos]bool
 
-	// decoded and encoded are the named structs that reach a decoder or an
-	// encoder, following their fields.
-	decoded *structReach
-	encoded *structReach
+	// decoded and encoded are the fields a decoder fills or an encoder reads.
+	decoded *codecReach
+	encoded *codecReach
 	// boxed are the named structs whose values reach an empty interface - an
 	// any parameter, fixed or variadic, or an element of a literal of any -
 	// following pointers, slices, maps and fields: reflection behind it
@@ -54,25 +53,28 @@ type fieldAccess struct {
 	boxed map[*types.Named]bool
 	// decoderWrappers are the functions that hand an untyped parameter to a
 	// decoder (get(path string, out any) { ... Decode(out) }), with the
-	// indexes of those parameters and the fields the decoder fills.
-	decoderWrappers map[*types.Func]map[int]reachedFields
-	// requestDecoded are the named structs decoded from the body of an
+	// indexes of those parameters and the use made of them: wholeValue when
+	// the function does something else with the parameter as well.
+	decoderWrappers map[*types.Func]map[int]codecUse
+	// requestDecoded are the fields decoded from the body of an
 	// incoming request (json.NewDecoder(r.Body).Decode(&req)): what the
 	// program's own clients send to it. requestWrappers are the decoder
 	// wrappers that decode a request body; requestDecoders the variables
 	// holding a decoder of one.
-	requestDecoded  *structReach
+	requestDecoded  *codecReach
 	requestWrappers map[*types.Func]bool
 	requestDecoders map[types.Object]bool
-	// genericRequests are the structs put in for the type parameter of a
-	// generic function that itself decodes a request body into it. They are
-	// kept from decoded: whether a generic function fills what it is given is
-	// known here for requests only.
-	genericRequests map[*types.Named]bool
+	// genericRequests are the fields a generic function that itself decodes a
+	// request body (bodyTargets) fills in the types put in for its type
+	// parameters. They are kept from decoded: whether a generic function fills
+	// what it is given is known here for requests only.
+	genericRequests *codecReach
+	bodyTargets     *codecReach
 }
 
-func newFieldAccess() *fieldAccess {
+func newFieldAccess(ctx *core.GoProjectContext) *fieldAccess {
 	return &fieldAccess{
+		ctx:          ctx,
 		read:         make(map[token.Pos]bool),
 		written:      make(map[token.Pos]bool),
 		valueWritten: make(map[token.Pos]bool),
@@ -80,12 +82,13 @@ func newFieldAccess() *fieldAccess {
 		storedInto:   make(map[token.Pos]bool),
 		called:       make(map[token.Pos]bool),
 		hashed:       make(map[token.Pos]bool),
-		decoded:      newStructReach(),
-		encoded:      newStructReach(),
+		decoded:      newCodecReach(ctx),
+		encoded:      newCodecReach(ctx),
 		boxed:        make(map[*types.Named]bool),
 
-		decoderWrappers: make(map[*types.Func]map[int]reachedFields),
-		requestDecoded:  newStructReach(),
+		decoderWrappers: make(map[*types.Func]map[int]codecUse),
+		requestDecoded:  newCodecReach(ctx),
+		bodyTargets:     newCodecReach(ctx),
 		requestWrappers: make(map[*types.Func]bool),
 		requestDecoders: make(map[types.Object]bool),
 	}
@@ -105,8 +108,7 @@ func projectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error) {
 }
 
 func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error) {
-	access := newFieldAccess()
-	access.ctx = ctx
+	access := newFieldAccess(ctx)
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || pkg.Package.TypesInfo == nil {
 			return nil, errors.New("package has no typed syntax")
@@ -121,22 +123,20 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 			access.collect(file, pkg.Package.TypesInfo, puts)
 		}
 	}
-	access.genericRequests = puts.structsOf(access.requestDecoded.params, false)
+	access.genericRequests = puts.reachOf(access.bodyTargets.params, false)
 	if ctx.MultipleModules() {
-		addSourceTypes(ctx, access.decoded.structs, access.encoded.structs, access.boxed, access.requestDecoded.structs, access.genericRequests)
+		addSourceTypes(ctx, access.boxed)
 	}
 	return access, nil
 }
 
-// addSourceTypes adds to each set the source declarations of its types: another
+// addSourceTypes adds to the set the source declarations of its types: another
 // module of the project sees a type through its export data.
-func addSourceTypes(ctx *core.GoProjectContext, sets ...map[*types.Named]bool) {
-	for _, set := range sets {
-		for named := range set {
-			if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
-				if source, ok := obj.Type().(*types.Named); ok {
-					set[source] = true
-				}
+func addSourceTypes(ctx *core.GoProjectContext, set map[*types.Named]bool) {
+	for named := range set {
+		if obj, ok := ctx.SourceObject(named.Origin().Obj()).(*types.TypeName); ok {
+			if source, ok := obj.Type().(*types.Named); ok {
+				set[source] = true
 			}
 		}
 	}
@@ -154,27 +154,19 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 		if !ok {
 			continue
 		}
-		untyped := make(map[types.Object]int)
-		index := 0
-		for _, field := range fn.Type.Params.List {
-			names := field.Names
-			if len(names) == 0 {
-				index++
-				continue
-			}
-			for _, name := range names {
-				if param := info.Defs[name]; param != nil && isEmptyInterface(param.Type()) {
-					untyped[param] = index
-				}
-				index++
-			}
-		}
+		untyped := untypedParams(fn, info)
 		if len(untyped) == 0 {
 			continue
 		}
+		otherUses := make(map[int]int) // of each untyped parameter
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if assign, ok := n.(*ast.AssignStmt); ok {
 				a.recordRequestDecoders(assign, info)
+			}
+			if id, ok := n.(*ast.Ident); ok {
+				if i, found := untyped[info.Uses[id]]; found {
+					otherUses[i]++
+				}
 			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -187,7 +179,8 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 			for _, arg := range call.Args {
 				if id, ok := ast.Unparen(arg).(*ast.Ident); ok {
 					if i, found := untyped[info.Uses[id]]; found {
-						a.addDecoderWrapper(obj, i, codecFields(callee, jsonDecoded))
+						otherUses[i]--
+						a.addDecoderWrapper(obj, i, useBy(callee, jsonDecoding))
 					}
 					if _, found := untyped[info.Uses[id]]; found && a.decodesRequestBody(call, info) {
 						a.requestWrappers[obj] = true
@@ -196,19 +189,44 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 			}
 			return true
 		})
+		for i := range a.decoderWrappers[obj] {
+			if otherUses[i] > 0 {
+				a.decoderWrappers[obj][i] = wholeValue
+			}
+		}
 	}
+}
+
+// untypedParams returns the empty-interface parameters of a function with their
+// indexes.
+func untypedParams(fn *ast.FuncDecl, info *types.Info) map[types.Object]int {
+	untyped := make(map[types.Object]int)
+	index := 0
+	for _, field := range fn.Type.Params.List {
+		if len(field.Names) == 0 {
+			index++
+			continue
+		}
+		for _, name := range field.Names {
+			if param := info.Defs[name]; param != nil && isEmptyInterface(param.Type()) {
+				untyped[param] = index
+			}
+			index++
+		}
+	}
+	return untyped
 }
 
 // addDecoderWrapper records that fn hands its parameter i to a decoder. One
 // handed to several is filled by all of them: what JSON skips, the other fills.
-func (a *fieldAccess) addDecoderWrapper(fn *types.Func, i int, fields reachedFields) {
+func (a *fieldAccess) addDecoderWrapper(fn *types.Func, i int, use codecUse) {
 	params := a.decoderWrappers[fn]
 	if params == nil {
-		params = make(map[int]reachedFields)
+		params = make(map[int]codecUse)
 		a.decoderWrappers[fn] = params
 	}
-	if _, known := params[i]; !known || fields == exportedFields {
-		params[i] = fields
+	if _, known := params[i]; !known || use == byReflection {
+		params[i] = use
 	}
 }
 
@@ -649,11 +667,14 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	}
 	fn = core.SourceOf(a.ctx, fn.Origin())
 	if params, ok := a.decoderWrappers[fn]; ok {
-		for i, fields := range params {
+		for i, use := range params {
+			if use == wholeValue {
+				use = byReflection
+			}
 			if i < len(call.Args) {
-				a.decoded.addDecoded(info.TypeOf(call.Args[i]), fields)
+				a.decoded.addDecoded(info.TypeOf(call.Args[i]), use)
 				if a.requestWrappers[fn] {
-					a.requestDecoded.addDecoded(info.TypeOf(call.Args[i]), fields)
+					a.requestDecoded.addDecoded(info.TypeOf(call.Args[i]), use)
 				}
 			}
 		}
@@ -661,16 +682,17 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	}
 	if fn.Name() == "Decode" && a.decodesRequestBody(call, info) {
 		for _, arg := range call.Args {
-			a.requestDecoded.addDecoded(info.TypeOf(arg), codecFields(fn, jsonDecoded))
+			a.requestDecoded.addDecoded(info.TypeOf(arg), useBy(fn, jsonDecoding))
+			a.bodyTargets.addDecoded(info.TypeOf(arg), useBy(fn, jsonDecoding))
 		}
 	}
-	var target *structReach
-	var fields reachedFields
+	var target *codecReach
+	var use codecUse
 	switch {
 	case slices.Contains(decodeFuncs, fn.Name()):
-		target, fields = a.decoded, codecFields(fn, jsonDecoded)
+		target, use = a.decoded, useBy(fn, jsonDecoding)
 	case slices.Contains(helpers.EncodeFuncs, fn.Name()):
-		target, fields = a.encoded, codecFields(fn, jsonEncoded)
+		target, use = a.encoded, useBy(fn, jsonEncoding)
 	default:
 		return
 	}
@@ -681,9 +703,9 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	for i, arg := range call.Args {
 		if isUntypedParam(sig, i) {
 			if target == a.decoded {
-				target.addDecoded(info.TypeOf(arg), fields)
+				target.addDecoded(info.TypeOf(arg), use)
 			} else {
-				target.add(info.TypeOf(arg), fields)
+				target.add(info.TypeOf(arg), use)
 			}
 		}
 	}

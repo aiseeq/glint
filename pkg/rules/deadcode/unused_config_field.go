@@ -129,9 +129,8 @@ func (r *UnusedConfigFieldRule) report(field taggedField) *core.Violation {
 	return v
 }
 
-// collectTaggedFields returns the tagged fields of the file's decoded struct
-// types. A type that is also encoded is skipped: its fields are read by the
-// encoder, not ignored.
+// collectTaggedFields returns the tagged fields of the file's struct types that
+// a decoder fills. One that is also encoded is skipped: the encoder reads it.
 func collectTaggedFields(fileCtx *core.FileContext, info *types.Info, access *fieldAccess) []taggedField {
 	var fields []taggedField
 
@@ -144,16 +143,16 @@ func collectTaggedFields(fileCtx *core.FileContext, info *types.Info, access *fi
 		if !ok || structType.Fields == nil {
 			return true
 		}
-		named, ok := declaredNamedType(spec, info)
-		if !ok || !access.decoded.structs[named] && !access.genericRequests[named] || access.encoded.structs[named] {
-			return true
-		}
-		request := (access.requestDecoded.structs[named] || access.genericRequests[named]) && requestTypeName.MatchString(spec.Name.Name)
-
 		for _, field := range structType.Fields.List {
-			if field.Tag == nil {
+			if field.Tag == nil || len(field.Names) == 0 {
 				continue
 			}
+			first, ok := info.Defs[field.Names[0]].(*types.Var)
+			if !ok {
+				continue
+			}
+			request := requestTypeName.MatchString(spec.Name.Name) &&
+				(access.requestDecoded.fields[first.Pos()] || access.genericRequests.fields[first.Pos()])
 			key, value, ok := configTag(field.Tag.Value)
 			if !ok {
 				key, value, ok = safetyFlagTag(field)
@@ -166,7 +165,8 @@ func collectTaggedFields(fileCtx *core.FileContext, info *types.Info, access *fi
 			}
 			for _, name := range field.Names {
 				obj, ok := info.Defs[name].(*types.Var)
-				if !ok {
+				if !ok || access.encoded.fields[obj.Pos()] ||
+					!access.decoded.fields[obj.Pos()] && !access.genericRequests.fields[obj.Pos()] {
 					continue
 				}
 				fields = append(fields, taggedField{

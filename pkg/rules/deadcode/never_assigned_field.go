@@ -153,7 +153,7 @@ func (r *NeverAssignedFieldRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			if access.valueWritten[pos] || !crashingUse(field.use, access, pos) {
 				continue
 			}
-			if field.obj.Exported() && field.named != nil && access.decoded.structs[field.named] {
+			if access.decoded.fields[pos] {
 				continue // a decoder fills exported fields by name
 			}
 			mentioned := field.obj.Embedded() && mentions.mentionedAsField(field.fileCtx, field.fieldName) ||

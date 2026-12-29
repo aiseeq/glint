@@ -135,7 +135,7 @@ func (r *UnusedFieldRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.
 			}
 			// An encoder reads every exported field on the program's behalf,
 			// so a setting of a type that is marshalled is not dead.
-			if (field.setting || field.exported || field.request) && field.named != nil && access.encoded.structs[field.named] {
+			if (field.setting || field.exported || field.request) && access.encoded.fields[pos] {
 				continue
 			}
 			// A value boxed into any may be read by reflection behind it.

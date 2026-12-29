@@ -34,23 +34,23 @@ func (a typeArguments) instance(name *ast.Ident, info *types.Info) {
 	}
 }
 
-// structsOf returns the structs JSON fills in the types put in for params.
+// reachOf returns the fields JSON fills in the types put in for params.
 // With forwarded it follows them through other generic functions: in
 // func call[T any]() { Call[T]() } the type put in for Call is itself a type
 // parameter.
-func (a typeArguments) structsOf(params []reachedParam, forwarded bool) map[*types.Named]bool {
-	reach := newStructReach()
+func (a typeArguments) reachOf(params []reachedParam, forwarded bool) *codecReach {
+	reach := newCodecReach(a.ctx)
 	reach.params = slices.Clone(params)
 	for i := 0; i < len(reach.params) && (forwarded || i < len(params)); i++ {
 		for _, arg := range a.putIn[reach.params[i].param] {
 			if reach.params[i].byValue {
-				reach.addDecoded(arg, jsonDecoded)
+				reach.addDecoded(arg, jsonDecoding)
 			} else {
-				reach.add(arg, jsonDecoded)
+				reach.add(arg, jsonDecoding)
 			}
 		}
 	}
-	return reach.structs
+	return reach
 }
 
 // genericJSON follows JSON decoded inside generic functions to the types put
@@ -59,18 +59,18 @@ func (a typeArguments) structsOf(params []reachedParam, forwarded bool) map[*typ
 type genericJSON struct {
 	typeArguments
 	// decoded reaches the type parameters JSON is decoded into.
-	decoded *structReach
+	decoded *codecReach
 }
 
 // call records the type parameters a JSON decoder call fills.
 func (g *genericJSON) call(call *ast.CallExpr, info *types.Info) {
 	fn := helpers.CalledFunc(call, info)
-	if fn == nil || !slices.Contains(decodeFuncs, fn.Name()) || codecFields(fn, jsonDecoded) != jsonDecoded {
+	if fn == nil || !slices.Contains(decodeFuncs, fn.Name()) || useBy(fn, jsonDecoding) != jsonDecoding {
 		return
 	}
 	for i, arg := range call.Args {
 		if isUntypedParam(fn.Signature(), i) {
-			g.decoded.addDecoded(info.TypeOf(arg), jsonDecoded)
+			g.decoded.addDecoded(info.TypeOf(arg), jsonDecoding)
 		}
 	}
 }
