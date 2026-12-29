@@ -579,6 +579,9 @@ func (w *Walker) isAnalyzableFile(path string) bool {
 	if isDockerfileName(filepath.Base(path)) {
 		return true // image build rules (rules must guard with IsDockerfile)
 	}
+	if isSystemdServiceName(path) {
+		return true // unit rules (rules must guard with IsSystemdService)
+	}
 	if IsTSConfigName(filepath.Base(path)) {
 		return true // the tsc rule (rules must guard with IsTSConfig)
 	}

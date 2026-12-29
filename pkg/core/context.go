@@ -185,6 +185,22 @@ func isDockerfileName(name string) bool {
 	return strings.HasSuffix(strings.ToLower(name), ".dockerfile")
 }
 
+// IsSystemdService reports a systemd service unit: *.service.
+func (ctx *FileContext) IsSystemdService() bool {
+	return isSystemdServiceName(ctx.Path)
+}
+
+func isSystemdServiceName(name string) bool {
+	return strings.ToLower(filepath.Ext(name)) == ".service"
+}
+
+// IsSystemdServiceDropIn reports a file that changes the settings of a
+// service unit: app.service.d/limits.conf.
+func (ctx *FileContext) IsSystemdServiceDropIn() bool {
+	return strings.ToLower(filepath.Ext(ctx.Path)) == ".conf" &&
+		strings.HasSuffix(filepath.Base(filepath.Dir(ctx.Path)), ".service.d")
+}
+
 // IsComposeFile reports a Compose file: compose.yaml, docker-compose.yml and
 // their variants (docker-compose.prod.yml, compose.override.yaml).
 func (ctx *FileContext) IsComposeFile() bool {
@@ -439,10 +455,11 @@ func (ctx *FileContext) CommentOf(line string) string {
 }
 
 // HashComments reports a file whose comments start with '#': a shell
-// script, a make file, a Dockerfile, YAML or an env template.
+// script, a make file, a Dockerfile, a systemd unit, YAML or an env template.
 func (ctx *FileContext) HashComments() bool {
 	lower := strings.ToLower(ctx.Path)
 	return ctx.IsShellFile() || ctx.IsMakefile() || ctx.IsDockerfile() || ctx.IsEnvTemplate() ||
+		ctx.IsSystemdService() || ctx.IsSystemdServiceDropIn() ||
 		strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")
 }
 

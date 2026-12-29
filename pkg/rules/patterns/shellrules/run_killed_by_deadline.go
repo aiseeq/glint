@@ -2,10 +2,14 @@ package shellrules
 
 import (
 	"errors"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
@@ -13,23 +17,31 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
-// runDeadlineRule reports a deadline that kills tests, a build or a deploy:
-// the work done by then is lost, and a run slowed by a busy machine fails.
+// runDeadlineRule reports a deadline that kills tests, a build, a deploy or
+// other long work: what is done by then is lost, and a run slowed by a busy
+// machine fails.
 type runDeadlineRule struct{ *rules.BaseRule }
 
 func init() {
 	rules.Register(&runDeadlineRule{rules.NewBaseRule("run-killed-by-deadline", "patterns",
-		"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml and shell scripts: go test without -timeout 0 (its default is 10 minutes), timeout N around the run — the deadline throws away the work done and fails a run slowed by a busy machine",
+		"Detects a deadline on a run of tests, a build or a deploy in .graft.yaml, shell scripts and systemd units: go test without -timeout 0 (its default is 10 minutes), timeout N around the run, timeout of 10 minutes or longer around any script, and a start timeout of 30 minutes or longer in a oneshot systemd unit — the deadline throws away the work done and fails a run slowed by a busy machine",
 		core.SeverityHigh)})
 }
 
 const (
 	goTestDeadlineFix = "Pass -timeout 0 to go test; look into a run that takes too long instead of killing it"
-	timeoutFix        = "Drop timeout; report that the run takes long and let it finish"
+	// longScriptDeadline is the length from which a script under timeout is a
+	// run of work and not one command or request.
+	longScriptDeadline = 10 * time.Minute
+
+	timeoutFix = "Drop timeout; report that the run takes long and let it finish"
 )
 
-// AnalyzeFile reads a .graft.yaml file or a shell script.
+// AnalyzeFile reads a .graft.yaml file, a shell script or a systemd unit.
 func (r *runDeadlineRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+	if ctx.IsSystemdService() || ctx.IsSystemdServiceDropIn() {
+		return r.checkUnit(ctx)
+	}
 	src := &patternkit.ShellSource{Ctx: ctx}
 	if commands, ok := patternkit.ReadGraftCommands(ctx); ok {
 		var out []*core.Violation
@@ -58,10 +70,26 @@ func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags strin
 			out = appendReport(out, src.Report(r, line, message, suggestion))
 		}
 	}
-	for i := range calls {
-		call := &calls[i]
-		if timeouts && killsRun(call, testDir.MatchString(src.Ctx.RelPath)) {
-			report(call.Line, "timeout stops a run of tests, a build or a deploy, and the work done by then is lost", timeoutFix)
+	if timeouts {
+		amongTests := testDir.MatchString(src.Ctx.RelPath)
+		inVariable := make(map[string]bool)
+		for _, command := range assignedCommands(text) {
+			for i := range command.calls {
+				call := &command.calls[i]
+				if message := killedRun(call, scriptText{text, command.offset}, amongTests); message != "" {
+					inVariable[strings.Join(call.Args, " ")] = true
+					report(command.line+call.Line-1, message, timeoutFix)
+				}
+			}
+		}
+		for i := range calls {
+			call := &calls[i]
+			if call.Offset < 0 && inVariable[strings.Join(call.Args, " ")] {
+				continue // ssh host "$cmd": found where the text is assigned
+			}
+			if message := killedRun(call, scriptText{text, max(call.Offset, 0)}, amongTests); message != "" {
+				report(call.Line, message, timeoutFix)
+			}
 		}
 	}
 	for i := range calls {
@@ -88,11 +116,61 @@ func shellCalls(text string) []shellcmd.Call {
 	return calls
 }
 
-// killsRun reports timeout N around tests, a build or a deploy. Among tests,
-// a script the call runs may be the one under test.
-func killsRun(call *shellcmd.Call, amongTests bool) bool {
+// assignedCommand is a command text a script keeps in a variable, to run it
+// later or on another host.
+type assignedCommand struct {
+	calls        []shellcmd.Call
+	line, offset int
+}
+
+// assignedCommands returns the texts with a timeout in them that the script
+// assigns in quotes: cmd+=" timeout 1200 tools/trace.sh $port". Such a text
+// may be a part of a command; one that does not parse alone is passed over.
+func assignedCommands(text string) []assignedCommand {
+	if !assignedTimeout.MatchString(text) {
+		return nil
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil {
+		return nil // expected for a text outside the bash grammar
+	}
+	var out []assignedCommand
+	syntax.Walk(file, func(node syntax.Node) bool {
+		assign, ok := node.(*syntax.Assign)
+		if !ok || assign.Value == nil || len(assign.Value.Parts) != 1 {
+			return true
+		}
+		quoted := assign.Value.Parts[0]
+		start, end := int(quoted.Pos().Offset())+1, int(quoted.End().Offset())-1
+		var command string
+		switch quoted := quoted.(type) {
+		case *syntax.SglQuoted:
+			if quoted.Dollar {
+				return true
+			}
+			command = quoted.Value
+		case *syntax.DblQuoted:
+			if quoted.Dollar {
+				return true
+			}
+			command = quotedEscape.ReplaceAllString(text[start:end], "$1")
+		default:
+			return true
+		}
+		if strings.Contains(command, "timeout") {
+			out = append(out, assignedCommand{shellCalls(command), int(quoted.Pos().Line()), start})
+		}
+		return true
+	})
+	return out
+}
+
+// killedRun returns what timeout N around a call stops: tests, a build or a
+// deploy at any length, any other script at a long one; "" for no run. Among
+// tests, a script the call runs may be the one under test.
+func killedRun(call *shellcmd.Call, text scriptText, amongTests bool) string {
 	if call.Name != "timeout" && call.Name != "gtimeout" {
-		return false
+		return ""
 	}
 	// The options are read here and not by shellcmd.Unwrap: it gives the command
 	// behind timeout but not the duration, and a duration of zero is no deadline.
@@ -103,8 +181,12 @@ func killsRun(call *shellcmd.Call, amongTests bool) bool {
 		}
 		args = args[min(1, len(args)):]
 	}
-	if len(args) < 2 || noDeadline(args[0]) {
-		return false
+	if len(args) < 2 {
+		return ""
+	}
+	deadline, known := timeoutLength(args[0], text)
+	if known && deadline == 0 {
+		return ""
 	}
 	words := make([]string, 0, len(args))
 	for _, a := range args[1:] {
@@ -115,22 +197,41 @@ func killsRun(call *shellcmd.Call, amongTests bool) bool {
 	}
 	inner := shellCalls(strings.Join(words, " "))
 	for i := range inner {
-		if runsWork(&inner[i]) && (!amongTests || calledScript(&inner[i]) == "") {
-			return true
+		script := calledScript(&inner[i])
+		if amongTests && script != "" {
+			continue
+		}
+		if runsWork(&inner[i]) {
+			return "timeout stops a run of tests, a build or a deploy, and the work done by then is lost"
+		}
+		if script != "" && deadline >= longScriptDeadline && !lookScript.MatchString(path.Base(script)) {
+			return "timeout of " + deadline.String() + " stops the script " + path.Base(script) + ": a deadline this long covers a run of work, and what is done by then is lost"
 		}
 	}
-	return false
+	return ""
 }
 
-// noDeadline reports a duration of zero, which is no deadline: 0, 0s, the
-// default of an expansion ${T:-0}.
-func noDeadline(value string) bool {
-	value = strings.Trim(value, `"'`)
-	if m := expansionDefault.FindStringSubmatch(value); m != nil {
-		value = m[1]
+// timeoutLength reads the duration of timeout: a number with s, m, h or d, in
+// the word itself, as the default of its expansion (${T:-20m}) or in the
+// variable it names. Zero is no deadline; false when the text does not tell.
+func timeoutLength(word string, text scriptText) (time.Duration, bool) {
+	word = strings.Trim(word, `"'`)
+	if strings.HasPrefix(word, "$") {
+		values := text.values(word)
+		if len(values) == 0 {
+			return 0, false
+		}
+		word = strings.Trim(values[len(values)-1], `"'`)
 	}
-	d, err := time.ParseDuration(value)
-	return err == nil && d == 0
+	m := timeoutNumber.FindStringSubmatch(word)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration(n * float64(unitLengths[m[2]])), true
 }
 
 var (
@@ -138,6 +239,8 @@ var (
 	timeoutFlag      = regexp.MustCompile(`(?:^|[\s"'(=])--?(?:test\.)?timeout(?:=|["']?\s+)["']?([^\s"')]+)`)
 	expandedName     = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 	goTestText       = regexp.MustCompile(`(?s)\bgo\b.*\btest\b`)
+	timeoutNumber    = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)([smhd]?)$`)
+	assignedTimeout  = regexp.MustCompile(`(?s)=["'].*\btimeout\b`)
 	goFlagsSet       = regexp.MustCompile(`(export\s+)?\bGOFLAGS=("[^"]*"|'[^']*'|\S*)`)
 )
 
