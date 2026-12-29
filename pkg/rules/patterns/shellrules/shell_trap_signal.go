@@ -2,6 +2,7 @@ package shellrules
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -280,23 +281,21 @@ func resolveHandlerWord(word *syntax.Word, params []string) string {
 	return ""
 }
 
+// handlerKill returns the signal a kill in a handler sends and whether its only
+// target is the shell itself.
 func handlerKill(args []*syntax.Word, params []string) (uint8, bool) {
-	signal := uint8(2) // kill without a signal sends TERM
-	if len(args) == 0 {
+	words := make([]string, len(args))
+	for i, arg := range args {
+		words[i] = resolveHandlerWord(arg, params)
+	}
+	kill := shellcmd.ParseKill(words)
+	if kill.Lists || kill.Targets != len(args)-1 || !isCurrentShellPID(args[kill.Targets]) {
 		return 0, false
 	}
-	first := resolveHandlerWord(args[0], params)
-	if first == "-s" && len(args) >= 2 {
-		signal = trapSignalMask(resolveHandlerWord(args[1], params))
-		args = args[2:]
-	} else if strings.HasPrefix(first, "-") && first != "--" {
-		signal = trapSignalMask(strings.TrimPrefix(first, "-"))
-		args = args[1:]
+	if !slices.ContainsFunc(kill.Signals, func(s shellcmd.KillSignal) bool { return !s.Later }) {
+		return trapSignalMask("TERM"), true // kill without a signal
 	}
-	if len(args) > 0 && wordLit(args[0]) == "--" {
-		args = args[1:]
-	}
-	return signal, len(args) == 1 && isCurrentShellPID(args[0])
+	return trapSignalMask(kill.Signal()), true
 }
 
 // trapSignalMask reads INT or TERM by its name in any case, or by its number

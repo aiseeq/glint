@@ -320,12 +320,16 @@ func badKill(s string) bool {
 // process group. literal(i) tells that args[i] reaches kill as written, so a
 // $PPID there is text, not the parent; nil means no word is known literal.
 func badKillArgs(args []string, literal func(int) bool) bool {
-	for i := range args {
-		args[i] = unquote(args[i])
+	// An expansion without quotes may bring more words: with sig='TERM 0' the
+	// command kill -s $sig -s 0 sends TERM.
+	splits := make([]bool, len(args))
+	for i, arg := range args {
+		splits[i] = strings.ContainsAny(arg, "$`") && !strings.HasPrefix(arg, `"`) && (literal == nil || !literal(i))
+		args[i] = unquote(arg)
 	}
 	kill := shellcmd.ParseKill(args)
 	if kill.Lists || !terminatingShellSignal(kill.Signal()) && !slices.ContainsFunc(kill.Signals, func(s shellcmd.KillSignal) bool {
-		return s.Later && terminatingShellSignal(s.Value)
+		return splits[s.Index] || s.Later && terminatingShellSignal(s.Value)
 	}) {
 		return false
 	}

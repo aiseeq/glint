@@ -499,6 +499,10 @@ kill -l 0
 kill -L
 kill -n 15 -1 # want
 kill -s TERM 0 # want
+kill -s $sig -s 0 -42 "$PPID" # want
+kill -s "$sig" -s 0 "$PPID"
+kill -s TERM -s 0 "$PPID"
+kill -s 0 -s TERM "$PPID" # want
 kill $(pgrep -P $PPID)
 kill -9 `+"`pgrep -P $PPID`"+`
 `)

@@ -490,13 +490,22 @@ func (c *Config) SeverityOverrideFor(category, rule string) (Severity, bool, err
 // ConfigFileName is the configuration file of a project.
 const ConfigFileName = ".glint.yaml"
 
-// FindConfig searches for .glint.yaml in the directory and its parents
+// formerConfigFileName is the second name glint read the configuration by.
+const formerConfigFileName = "glint.yaml"
+
+// FindConfig searches for .glint.yaml in the directory and its parents. A
+// configuration under the former name is an error: without it the check would
+// run with other settings than the project has.
 func FindConfig(startDir string) (string, error) {
 	dir := startDir
 	for {
 		configPath := filepath.Join(dir, ConfigFileName)
 		if _, err := os.Stat(configPath); err == nil {
 			return configPath, nil
+		}
+		former := filepath.Join(dir, formerConfigFileName)
+		if _, err := os.Stat(former); err == nil {
+			return "", fmt.Errorf("%s is not read: rename it to %s", former, ConfigFileName)
 		}
 
 		parent := filepath.Dir(dir)

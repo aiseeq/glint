@@ -1180,20 +1180,48 @@ Q=$(pgrep -f TestShellPgrepMatchesOwnScript | head -1)
 `)
 }
 
-func TestSelfFindingPattern(t *testing.T) {
-	for rest, want := range map[string]string{
-		"-Af x":            "",
-		"-v -f x":          "",
-		"-f -- -v":         "-v",
-		"-lf x":            "x",
-		"-n -f x | head":   "x",
-		"-f -u root 'a b'": "a b",
-		"--env -f x":       "",
-		"x":                "",
-		"-f":               "",
-		"-f \\\n  x":       "x",
-		"-f # -A x":        "",
-	} {
-		assert.Equal(t, want, selfFindingPattern("pgrep", rest), rest)
-	}
+// The arguments are read by the shell parser: a value of an option, a
+// redirection, a substitution and a comment are not taken for something else.
+func TestShellPgrepArguments(t *testing.T) {
+	shellWanted(t, "shell-pgrep-matches-own-wrapper", "arguments.sh", `#!/bin/bash
+bash -c 'pkill -f -u $(id -u) worker; echo done' # want
+bash -c 'pkill -f -u "$(id -u)" worker; echo done' # want
+bash -c 'pgrep -f -d "-v" worker; true' # want
+bash -c 'pgrep -f worker -dv; true' # want
+bash -c 'pgrep -f worker > -A' # want
+bash -c 'if pgrep -f worker >/dev/null 2>&1; then echo up; fi' # want
+if bash -c 'pgrep -f worker >/dev/null 2>&1'; then # want
+	n=$(bash -c 'pgrep -n -f worker | head -1') # want
+fi
+bash -c 'pgrep -f "-A" worker'
+bash -c 'pgrep -fv worker; true'
+bash -c 'pgrep -f # -A worker'
+bash -c '# pgrep worker -f'
+bash -c 'echo "pgrep worker -f"'
+bash -c 'echo "$(pgrep worker -f)"' # want
+bash -c 'trap "pkill -f worker" EXIT; true' # want
+bash -c "trap \"pkill -f worker\" EXIT; true" # want
+ssh node 'sudo /usr/bin/pkill -f worker; true' # want
+bash -c '
+  echo "stop: pkill -f worker"
+  pgrep -x foo || pkill -f -u $(id -u) worker # want
+  pgrep -f \
+    -A worker
+  true'
+`)
+}
+
+// Every command of a captured script counts, not the first of a line.
+func TestShellPgrepInCapturedHeredoc(t *testing.T) {
+	shellWanted(t, "shell-pgrep-matches-own-wrapper", "captured.sh", `#!/bin/bash
+script=$(cat <<'END'
+# pkill -f worker
+echo "pkill -f worker"
+pgrep -x foo || pkill -f worker; echo done # want
+pgrep -f \
+  -A worker
+END
+)
+bash -c "$script"
+`)
 }

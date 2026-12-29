@@ -3,7 +3,9 @@ package shellrules
 import (
 	"go/ast"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
@@ -145,15 +147,24 @@ var (
 	dotenvSyntax = regexp.MustCompile(`\^#|="|\\"|'\\''|"'"'"'`)
 )
 
-// editsInPlace reports a step that edits a file in place: sed -E -i.
-func editsInPlace(step patternkit.ShellSegment) bool {
-	calls := shellCalls(patternkit.CommandPrefix.ReplaceAllString(step.Trimmed(), ""))
+// inPlaceEdits returns the commands of a shell text that edit files in place,
+// as written: sed -E -i, perl -pi.
+func inPlaceEdits(text string) []string {
+	var out []string
+	calls := shellCalls(text)
 	for i := range calls {
 		if _, inPlace := shellcmd.InPlaceFiles(calls[i].Name, calls[i].Args); inPlace {
-			return true
+			out = append(out, calls[i].Raw)
 		}
 	}
-	return false
+	return out
+}
+
+// rewritesDotenv reports a step whose sed or awk reads .env with a program for
+// its comments or quotes, and not the line of one key.
+func rewritesDotenv(text string) bool {
+	return textFilter.MatchString(text) && dotenvPath.MatchString(text) && dotenvSyntax.MatchString(text) &&
+		!dotenvKeyGrep.MatchString(text) && !dotenvParamKeyGrep.MatchString(text)
 }
 
 // shellRewrites reports sed or awk turning .env into another env file: the
@@ -162,9 +173,23 @@ func editsInPlace(step patternkit.ShellSegment) bool {
 // a parser.
 func (r *HandRolledDotenvParserRule) shellRewrites(src *patternkit.ShellSource) []*core.Violation {
 	var out []*core.Violation
+	// Read once a line needs it: most scripts have none.
+	edits := sync.OnceValue(func() []string {
+		if src.Make {
+			return nil
+		}
+		return inPlaceEdits(strings.Join(src.Ctx.Lines, "\n"))
+	})
 	for _, l := range src.Lines {
 		for _, seg := range patternkit.Segments(l.Text) {
-			if !textFilter.MatchString(seg.Text) || editsInPlace(seg) || !dotenvPath.MatchString(seg.Text) || !dotenvSyntax.MatchString(seg.Text) || dotenvKeyGrep.MatchString(seg.Text) || dotenvParamKeyGrep.MatchString(seg.Text) {
+			text := seg.Text
+			if !rewritesDotenv(text) {
+				continue
+			}
+			for _, edit := range slices.Concat(edits(), inPlaceEdits(patternkit.CommandPrefix.ReplaceAllString(seg.Trimmed(), ""))) {
+				text = strings.ReplaceAll(text, edit, "")
+			}
+			if !rewritesDotenv(text) {
 				continue
 			}
 			out = appendReport(out, src.Report(r, l.LineAt(seg.Offset),

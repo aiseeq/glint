@@ -16,7 +16,15 @@ if ! sed -E -i '/^#/d' .env; then
 	exit 1
 fi
 (cd app && sed -E -i '/^#/d' .env)
+case "$mode" in edit) sed -i '/^#/d' .env ;; esac
+case "$mode" in
+	edit) sed -E -i '/^#/d' .env ;;
+	copy) sed -E '/^#/d' .env > .env.clean ;; # want
+esac
 sed -E '/^#/d' .env > .env.clean # want
+(sed -E -i 's/a/b/' other; sed '/^#/d' .env > .env.clean) # want
+(perl -pi -e 's/a/b/' other; sed '/^#/d' .env > .env.clean) # want
+(sed -E -i '/^#/d' .env; sed 's/a/b/' other > copy)
 sed -e '/^#/d' -e 's/-i //' .env > .env.clean # want
 if ! sed -E '/^#/d' .env > .env.clean; then # want
 	exit 1

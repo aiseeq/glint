@@ -219,6 +219,30 @@ while [ "$stopped" != 1 ]; do sleep 1; done
 trap 'trap - INT; kill -INT $$' TERM # want
 while true; do sleep 1; done
 `)
+	shellWanted(t, "shell-trap-signal-without-exit", "number.sh", `#!/bin/bash
+trap 'trap - TERM; kill -n 15 $$' TERM
+while true; do sleep 1; done
+`)
+	shellWanted(t, "shell-trap-signal-without-exit", "long.sh", `#!/bin/bash
+trap 'trap - TERM; kill --signal=TERM $$' TERM
+while true; do sleep 1; done
+`)
+	shellWanted(t, "shell-trap-signal-without-exit", "attached.sh", `#!/bin/bash
+trap 'trap - TERM; kill -sTERM -- $$' TERM
+while true; do sleep 1; done
+`)
+	shellWanted(t, "shell-trap-signal-without-exit", "last.sh", `#!/bin/bash
+trap 'trap - TERM; kill -s INT -s TERM $$' TERM
+while true; do sleep 1; done
+`)
+	shellWanted(t, "shell-trap-signal-without-exit", "last_other.sh", `#!/bin/bash
+trap 'trap - TERM; kill -s TERM -s INT $$' TERM # want
+while true; do sleep 1; done
+`)
+	shellWanted(t, "shell-trap-signal-without-exit", "lists.sh", `#!/bin/bash
+trap 'trap - TERM; kill -l $$' TERM # want
+while true; do sleep 1; done
+`)
 	shellWanted(t, "shell-trap-signal-without-exit", "wrong_pid.sh", `#!/bin/bash
 trap 'trap - TERM; kill -TERM "$pid"' TERM # want
 while true; do sleep 1; done
