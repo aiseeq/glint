@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"reflect"
 	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -52,9 +51,15 @@ type fieldAccess struct {
 	// reach a decoder or an encoder inside a generic function (var out T;
 	// json.Unmarshal(body, &out)), and typeArgs the types the project puts in
 	// for each type parameter: its instances reach the codec as well.
-	decodedParams []*types.TypeParam
-	encodedParams []*types.TypeParam
+	decodedParams []codecParam
+	encodedParams []codecParam
 	typeArgs      map[*types.TypeParam][]types.Type
+	// instances are the instantiated generic types, calledMethods the methods
+	// of generic types selected on a value of the type, and interfaceMethods
+	// the ones selected on an interface, by name.
+	instances        map[*types.Named]bool
+	calledMethods    map[*types.Func]bool
+	interfaceMethods map[string]map[*types.Func]bool
 	// boxed are the named structs whose values reach an empty interface - an
 	// any parameter, fixed or variadic, or an element of a literal of any -
 	// following pointers, slices, maps and fields: reflection behind it
@@ -64,6 +69,8 @@ type fieldAccess struct {
 	// decoder (get(path string, out any) { ... Decode(out) }), with the
 	// indexes of those parameters.
 	decoderWrappers map[*types.Func][]int
+	// wrapperCodecs name the codec of each decoder wrapper.
+	wrapperCodecs map[*types.Func]string
 	// requestDecoded are the named structs decoded from the body of an
 	// incoming request (json.NewDecoder(r.Body).Decode(&req)): what the
 	// program's own clients send to it. requestWrappers are the decoder
@@ -88,7 +95,12 @@ func newFieldAccess() *fieldAccess {
 		boxed:        make(map[*types.Named]bool),
 		typeArgs:     make(map[*types.TypeParam][]types.Type),
 
+		instances:        make(map[*types.Named]bool),
+		calledMethods:    make(map[*types.Func]bool),
+		interfaceMethods: make(map[string]map[*types.Func]bool),
+
 		decoderWrappers: make(map[*types.Func][]int),
+		wrapperCodecs:   make(map[*types.Func]string),
 		requestDecoded:  make(map[*types.Named]bool),
 		requestWrappers: make(map[*types.Func]bool),
 		requestDecoders: make(map[types.Object]bool),
@@ -124,6 +136,7 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 			access.collect(file, pkg.Package.TypesInfo)
 		}
 	}
+	access.indirectMethodCalls()
 	access.addTypeArguments(access.decoded, access.decodedParams)
 	access.addTypeArguments(access.encoded, access.encodedParams)
 	if ctx.MultipleModules() {
@@ -192,6 +205,7 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 				if id, ok := ast.Unparen(arg).(*ast.Ident); ok {
 					if i, found := untyped[info.Uses[id]]; found && !slices.Contains(a.decoderWrappers[obj], i) {
 						a.decoderWrappers[obj] = append(a.decoderWrappers[obj], i)
+						a.wrapperCodecs[obj] = codecName(callee)
 					}
 					if _, found := untyped[info.Uses[id]]; found && a.decodesRequestBody(call, info) {
 						a.requestWrappers[obj] = true
@@ -365,110 +379,13 @@ func (a *fieldAccess) typeArguments(name *ast.Ident, info *types.Info) {
 	for i := range min(params.Len(), instance.TypeArgs.Len()) {
 		param, arg := params.At(i), instance.TypeArgs.At(i)
 		a.typeArgs[param] = append(a.typeArgs[param], arg)
+		if named, ok := types.Unalias(instance.Type).(*types.Named); ok {
+			a.instances[named] = true
+		}
 		if constraint, ok := param.Constraint().Underlying().(*types.Interface); ok && constraint.IsComparable() {
 			a.markHashed(arg)
 		}
 	}
-}
-
-// receiverTypeArguments records what a selected method of a generic type sees
-// in its receiver: in Client[Shop]{}.Load the E of func (c Client[E]) Load is
-// Shop. Each method is recorded apart: a type that is only sent through Save
-// is not one that Load decodes.
-func (a *fieldAccess) receiverTypeArguments(selection *types.Selection) {
-	fn, ok := selection.Obj().(*types.Func)
-	if !ok || fn.Signature().Recv() == nil {
-		return
-	}
-	receiver := types.Unalias(fn.Signature().Recv().Type())
-	if ptr, ok := receiver.(*types.Pointer); ok {
-		receiver = types.Unalias(ptr.Elem())
-	}
-	named, ok := receiver.(*types.Named)
-	if !ok {
-		return
-	}
-	params := core.SourceOf(a.ctx, fn.Origin()).Signature().RecvTypeParams()
-	for i := range min(params.Len(), named.TypeArgs().Len()) {
-		a.typeArgs[params.At(i)] = append(a.typeArgs[params.At(i)], named.TypeArgs().At(i))
-	}
-}
-
-// addTypeArguments adds to the set the structs put in for the type parameters,
-// also through other generic functions: in func call[T any]() { Call[T]() } the
-// argument of Call is itself a type parameter.
-func (a *fieldAccess) addTypeArguments(set map[*types.Named]bool, params []*types.TypeParam) {
-	followed := make(map[*types.TypeParam]bool)
-	for len(params) > 0 {
-		param := params[len(params)-1]
-		params = params[:len(params)-1]
-		if followed[param] {
-			continue
-		}
-		followed[param] = true
-		for _, arg := range a.typeArgs[param] {
-			addReachableStructs(set, arg)
-			params = append(params, reachableTypeParams(arg)...)
-		}
-	}
-}
-
-// reachableTypeParams returns the type parameters a codec reaches in a value
-// of the type through pointers, slices, maps and the fields it does not skip.
-func reachableTypeParams(t types.Type) []*types.TypeParam {
-	var params []*types.TypeParam
-	seen := make(map[types.Type]bool)
-	var walk func(types.Type)
-	walk = func(t types.Type) {
-		t = types.Unalias(t)
-		if seen[t] {
-			return
-		}
-		seen[t] = true
-		switch typ := t.(type) {
-		case *types.TypeParam:
-			params = append(params, typ)
-		case *types.Named:
-			// Only an instance and a type declared inside a generic function
-			// can hold a parameter: the rest of a large model is not walked.
-			obj := typ.Obj()
-			if typ.TypeArgs().Len() == 0 && (obj.Pkg() == nil || obj.Parent() == obj.Pkg().Scope()) {
-				return
-			}
-			walk(typ.Underlying())
-		case *types.Struct:
-			for i := range typ.NumFields() {
-				if !codecSkips(typ.Field(i), typ.Tag(i)) {
-					walk(typ.Field(i).Type())
-				}
-			}
-		case *types.Chan: // no codec carries one
-		case interface{ Elem() types.Type }: // a pointer, slice, array or map
-			walk(typ.Elem())
-		}
-	}
-	walk(t)
-	return params
-}
-
-// codecTagKeys are the tag keys by which the codecs name a field.
-var codecTagKeys = []string{"json", "yaml", "toml", "xml", "mapstructure"}
-
-// codecSkips reports a field no codec touches: an unexported one that is not
-// embedded, and one its tag takes out ("-") without naming it for another codec.
-func codecSkips(field *types.Var, tag string) bool {
-	if !field.Exported() && !field.Embedded() {
-		return true
-	}
-	skipped := false
-	for _, key := range codecTagKeys {
-		value, ok := reflect.StructTag(tag).Lookup(key)
-		if ok && value != "-" {
-			return false
-		}
-		skipped = skipped || ok
-	}
-	return skipped
 }
 
 // boxedElements records the values of a slice or map literal whose elements
@@ -533,7 +450,7 @@ func commaOKTypeAssertions(file *ast.File) map[*ast.TypeAssertExpr]bool {
 // selector classifies one field selector.
 func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets, nilTargets map[ast.Expr]bool) {
 	if selection, ok := info.Selections[sel]; ok {
-		a.receiverTypeArguments(selection)
+		a.methodCall(selection)
 		for _, embeddedField := range embeddedSelectionFields(sel, selection, info) {
 			a.dereferenced[a.ctx.SourceObject(embeddedField.Origin()).Pos()] = true
 		}
@@ -746,7 +663,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 		for _, i := range params {
 			if i < len(call.Args) {
 				addReachableStructs(a.decoded, info.TypeOf(call.Args[i]))
-				a.decodedParams = append(a.decodedParams, reachableTypeParams(info.TypeOf(call.Args[i]))...)
+				a.decodedParams = append(a.decodedParams, codecParams(info.TypeOf(call.Args[i]), a.wrapperCodecs[fn])...)
 				if a.requestWrappers[fn] {
 					addReachableStructs(a.requestDecoded, info.TypeOf(call.Args[i]))
 				}
@@ -760,7 +677,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 		}
 	}
 	var target map[*types.Named]bool
-	var params *[]*types.TypeParam
+	var params *[]codecParam
 	switch {
 	case slices.Contains(decodeFuncs, fn.Name()):
 		target, params = a.decoded, &a.decodedParams
@@ -776,7 +693,7 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	for i, arg := range call.Args {
 		if isUntypedParam(sig, i) {
 			addReachableStructs(target, info.TypeOf(arg))
-			*params = append(*params, reachableTypeParams(info.TypeOf(arg))...)
+			*params = append(*params, codecParams(info.TypeOf(arg), codecName(fn))...)
 		}
 	}
 }

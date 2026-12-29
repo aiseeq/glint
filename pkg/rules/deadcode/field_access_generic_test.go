@@ -2,6 +2,7 @@ package deadcode
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -238,11 +239,13 @@ func TestFieldAccessSkipsGenericFieldsOutsideTheCodec(t *testing.T) {
 	const sentOnly, decoded = "response-field-never-set:18", "unused-config-field:21"
 	for field, want := range map[string][]string{
 		"Local B `json:\"-\"`":                {sentOnly},
+		"Local B `json:\"-\" yaml:\"local\"`": {sentOnly},
 		"local B":                             {sentOnly, "unused-field:7"},
-		"Local B `json:\"-\" yaml:\"local\"`": {decoded},
+		"Local B `yaml:\"-\"`":                {decoded},
 		"Local B":                             {decoded},
 	} {
-		assert.Equal(t, want, deadcodeFindings(t, map[string]string{"web/web.go": `package web
+
+		source := `package web
 
 import "encoding/json"
 
@@ -251,10 +254,10 @@ type frame[A, B any] struct {
 	` + field + `
 }
 
-func read[A, B any](b []byte) (A, error) {
+func read[A, B any](b []byte) (frame[A, B], error) {
 	var f frame[A, B]
 	err := json.Unmarshal(b, &f)
-	return f.Data, err
+	return f, err
 }
 
 type reply struct {
@@ -266,14 +269,94 @@ type meta struct {
 }
 
 func Send(b []byte) ([]byte, error) {
-	id, err := read[int, reply](b)
+	got, err := READ[int, reply]END(b)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(reply{ID: id})
+	return json.Marshal(reply{ID: got.Data})
 }
 
-func ID(b []byte) (int, error) { return read[int, meta](b) }
-`}), field)
+func ID(b []byte) (int, error) {
+	got, err := READ[int, meta]END(b)
+	return got.Data, err
+}
+
+func load[T any](b []byte) (v T, err error) {
+	err = into(b, &v)
+	return v, err
+}
+
+func into(b []byte, out any) error { return json.Unmarshal(b, out) }
+`
+		// The parameter stands in the struct decoded, or the struct is put in.
+		for name, read := range map[string]*strings.Replacer{
+			"parameter": strings.NewReplacer("READ", "read", "END", ""),
+			"argument":  strings.NewReplacer("READ", "load[frame", "END", "]"),
+		} {
+			assert.Equal(t, want, deadcodeFindings(t, map[string]string{"web/web.go": read.Replace(source)}), "%s: %s", name, field)
+		}
+	}
+}
+
+// A method called through an interface, by the project or by a library, works
+// with what is put in for its type, also when another type's is called directly.
+func TestFieldAccessFollowsMethodsBehindInterfaces(t *testing.T) {
+	const direct = `
+func Direct() ([]byte, error) { return writer[int]{}.Write(1) }
+`
+	for name, use := range map[string]string{
+		"interface": `
+type sink interface{ Write(Alert) ([]byte, error) }
+
+func send(s sink, v Alert) ([]byte, error) { return s.Write(v) }
+
+func Copy(b []byte) ([]byte, error) { return send(writer[Alert]{}, read[Alert](b)) }
+` + direct,
+		"embedded": `
+type sink interface {
+	Write(Alert) ([]byte, error)
+	Close()
+}
+
+type file struct{ writer[Alert] }
+
+func (file) Close() {}
+
+func send(s sink, v Alert) ([]byte, error) { return s.Write(v) }
+
+func Copy(b []byte) ([]byte, error) { return send(file{}, read[Alert](b)) }
+` + direct,
+		"generic interface": `
+type sink[T any] interface{ Write(T) ([]byte, error) }
+
+func send[T any](s sink[T], v T) ([]byte, error) { return s.Write(v) }
+
+func Copy(b []byte) ([]byte, error) { return send[Alert](writer[Alert]{}, read[Alert](b)) }
+` + direct,
+		"library": `
+func Copy(b []byte) (any, Alert) { return writer[Alert]{}, read[Alert](b) }
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, deadcodeFindings(t, map[string]string{"web/web.go": `package web
+
+import "encoding/json"
+
+type Alert struct {
+	Failed bool ` + "`json:\"failed\"`" + `
+}
+
+func read[T any](b []byte) (v T) {
+	if err := json.Unmarshal(b, &v); err != nil {
+		panic(err)
+	}
+	return v
+}
+
+type writer[T any] struct{}
+
+func (writer[T]) Write(v T) ([]byte, error) { return json.Marshal(v) }
+` + use}))
+		})
 	}
 }
