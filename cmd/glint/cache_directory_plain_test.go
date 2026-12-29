@@ -103,6 +103,7 @@ func TestPruneResultCachesBoundsTheDirectory(t *testing.T) {
 		{".results-456", time.Minute, 10},           // a save in progress: kept
 		{".aa-build1.gob.tmp-123", time.Hour, 10},   // a crashed atomic save: removed
 		{".bb-build1.gob.tmp-456", time.Minute, 10}, // an atomic save in progress: kept
+		{"cc-build1.gob.tmp-789", time.Hour, 10},    // no name of an atomic save: not ours, kept
 		{"notes.txt", 40 * 24 * time.Hour, 10},      // not a cache: kept
 	}
 	for _, f := range files {
@@ -119,7 +120,7 @@ func TestPruneResultCachesBoundsTheDirectory(t *testing.T) {
 	for _, entry := range left {
 		names = append(names, entry.Name())
 	}
-	assert.ElementsMatch(t, []string{"aa-build1.gob", "bb-build1.gob", "ff-build0.gob", ".results-456", ".bb-build1.gob.tmp-456", "notes.txt"}, names)
+	assert.ElementsMatch(t, []string{"aa-build1.gob", "bb-build1.gob", "ff-build0.gob", ".results-456", ".bb-build1.gob.tmp-456", "cc-build1.gob.tmp-789", "notes.txt"}, names)
 }
 
 // The severity filter, the failure threshold and the output format apply to

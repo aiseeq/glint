@@ -1149,13 +1149,10 @@ func pruneResultCaches(dir string, now time.Time, build string, limits cacheLimi
 	return pruneCacheEntries(dir, entries, now, build, limits)
 }
 
+// isAtomicCacheTemp tells the temporary file of a cache save cut short.
 func isAtomicCacheTemp(name string) bool {
-	marker := strings.LastIndex(name, ".gob.tmp-")
-	if marker < 1 {
-		return false
-	}
-	random := name[marker+len(".gob.tmp-"):]
-	return random != "" && strings.Trim(random, "0123456789") == ""
+	original, ok := atomicfile.OriginalName(name)
+	return ok && filepath.Ext(original) == ".gob"
 }
 
 // pruneCacheEntries removes the caches no run of this build can use — those

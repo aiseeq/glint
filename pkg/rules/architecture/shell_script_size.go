@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -266,9 +265,11 @@ func gitSaid(err error, texts ...string) bool {
 // failure carries git's own words.
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"--no-replace-objects", "-C", dir}, args...)...)
-	env, err := repositoryNeutralEnv(os.Environ())
+	// The settings of the command line stay: safe.directory among them lets git
+	// read the repository of another owner.
+	env, err := gitroot.CleanLocalEnvPreservingConfig(os.Environ())
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("find the variables of another repository: %w", err)
 	}
 	cmd.Env = append(env, "LC_ALL=C")
 	out, err := cmd.Output()
@@ -280,20 +281,6 @@ func gitOutput(dir string, args ...string) (string, error) {
 		return string(out), fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return string(out), nil
-}
-
-// repositoryNeutralEnv drops the variables that bind git to a repository, as a
-// hook sets them for its own. The settings of the command line stay:
-// safe.directory among them lets git read the repository of another owner.
-func repositoryNeutralEnv(env []string) ([]string, error) {
-	names, err := gitroot.LocalEnvVars()
-	if err != nil {
-		return nil, fmt.Errorf("find the variables of another repository: %w", err)
-	}
-	names = slices.DeleteFunc(names, func(name string) bool {
-		return name == "GIT_CONFIG_COUNT" || name == "GIT_CONFIG_PARAMETERS"
-	})
-	return gitroot.Without(env, names), nil
 }
 
 // sizeText prints a byte count in kilobytes rounded up to a tenth, trailing

@@ -10,24 +10,31 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/glint/pkg/core"
 )
 
-func TestRepositoryNeutralEnvKeepsCommandLineSettings(t *testing.T) {
-	settings := []string{
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=safe.directory",
-		"GIT_CONFIG_VALUE_0=/foreign",
-		"GIT_CONFIG_PARAMETERS='safe.directory'='/foreign'",
+// git is asked about the repository of dir also inside a hook of another one,
+// and with the settings of the command line.
+func TestGitOutputKeepsCommandLineSettings(t *testing.T) {
+	repo := emptyRepo(t)
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "foreign"))
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "example.counted")
+	t.Setenv("GIT_CONFIG_VALUE_0", "one")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'example.listed'='two'")
+	for name, want := range map[string]string{"example.counted": "one\n", "example.listed": "two\n"} {
+		got, err := gitOutput(repo, "config", name)
+		require.NoError(t, err, name)
+		assert.Equal(t, want, got, name)
 	}
-	env, err := repositoryNeutralEnv(append([]string{"GIT_DIR=/foreign/.git", "GIT_PREFIX=sub/"}, settings...))
+	_, err := gitOutput(repo, "rev-parse", "--git-dir")
 	require.NoError(t, err)
-	assert.Equal(t, settings, env)
 }
 
 func neutralEnv(t *testing.T) []string {
 	t.Helper()
-	env, err := repositoryNeutralEnv(os.Environ())
+	env, err := gitroot.CleanLocalEnvPreservingConfig(os.Environ())
 	require.NoError(t, err)
 	return env
 }
