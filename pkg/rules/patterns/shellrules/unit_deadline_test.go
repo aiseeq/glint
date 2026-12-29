@@ -60,6 +60,7 @@ func TestRunKilledByDeadlineLongScript(t *testing.T) {
 cmd='mkdir -p out; pids=();'
 while read -r port name; do
 	cmd+=" timeout --signal=TERM --kill-after=60 1200 tools/trace.sh -p $port -o $name" # want
+	cmd+=" -e LOOP=1"
 	cmd+=" </dev/null & pids+=(\$!);"
 done <"$1"
 ssh host "$cmd"

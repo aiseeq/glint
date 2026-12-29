@@ -72,20 +72,24 @@ func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags strin
 	}
 	if timeouts {
 		amongTests := testDir.MatchString(src.Ctx.RelPath)
-		inVariable := make(map[string]bool)
+		var found [][]string // the arguments of the calls found in variables
 		for _, command := range assignedCommands(text) {
 			for i := range command.calls {
 				call := &command.calls[i]
 				if message := killedRun(call, scriptText{text, command.offset}, amongTests); message != "" {
-					inVariable[strings.Join(call.Args, " ")] = true
+					found = append(found, call.Args)
 					report(command.line+call.Line-1, message, timeoutFix)
 				}
 			}
 		}
 		for i := range calls {
 			call := &calls[i]
-			if call.Offset < 0 && inVariable[strings.Join(call.Args, " ")] {
-				continue // ssh host "$cmd": found where the text is assigned
+			// ssh host "$cmd" is found where the text is assigned; the script
+			// may have added arguments to it since.
+			if call.Offset < 0 && slices.ContainsFunc(found, func(args []string) bool {
+				return len(args) <= len(call.Args) && slices.Equal(args, call.Args[:len(args)])
+			}) {
+				continue
 			}
 			if message := killedRun(call, scriptText{text, max(call.Offset, 0)}, amongTests); message != "" {
 				report(call.Line, message, timeoutFix)
