@@ -213,3 +213,59 @@ type Unused struct {
 `,
 	}))
 }
+
+// partsSource reads a list through a table of parts: the address of the list
+// lies in an any and reaches the decoder from there. The list itself, and the
+// address of one struct, are how a response is sent.
+func partsSource(body string) map[string]string {
+	return map[string]string{"parts/parts.go": `package parts
+
+import "encoding/json"
+
+type Proposal struct {
+	ID   string ` + "`json:\"id\"`" + `
+	Note string ` + "`json:\"note\"`" + `
+}
+
+type part struct {
+	path string
+	into any
+}
+
+func (p part) read(data []byte) error { return json.Unmarshal(data, p.into) }
+
+func reset(p *Proposal) { p.ID = "" }
+
+` + body}
+}
+
+func TestResponseFieldNeverSetListAddressInAny(t *testing.T) {
+	for name, body := range map[string]string{
+		"keyed literal":      `func load(list []Proposal) part { return part{path: "/p", into: &list} }`,
+		"positional literal": `func load(list []Proposal) []part { return []part{{"/p", &list}} }`,
+		"pointer elements":   `func load(list []Proposal) []*part { return []*part{{"/p", &list}} }`,
+		"named list": `type proposals []Proposal
+func load(list proposals) part { return part{into: &list} }`,
+		"slice of any":     `func load(list []Proposal) []any { return []any{&list} }`,
+		"map of any":       `func load(list map[string]Proposal) map[string]any { return map[string]any{"p": &list} }`,
+		"field assignment": `func load(p *part, list []Proposal) { p.into = &list }`,
+		"variable":         `func load(list []Proposal) any { var into any = &list; return into }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, responseFieldNeverSetLines(t, partsSource(body)))
+		})
+	}
+}
+
+func TestResponseFieldNeverSetSentInAny(t *testing.T) {
+	for name, body := range map[string]string{
+		"address of one struct": `func send(p Proposal) part { return part{into: &p} }`,
+		"the list itself":       `func send(list []Proposal) part { return part{into: list} }`,
+		"address not in an any": `func send(list []Proposal) *[]Proposal { all := &list; return all }`,
+		"slice of addresses":    `func send(list []Proposal) []*[]Proposal { return []*[]Proposal{&list} }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Len(t, responseFieldNeverSetLines(t, partsSource(body)), 1)
+		})
+	}
+}

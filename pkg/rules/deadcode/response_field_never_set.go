@@ -39,7 +39,8 @@ func init() {
 // Scan, a copier, jwt claims, a decode[T] helper), a
 // field with a db tag counts as set when some string of the code names the
 // column or some query selects every column, and a field without one counts
-// as set. A struct converted from
+// as set; so does the element of a list whose address is put into an any (a
+// table of calls with the destination of each). A struct converted from
 // another struct (View(src)) is filled by the conversion. Input types - a
 // …Request, …Filter, …Params, …Claims, …Config - are left to unused-field and
 // unused-config-field. never-assigned-field
@@ -76,7 +77,8 @@ type fillSources struct {
 	// converted holds the structs a conversion from another struct builds.
 	converted map[*types.Named]bool
 	// reflected holds the structs handed by pointer to an interface parameter
-	// or to a generic one.
+	// or to a generic one, and the elements of a list whose address is put into
+	// an any.
 	reflected map[*types.Named]bool
 	// words holds the identifier-shaped words of the code's string constants:
 	// the columns and aliases its queries name.
@@ -242,8 +244,17 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 						sources.subfieldWrite(lhs, info)
 						if len(node.Lhs) == len(node.Rhs) {
 							sources.queryVar(lhs, node.Rhs[i], info)
+							sources.listAddress(info.TypeOf(lhs), node.Rhs[i], info)
 						}
 					}
+				case *ast.ValueSpec:
+					if node.Type != nil {
+						for _, value := range node.Values {
+							sources.listAddress(info.TypeOf(node.Type), value, info)
+						}
+					}
+				case *ast.CompositeLit:
+					sources.listAddresses(node, info)
 				case *ast.IncDecStmt:
 					sources.subfieldWrite(node.X, info)
 				case *ast.UnaryExpr:
@@ -333,6 +344,60 @@ func (s fillSources) call(call *ast.CallExpr, info *types.Info) {
 				addReachableStructs(s.allColumns, ptr.Elem())
 			}
 		}
+	}
+}
+
+// listAddresses records the lists whose addresses a literal puts into an any:
+// a field of a struct, an element of a slice, array or map.
+func (s fillSources) listAddresses(lit *ast.CompositeLit, info *types.Info) {
+	typ := info.TypeOf(lit)
+	if typ == nil {
+		return
+	}
+	if ptr, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = ptr.Elem() // {...} for &T{...} among the elements of a []*T
+	}
+	for i, elt := range lit.Elts {
+		value := elt
+		pair, keyed := elt.(*ast.KeyValueExpr)
+		if keyed {
+			value = pair.Value
+		}
+		switch t := typ.Underlying().(type) {
+		case *types.Struct:
+			if keyed {
+				s.listAddress(info.TypeOf(pair.Key), value, info)
+			} else if i < t.NumFields() {
+				s.listAddress(t.Field(i).Type(), value, info)
+			}
+		case interface{ Elem() types.Type }:
+			s.listAddress(t.Elem(), value, info)
+		}
+	}
+}
+
+// listAddress records the element of a list whose address is put into an any:
+// the address is taken for a decoder to fill the list, while a list to be sent
+// goes as it is. The address of one struct says nothing: a response is sent so.
+func (s fillSources) listAddress(destination types.Type, value ast.Expr, info *types.Info) {
+	if destination == nil {
+		return
+	}
+	iface, ok := destination.Underlying().(*types.Interface)
+	if !ok || !iface.Empty() {
+		return
+	}
+	address, ok := ast.Unparen(value).(*ast.UnaryExpr)
+	if !ok || address.Op != token.AND {
+		return
+	}
+	list := info.TypeOf(address.X)
+	if list == nil {
+		return
+	}
+	switch elements := list.Underlying().(type) {
+	case *types.Slice, *types.Array, *types.Map:
+		addReachableStructs(s.reflected, elements)
 	}
 }
 
