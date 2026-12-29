@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -252,8 +253,6 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 			a.rawMemory(node, info)
 		case *ast.Ident:
 			a.typeArguments(node, info)
-		case *ast.FuncDecl:
-			a.receiverTypeParams(node, info)
 		case *ast.TypeAssertExpr:
 			// x.(type) of a type switch and a comma-ok assertion take a nil
 			// interface without panicking.
@@ -372,12 +371,13 @@ func (a *fieldAccess) typeArguments(name *ast.Ident, info *types.Info) {
 	}
 }
 
-// receiverTypeParams ties the type parameters a method names in its receiver
-// to the ones its type declares: func (c Client[E]) sees in E what is put in
-// for the T of type Client[T any].
-func (a *fieldAccess) receiverTypeParams(decl *ast.FuncDecl, info *types.Info) {
-	fn, ok := info.Defs[decl.Name].(*types.Func)
-	if !ok || fn.Signature().RecvTypeParams().Len() == 0 {
+// receiverTypeArguments records what a selected method of a generic type sees
+// in its receiver: in Client[Shop]{}.Load the E of func (c Client[E]) Load is
+// Shop. Each method is recorded apart: a type that is only sent through Save
+// is not one that Load decodes.
+func (a *fieldAccess) receiverTypeArguments(selection *types.Selection) {
+	fn, ok := selection.Obj().(*types.Func)
+	if !ok || fn.Signature().Recv() == nil {
 		return
 	}
 	receiver := types.Unalias(fn.Signature().Recv().Type())
@@ -388,10 +388,9 @@ func (a *fieldAccess) receiverTypeParams(decl *ast.FuncDecl, info *types.Info) {
 	if !ok {
 		return
 	}
-	declared := named.Origin().TypeParams()
-	for i := range min(declared.Len(), fn.Signature().RecvTypeParams().Len()) {
-		param := fn.Signature().RecvTypeParams().At(i)
-		a.typeArgs[param] = append(a.typeArgs[param], declared.At(i))
+	params := core.SourceOf(a.ctx, fn.Origin()).Signature().RecvTypeParams()
+	for i := range min(params.Len(), named.TypeArgs().Len()) {
+		a.typeArgs[params.At(i)] = append(a.typeArgs[params.At(i)], named.TypeArgs().At(i))
 	}
 }
 
@@ -414,8 +413,8 @@ func (a *fieldAccess) addTypeArguments(set map[*types.Named]bool, params []*type
 	}
 }
 
-// reachableTypeParams returns the type parameters a value of the type holds,
-// through pointers, slices, maps and fields.
+// reachableTypeParams returns the type parameters a codec reaches in a value
+// of the type through pointers, slices, maps and the fields it does not skip.
 func reachableTypeParams(t types.Type) []*types.TypeParam {
 	var params []*types.TypeParam
 	seen := make(map[types.Type]bool)
@@ -438,15 +437,38 @@ func reachableTypeParams(t types.Type) []*types.TypeParam {
 			}
 			walk(typ.Underlying())
 		case *types.Struct:
-			for field := range typ.Fields() {
-				walk(field.Type())
+			for i := range typ.NumFields() {
+				if !codecSkips(typ.Field(i), typ.Tag(i)) {
+					walk(typ.Field(i).Type())
+				}
 			}
-		case interface{ Elem() types.Type }: // a pointer, slice, array, map or channel
+		case *types.Chan: // no codec carries one
+		case interface{ Elem() types.Type }: // a pointer, slice, array or map
 			walk(typ.Elem())
 		}
 	}
 	walk(t)
 	return params
+}
+
+// codecTagKeys are the tag keys by which the codecs name a field.
+var codecTagKeys = []string{"json", "yaml", "toml", "xml", "mapstructure"}
+
+// codecSkips reports a field no codec touches: an unexported one that is not
+// embedded, and one its tag takes out ("-") without naming it for another codec.
+func codecSkips(field *types.Var, tag string) bool {
+	if !field.Exported() && !field.Embedded() {
+		return true
+	}
+	skipped := false
+	for _, key := range codecTagKeys {
+		value, ok := reflect.StructTag(tag).Lookup(key)
+		if ok && value != "-" {
+			return false
+		}
+		skipped = skipped || ok
+	}
+	return skipped
 }
 
 // boxedElements records the values of a slice or map literal whose elements
@@ -511,6 +533,7 @@ func commaOKTypeAssertions(file *ast.File) map[*ast.TypeAssertExpr]bool {
 // selector classifies one field selector.
 func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets, nilTargets map[ast.Expr]bool) {
 	if selection, ok := info.Selections[sel]; ok {
+		a.receiverTypeArguments(selection)
 		for _, embeddedField := range embeddedSelectionFields(sel, selection, info) {
 			a.dereferenced[a.ctx.SourceObject(embeddedField.Origin()).Pos()] = true
 		}

@@ -1,11 +1,13 @@
 package deadcode
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
@@ -168,4 +170,110 @@ func Copy(body []byte) ([]byte, error) {
 		lines = append(lines, v.Line)
 	}
 	assert.Equal(t, []int{7}, lines)
+}
+
+// deadcodeFindings runs the four rules that read the field accesses.
+func deadcodeFindings(t *testing.T, files map[string]string) []string {
+	t.Helper()
+	project := rulestest.Project(t, files)
+	var found []string
+	for _, rule := range []rules.GoProjectRule{
+		NewResponseFieldNeverSetRule(), NewNeverAssignedFieldRule(), NewUnusedConfigFieldRule(), NewUnusedFieldRule(),
+	} {
+		violations, err := rule.AnalyzeGoProject(project)
+		require.NoError(t, err)
+		for _, v := range violations {
+			found = append(found, fmt.Sprintf("%s:%d", v.Rule, v.Line))
+		}
+	}
+	return found
+}
+
+// A generic codec with both methods decodes only the types whose read is
+// called and encodes only the ones whose write is, also through a method of an
+// embedded codec.
+func TestFieldAccessTellsMethodsOfGenericTypeApart(t *testing.T) {
+	assert.ElementsMatch(t, []string{
+		"response-field-never-set:20", "never-assigned-field:21", "unused-config-field:24", "unused-field:25",
+	}, deadcodeFindings(t, map[string]string{"codec/codec.go": `package codec
+
+import "encoding/json"
+
+type codec[T any] struct{}
+
+func (codec[T]) read(b []byte) (v T, err error) {
+	err = json.Unmarshal(b, &v)
+	return v, err
+}
+
+func (c codec[T]) write(v T) ([]byte, error) { return c.encode(v) }
+
+func (codec[T]) encode(v T) ([]byte, error) { return json.Marshal(v) }
+
+type replies struct{ codec[reply] }
+
+type reply struct {
+	ID    int    ` + "`json:\"id\"`" + `
+	Title string ` + "`json:\"title\"`" + `
+	Count *int
+}
+type Config struct {
+	Failed bool ` + "`json:\"failed\"`" + `
+	Spare  int
+}
+
+func Read(b []byte) (Config, error) { return codec[Config]{}.read(b) }
+
+func Load(b []byte, c *Config) error { return json.Unmarshal(b, c) }
+
+func Send() ([]byte, error) { return replies{}.write(reply{ID: 1}) }
+
+func Value() int { v := reply{ID: 1}; return *v.Count }
+`}))
+}
+
+// A decoder leaves alone an unexported field and one its tag takes out: the
+// type put in for such a field is not decoded.
+func TestFieldAccessSkipsGenericFieldsOutsideTheCodec(t *testing.T) {
+	const sentOnly, decoded = "response-field-never-set:18", "unused-config-field:21"
+	for field, want := range map[string][]string{
+		"Local B `json:\"-\"`":                {sentOnly},
+		"local B":                             {sentOnly, "unused-field:7"},
+		"Local B `json:\"-\" yaml:\"local\"`": {decoded},
+		"Local B":                             {decoded},
+	} {
+		assert.Equal(t, want, deadcodeFindings(t, map[string]string{"web/web.go": `package web
+
+import "encoding/json"
+
+type frame[A, B any] struct {
+	Data A
+	` + field + `
+}
+
+func read[A, B any](b []byte) (A, error) {
+	var f frame[A, B]
+	err := json.Unmarshal(b, &f)
+	return f.Data, err
+}
+
+type reply struct {
+	ID    int    ` + "`json:\"id\"`" + `
+	Title string ` + "`json:\"title\"`" + `
+}
+type meta struct {
+	Failed bool ` + "`json:\"failed\"`" + `
+}
+
+func Send(b []byte) ([]byte, error) {
+	id, err := read[int, reply](b)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(reply{ID: id})
+}
+
+func ID(b []byte) (int, error) { return read[int, meta](b) }
+`}), field)
+	}
 }
