@@ -560,10 +560,8 @@ func nearestConfigRoot(dir string) (string, bool, error) {
 func runCheck(_ *cobra.Command, args []string) (runErr error) {
 	startTime := time.Now()
 	journal := runJournalEntry{Time: runJournalTime(startTime), Version: resolveVersion(), Findings: map[string]int{}, RuleMS: map[string]int64{}}
-	journalCachedFiles := 0
 	defer func() {
 		journal.WallMS = time.Since(startTime).Milliseconds()
-		journal.CachedFiles = journalCachedFiles
 		journal.Exit = runExitCode(runErr)
 		journal.RuleMS = ruleMilliseconds(timings)
 		appendRunJournalWarning(journal)
@@ -592,131 +590,170 @@ func runCheck(_ *cobra.Command, args []string) (runErr error) {
 	journal.Root = journalRoot(roots)
 	journal.Project = journalProject(journal.Root)
 
-	findings := checkFindings{issues: newFindingSet(), advisories: newFindingSet()}
-	if findings.baseline, err = runBaseline(); err != nil {
+	run := newCheckRun(&journal)
+	if run.findings.baseline, err = runBaseline(); err != nil {
 		return err
 	}
-	// Roots of one Go module share its typed load.
-	loader := core.NewGoProjectLoader()
-	analyzedFiles := make(map[string]struct{})
-	var stats output.Stats
-	outputFormat := ""
-	// Different roots can enable different rule sets; the reported count is
-	// how many distinct rules ran overall.
-	rulesRun := make(map[string]struct{})
+	for _, root := range roots {
+		if err := run.checkRoot(root); err != nil {
+			return err
+		}
+	}
+	if err := addDeadExceptions(&run.findings, run.deadRule, run.deadCheckConfigs); err != nil {
+		return err
+	}
+	return run.finish(startTime)
+}
+
+// checkRun gathers what one run finds in all its roots.
+type checkRun struct {
+	journal *runJournalEntry
+	// loader is one for all roots: roots of one Go module share its typed load.
+	loader   goProjectLoader
+	findings checkFindings
+	// analyzedFiles are the files by path: overlapping roots (./backend and
+	// ./backend/auth) walk the same file twice.
+	analyzedFiles map[string]struct{}
+	stats         output.Stats
+	outputFormat  string
+	// rulesRun are the distinct rules that ran overall: different roots can
+	// enable different rule sets.
+	rulesRun map[string]struct{}
 	// panics are the rule panics of every root: the run reports the other
 	// findings, names them and fails.
-	var panics rulePanics
+	panics rulePanics
 	// failed is set when a root reports a finding at or above its fail_on.
-	failed := false
-	// Configurations whose dead-exception finding file is in the run, by file:
-	// each is checked once.
-	deadCheckConfigs := make(map[string]*core.Config)
-	var deadRule *deadcode.DeadConfigExceptionRule
+	failed bool
+	// deadCheckConfigs are the configurations whose dead-exception finding
+	// file is in the run, by file: each is checked once.
+	deadCheckConfigs map[string]*core.Config
+	deadRule         *deadcode.DeadConfigExceptionRule
+}
 
-	for _, root := range roots {
-		projectRoot := root.dir
-		cfg, enabledRules, err := loadConfig(projectRoot)
-		if err != nil {
-			return err
-		}
-		if dead := recordDeadConfigRule(enabledRules, cfg, deadCheckConfigs); dead != nil {
-			deadRule = dead
-		}
-
-		if len(enabledRules) == 0 {
-			return fmt.Errorf("no rules enabled for %s — every category is disabled in the configuration", projectRoot)
-		}
-		if outputFormat == "" {
-			outputFormat = cfg.Settings.Output
-		}
-
-		// --no-cache asks shellcheck and tsc again too.
-		toolcache.Disabled = flagNoCache
-		loadDone := timings.phase("load " + projectRoot)
-		prepared, err := prepareScopedAnalysis(loader, root, cfg, enabledRules, !flagNoCache)
-		loadDone()
-		if err != nil {
-			return err
-		}
-		contexts, cache := prepared.contexts, prepared.cache
-
-		// Rules are process-wide singletons: cross-file state from a previous
-		// root must not influence this one.
-		rules.ResetState(enabledRules)
-
-		analyzeDone := timings.phase("analyze " + projectRoot)
-		violations, rootPanics, err := analyzePrepared(prepared, enabledRules, cfg)
-		analyzeDone()
-		if err != nil {
-			return err
-		}
-		panics = append(panics, rootPanics...)
-		if cache != nil {
-			journalCachedFiles += cache.reused
-			journal.noteCacheMiss(cache)
-			saveResultCache(cache, prepared, projectRoot)
-		}
-		violations, err = checkSuppressions(root, prepared, enabledRules, cfg, violations)
-		if err != nil {
-			return err
-		}
-		minSeverity, err := cfg.GetMinSeverity()
-		if err != nil {
-			return err
-		}
-		issues, err := findings.addShown(projectRoot, violations.BySeverity(minSeverity))
-		if err != nil {
-			return err
-		}
-		failOn, err := cfg.GetFailOn()
-		if err != nil {
-			return err
-		}
-		// Each root fails by its own threshold: roots can carry different configs.
-		failed = failed || issues.AnyAtLeast(failOn)
-
-		for _, ctx := range slices.Concat(contexts, prepared.excludedInstructions, prepared.ticketFiles) {
-			analyzedFiles[ctx.Path] = struct{}{}
-		}
-		stats.FilesSkipped += prepared.walker.Stats().SkippedFiles
-		stats.PackagesSkipped += len(prepared.skipped)
-		for _, rule := range enabledRules {
-			rulesRun[rule.Name()] = struct{}{}
-		}
+func newCheckRun(journal *runJournalEntry) *checkRun {
+	return &checkRun{
+		journal:          journal,
+		loader:           core.NewGoProjectLoader(),
+		findings:         checkFindings{issues: newFindingSet(), advisories: newFindingSet()},
+		analyzedFiles:    make(map[string]struct{}),
+		rulesRun:         make(map[string]struct{}),
+		deadCheckConfigs: make(map[string]*core.Config),
 	}
-	if err := addDeadExceptions(&findings, deadRule, deadCheckConfigs); err != nil {
+}
+
+// checkRoot runs the rules enabled for one root and adds what they find.
+func (c *checkRun) checkRoot(root analysisRoot) error {
+	projectRoot := root.dir
+	cfg, enabledRules, err := loadConfig(projectRoot)
+	if err != nil {
 		return err
 	}
-	stats.RulesRun = len(rulesRun)
-	stats.RulesPanicked = panics.rules()
-	// Overlapping roots (./backend and ./backend/auth) walk the same file twice.
-	stats.FilesAnalyzed = len(analyzedFiles)
-	journal.Files = stats.FilesAnalyzed
-	journal.Findings = findingsByRule(findings.issues.list)
-	stats.Duration = time.Since(startTime).Seconds()
+	if dead := recordDeadConfigRule(enabledRules, cfg, c.deadCheckConfigs); dead != nil {
+		c.deadRule = dead
+	}
+
+	if len(enabledRules) == 0 {
+		return fmt.Errorf("no rules enabled for %s — every category is disabled in the configuration", projectRoot)
+	}
+	if c.outputFormat == "" {
+		c.outputFormat = cfg.Settings.Output
+	}
+
+	// --no-cache asks shellcheck and tsc again too.
+	toolcache.Disabled = flagNoCache
+	loadDone := timings.phase("load " + projectRoot)
+	prepared, err := prepareScopedAnalysis(c.loader, root, cfg, enabledRules, !flagNoCache)
+	loadDone()
+	if err != nil {
+		return err
+	}
+
+	// Rules are process-wide singletons: cross-file state from a previous
+	// root must not influence this one.
+	rules.ResetState(enabledRules)
+
+	analyzeDone := timings.phase("analyze " + projectRoot)
+	violations, rootPanics, err := analyzePrepared(prepared, enabledRules, cfg)
+	analyzeDone()
+	if err != nil {
+		return err
+	}
+	c.panics = append(c.panics, rootPanics...)
+	if cache := prepared.cache; cache != nil {
+		c.journal.CachedFiles += cache.reused
+		c.journal.noteCacheMiss(cache)
+		saveResultCache(cache, prepared, projectRoot)
+	}
+	violations, err = checkSuppressions(root, prepared, enabledRules, cfg, violations)
+	if err != nil {
+		return err
+	}
+	if err := c.addFindings(projectRoot, cfg, violations); err != nil {
+		return err
+	}
+	c.count(prepared, enabledRules)
+	return nil
+}
+
+// addFindings adds the findings of a root that its configuration shows.
+func (c *checkRun) addFindings(projectRoot string, cfg *core.Config, violations core.ViolationList) error {
+	minSeverity, err := cfg.GetMinSeverity()
+	if err != nil {
+		return err
+	}
+	issues, err := c.findings.addShown(projectRoot, violations.BySeverity(minSeverity))
+	if err != nil {
+		return err
+	}
+	failOn, err := cfg.GetFailOn()
+	if err != nil {
+		return err
+	}
+	// Each root fails by its own threshold: roots can carry different configs.
+	c.failed = c.failed || issues.AnyAtLeast(failOn)
+	return nil
+}
+
+// count adds the files and rules of a root to the statistics of the run.
+func (c *checkRun) count(prepared *preparedRoot, enabledRules []rules.Rule) {
+	for _, ctx := range slices.Concat(prepared.contexts, prepared.excludedInstructions, prepared.ticketFiles) {
+		c.analyzedFiles[ctx.Path] = struct{}{}
+	}
+	c.stats.FilesSkipped += prepared.walker.Stats().SkippedFiles
+	c.stats.PackagesSkipped += len(prepared.skipped)
+	for _, rule := range enabledRules {
+		c.rulesRun[rule.Name()] = struct{}{}
+	}
+}
+
+// finish writes the report of the run and returns the error it fails with.
+func (c *checkRun) finish(startTime time.Time) error {
+	c.stats.RulesRun = len(c.rulesRun)
+	c.stats.RulesPanicked = c.panics.rules()
+	c.stats.FilesAnalyzed = len(c.analyzedFiles)
+	c.journal.Files = c.stats.FilesAnalyzed
+	c.journal.Findings = findingsByRule(c.findings.issues.list)
+	c.stats.Duration = time.Since(startTime).Seconds()
 	if err := writeTimingReport(); err != nil {
 		return fmt.Errorf("write timing report: %w", err)
 	}
 
-	report := output.Report{Issues: findings.issues.list, Advisories: findings.advisories.list, Stats: stats}
-	if err := writeResults(os.Stdout, outputFormat, report); err != nil {
+	report := output.Report{Issues: c.findings.issues.list, Advisories: c.findings.advisories.list, Stats: c.stats}
+	if err := writeResults(os.Stdout, c.outputFormat, report); err != nil {
 		return fmt.Errorf("output error: %w", err)
 	}
-	if len(panics) > 0 {
-		if err := panics.writeStacks(os.Stderr); err != nil {
+	if len(c.panics) > 0 {
+		if err := c.panics.writeStacks(os.Stderr); err != nil {
 			return err
 		}
-		return panics
+		return c.panics
 	}
-	if err := finishBaseline(findings.baseline); err != nil {
+	if err := finishBaseline(c.findings.baseline); err != nil {
 		return err
 	}
-
-	if failed {
+	if c.failed {
 		return errFindingsReported
 	}
-
 	return nil
 }
 

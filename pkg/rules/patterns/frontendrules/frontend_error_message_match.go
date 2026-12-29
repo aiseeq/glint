@@ -251,155 +251,190 @@ type textRef struct {
 // passes over the file.
 func (r *FrontendErrorMessageMatchRule) messageTexts(code []string, lineStarts []int, messageOf *regexp.Regexp) *textMarks {
 	bodies := r.helperDecls(code, lineStarts)
-	type declarationMatch struct {
-		name  string
-		value string
-		at    int // offset of the value in the file
-	}
-	var declarations []declarationMatch
+	declarations := r.textDeclarations(code, lineStarts)
 	names := nameIndex{names: make(map[string]bool)}
-	helperNames := make(map[string]bool)
+	calls := make(map[string]*regexp.Regexp)
 	for _, decl := range bodies.decls {
-		helperNames[decl.helper] = true
 		names.add(decl.param)
-	}
-	for i, line := range code {
-		if m := r.declaration.FindStringSubmatchIndex(line); m != nil {
-			declarations = append(declarations, declarationMatch{name: line[m[2]:m[3]], value: line[m[4]:m[5]], at: lineStarts[i] + m[4]})
-			names.add(line[m[2]:m[3]])
+		if calls[decl.helper] == nil {
+			calls[decl.helper] = regexp.MustCompile(`\b` + regexp.QuoteMeta(decl.helper) + `\s*\(`)
 		}
 	}
-	calls := make(map[string]*regexp.Regexp, len(helperNames))
-	for helper := range helperNames {
-		calls[helper] = regexp.MustCompile(`\b` + regexp.QuoteMeta(helper) + `\s*\(`)
+	for _, declaration := range declarations {
+		names.add(declaration.name)
 	}
-	callLines := indexHelperCalls(code, calls)
 
-	// read calls found with the variable a name at offset pos reads and with
-	// the innermost body around pos whose parameter it names.
-	read := func(scopes *helperScopes, name string, pos int, found func(textRef)) {
-		found(textRef{name: name, node: -1})
-		if node := scopes.innermost(name, pos); node >= 0 {
-			found(textRef{node: node})
-		}
-	}
-	marks := &textMarks{vars: make(map[string]bool), bodies: bodies, names: nameIndex{names: make(map[string]bool)}}
-	decls := bodies.scoped()
-	marks.active = make([]bool, len(decls))
-	nodesOf := make(map[string][]int)
-	for node, decl := range decls {
-		nodesOf[decl.helper] = append(nodesOf[decl.helper], node)
-	}
-	helpers := make(map[string]bool)
-	var queue []textRef
-	markVar := func(name string) {
-		if !marks.vars[name] {
-			marks.vars[name] = true
-			queue = append(queue, textRef{name: name, node: -1})
-		}
-	}
-	// A body inside another whose parameter has its name reads the outer
-	// parameter too, so marking a body marks those inside it.
-	markHelper := func(helper string) {
-		if helpers[helper] {
-			return
-		}
-		helpers[helper] = true
-		stack := slices.Clone(nodesOf[helper])
-		for len(stack) > 0 {
-			node := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if marks.active[node] {
-				continue
-			}
-			marks.active[node] = true
-			queue = append(queue, textRef{node: node})
-			stack = append(stack, bodies.inner[node]...)
-		}
-	}
+	spread := newMessageSpread(bodies)
 	// readers maps a name read to the declarations whose value reads it.
 	readers := make(map[textRef][]string)
 	scopes := newHelperScopes(bodies)
 	for _, declaration := range declarations {
 		if messageOf.MatchString(declaration.value) {
-			markVar(declaration.name)
+			spread.markVar(declaration.name)
 			continue
 		}
 		names.each(declaration.value, func(name string, at int) {
-			read(scopes, name, declaration.at+at, func(ref textRef) {
+			for _, ref := range scopes.refs(name, declaration.at+at) {
 				readers[ref] = append(readers[ref], declaration.name)
-			})
+			}
 		})
 	}
-	// all holds every helper call of the file and parents the call whose first
-	// argument holds each one: a name inside an inner argument is inside the
-	// outer ones too. argumentsOf maps a name read to the innermost calls
-	// whose first argument reads it.
-	var all []helperCall
-	var parents []int
+	// argumentsOf maps a name read to the innermost calls whose first
+	// argument reads it.
 	argumentsOf := make(map[textRef][]int)
+	var nested nestedCalls
 	scopes = newHelperScopes(bodies)
-	for i, line := range callLines {
+	for i, line := range indexHelperCalls(code, calls) {
 		if line == nil {
 			continue
 		}
 		line.messages = messageOf.FindAllStringIndex(code[i], -1)
-		nest := newCallNest(line.calls, len(all))
-		all = append(all, line.calls...)
-		parents = append(parents, nest.parents...)
+		nest := nested.add(line.calls)
 		names.each(code[i], func(name string, at int) {
-			if call := nest.innermost(at); call >= 0 {
-				read(scopes, name, lineStarts[i]+at, func(ref textRef) {
-					argumentsOf[ref] = append(argumentsOf[ref], call)
-				})
+			call := nest.innermost(at)
+			if call < 0 {
+				return
+			}
+			for _, ref := range scopes.refs(name, lineStarts[i]+at) {
+				argumentsOf[ref] = append(argumentsOf[ref], call)
 			}
 		})
 		for _, call := range line.calls {
 			if spanHolds(line.messages, call.start, call.end) {
-				markHelper(call.helper)
+				spread.markHelper(call.helper)
 			}
 		}
 	}
-	// live returns the first call from call outwards whose helper is not
-	// marked yet, -1 when there is none. A call passed over stays passed over,
-	// since marks are never taken back, so it jumps there next time.
-	jump := make([]int, len(all))
-	for i := range jump {
-		jump[i] = i
-	}
-	dead := func(call int) bool { return helpers[all[call].helper] }
-	up := func(call int) int {
-		if jump[call] != call {
-			return jump[call]
-		}
-		return parents[call]
-	}
-	live := func(call int) int {
-		found := call
-		for found >= 0 && dead(found) {
-			found = up(found)
-		}
-		for call >= 0 && call != found {
-			next := up(call)
-			jump[call] = found
-			call = next
-		}
-		return found
-	}
-	for len(queue) > 0 {
-		ref := queue[0]
-		queue = queue[1:]
+	for len(spread.queue) > 0 {
+		ref := spread.queue[0]
+		spread.queue = spread.queue[1:]
 		for _, reader := range readers[ref] {
-			markVar(reader)
+			spread.markVar(reader)
 		}
 		for _, call := range argumentsOf[ref] {
-			for call = live(call); call >= 0; call = live(parents[call]) {
-				markHelper(all[call].helper)
+			for call = nested.live(call, spread.helpers); call >= 0; call = nested.live(nested.parents[call], spread.helpers) {
+				spread.markHelper(nested.calls[call].helper)
 			}
 		}
 	}
-	marks.indexNames(decls)
-	return marks
+	spread.marks.indexNames(bodies.scoped())
+	return spread.marks
+}
+
+// textDeclaration is a variable with the text of its value.
+type textDeclaration struct {
+	name  string
+	value string
+	at    int // offset of the value in the file
+}
+
+func (r *FrontendErrorMessageMatchRule) textDeclarations(code []string, lineStarts []int) []textDeclaration {
+	var declarations []textDeclaration
+	for i, line := range code {
+		if m := r.declaration.FindStringSubmatchIndex(line); m != nil {
+			declarations = append(declarations, textDeclaration{name: line[m[2]:m[3]], value: line[m[4]:m[5]], at: lineStarts[i] + m[4]})
+		}
+	}
+	return declarations
+}
+
+// messageSpread marks the names that hold a message and queues each marked
+// one, for what reads it to be marked too.
+type messageSpread struct {
+	marks *textMarks
+	// nodesOf are the bodies of a helper, helpers the marked helpers.
+	nodesOf map[string][]int
+	helpers map[string]bool
+	queue   []textRef
+}
+
+func newMessageSpread(bodies *helperBodies) *messageSpread {
+	decls := bodies.scoped()
+	nodesOf := make(map[string][]int)
+	for node, decl := range decls {
+		nodesOf[decl.helper] = append(nodesOf[decl.helper], node)
+	}
+	return &messageSpread{
+		marks: &textMarks{
+			vars: make(map[string]bool), active: make([]bool, len(decls)), bodies: bodies,
+			names: nameIndex{names: make(map[string]bool)},
+		},
+		nodesOf: nodesOf,
+		helpers: make(map[string]bool),
+	}
+}
+
+func (s *messageSpread) markVar(name string) {
+	if !s.marks.vars[name] {
+		s.marks.vars[name] = true
+		s.queue = append(s.queue, textRef{name: name, node: -1})
+	}
+}
+
+// markHelper marks the bodies of a helper. A body inside another whose
+// parameter has its name reads the outer parameter too, so marking a body
+// marks those inside it.
+func (s *messageSpread) markHelper(helper string) {
+	if s.helpers[helper] {
+		return
+	}
+	s.helpers[helper] = true
+	stack := slices.Clone(s.nodesOf[helper])
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if s.marks.active[node] {
+			continue
+		}
+		s.marks.active[node] = true
+		s.queue = append(s.queue, textRef{node: node})
+		stack = append(stack, s.marks.bodies.inner[node]...)
+	}
+}
+
+// nestedCalls holds every helper call of the file and, in parents, the call
+// whose first argument holds each one, -1 for none: a name inside an inner
+// argument is inside the outer ones too.
+type nestedCalls struct {
+	calls   []helperCall
+	parents []int
+	// jump leads from a call past the calls of marked helpers around it; a
+	// call that leads to itself has not been passed over.
+	jump []int
+}
+
+// add takes in the calls of the next line.
+func (n *nestedCalls) add(calls []helperCall) *callNest {
+	nest := newCallNest(calls, len(n.calls))
+	for i := range calls {
+		n.jump = append(n.jump, len(n.calls)+i)
+	}
+	n.calls = append(n.calls, calls...)
+	n.parents = append(n.parents, nest.parents...)
+	return nest
+}
+
+// live returns the first call from call outwards whose helper is not marked
+// yet, -1 when there is none. A call passed over stays passed over, since
+// marks are never taken back, so it jumps there next time.
+func (n *nestedCalls) live(call int, marked map[string]bool) int {
+	found := call
+	for found >= 0 && marked[n.calls[found].helper] {
+		found = n.outer(found)
+	}
+	for call >= 0 && call != found {
+		next := n.outer(call)
+		n.jump[call] = found
+		call = next
+	}
+	return found
+}
+
+func (n *nestedCalls) outer(call int) int {
+	if n.jump[call] != call {
+		return n.jump[call]
+	}
+	return n.parents[call]
 }
 
 // indexNames adds to names the variables that hold a message and the
@@ -424,6 +459,16 @@ type helperScopes struct {
 	// byParam holds, for each parameter name, the bodies entered so far,
 	// innermost last; those ended are dropped when the name is asked for.
 	byParam map[string][]int
+}
+
+// refs returns what the name at offset pos reads: the variable of that name
+// and the parameter of the innermost body around pos that has it.
+func (s *helperScopes) refs(name string, pos int) []textRef {
+	refs := []textRef{{name: name, node: -1}}
+	if node := s.innermost(name, pos); node >= 0 {
+		refs = append(refs, textRef{node: node})
+	}
+	return refs
 }
 
 func newHelperScopes(bodies *helperBodies) *helperScopes {

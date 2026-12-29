@@ -263,6 +263,18 @@ func (r *QueryInLoopRule) analyzeFile(ctx *core.FileContext, info *types.Info, r
 		return info != nil && len(loops) > 0 && usesObjectMatching(info, args, declaredIn(loops[len(loops)-1]))
 	}
 
+	report := func(node ast.Node, message, suggestion string) {
+		line := patternkit.LineFromNode(ctx, node)
+		v := r.CreateViolation(ctx.RelPath, line, message)
+		v.WithCode(ctx.GetLine(line))
+		v.WithSuggestion(suggestion)
+		v.WithContext("pattern", "query_in_loop")
+		if currentFunc != "" {
+			v.WithContext("function", currentFunc)
+		}
+		violations = append(violations, v)
+	}
+
 	var inspect func(n ast.Node) bool
 	inspect = func(n ast.Node) bool {
 		switch node := n.(type) {
@@ -323,27 +335,11 @@ func (r *QueryInLoopRule) analyzeFile(ctx *core.FileContext, info *types.Info, r
 					if open := openedFrom(node, currentBody, info, reach); open != nil && perIteration(open.Args) {
 						return true
 					}
-					line := patternkit.LineFromNode(ctx, node)
-					v := r.CreateViolation(ctx.RelPath, line,
-						"data-access call '"+recv+"."+method+"' inside loop — likely N+1 (one DB round-trip per iteration)")
-					v.WithCode(ctx.GetLine(line))
-					v.WithSuggestion("Load data in a single batch query before the loop (e.g. WHERE id IN (...) / one query + in-memory join), or cache per-request")
-					v.WithContext("pattern", "query_in_loop")
-					if currentFunc != "" {
-						v.WithContext("function", currentFunc)
-					}
-					violations = append(violations, v)
+					report(node, "data-access call '"+recv+"."+method+"' inside loop — likely N+1 (one DB round-trip per iteration)",
+						"Load data in a single batch query before the loop (e.g. WHERE id IN (...) / one query + in-memory join), or cache per-request")
 				} else if fn := calledFunc(node, info); fn != nil && helpers[fn].dir == filepath.Dir(ctx.Path) && !perIteration(sourceArgs(node, helpers[fn].sources)) {
-					line := patternkit.LineFromNode(ctx, node)
-					v := r.CreateViolation(ctx.RelPath, line,
-						"call to '"+fn.Name()+"' inside loop — it queries through '"+helpers[fn].call+"' on every iteration (N+1)")
-					v.WithCode(ctx.GetLine(line))
-					v.WithSuggestion("Load what the helper reads in one batch query before the loop and pass it in, or cache per-request")
-					v.WithContext("pattern", "query_in_loop")
-					if currentFunc != "" {
-						v.WithContext("function", currentFunc)
-					}
-					violations = append(violations, v)
+					report(node, "call to '"+fn.Name()+"' inside loop — it queries through '"+helpers[fn].call+"' on every iteration (N+1)",
+						"Load what the helper reads in one batch query before the loop and pass it in, or cache per-request")
 				}
 			}
 
