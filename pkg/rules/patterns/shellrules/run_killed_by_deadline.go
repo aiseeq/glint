@@ -2,6 +2,7 @@ package shellrules
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -73,10 +74,10 @@ func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags strin
 	if timeouts {
 		amongTests := testDir.MatchString(src.Ctx.RelPath)
 		var found [][]string // the arguments of the calls found in variables
-		for _, command := range assignedCommands(text) {
+		for _, command := range assignedCommands(text, calls) {
 			for i := range command.calls {
 				call := &command.calls[i]
-				if message := killedRun(call, scriptText{text, command.offset}, amongTests); message != "" {
+				if message := killedRun(call, amongTests); message != "" {
 					found = append(found, call.Args)
 					report(command.line+call.Line-1, message, timeoutFix)
 				}
@@ -91,7 +92,7 @@ func (r *runDeadlineRule) check(src *patternkit.ShellSource, text, goFlags strin
 			}) {
 				continue
 			}
-			if message := killedRun(call, scriptText{text, max(call.Offset, 0)}, amongTests); message != "" {
+			if message := killedRun(call, amongTests); message != "" {
 				report(call.Line, message, timeoutFix)
 			}
 		}
@@ -123,14 +124,15 @@ func shellCalls(text string) []shellcmd.Call {
 // assignedCommand is a command text a script keeps in a variable, to run it
 // later or on another host.
 type assignedCommand struct {
-	calls        []shellcmd.Call
-	line, offset int
+	calls []shellcmd.Call
+	line  int
 }
 
 // assignedCommands returns the texts with a timeout in them that the script
 // assigns in quotes: cmd+=" timeout 1200 tools/trace.sh $port". Such a text
-// may be a part of a command; one that does not parse alone is passed over.
-func assignedCommands(text string) []assignedCommand {
+// may be a part of a command; one that does not parse alone is passed over, as
+// is one that no call but a printing one gets: the text of a help.
+func assignedCommands(text string, calls []shellcmd.Call) []assignedCommand {
 	if !assignedTimeout.MatchString(text) {
 		return nil
 	}
@@ -141,7 +143,7 @@ func assignedCommands(text string) []assignedCommand {
 	var out []assignedCommand
 	syntax.Walk(file, func(node syntax.Node) bool {
 		assign, ok := node.(*syntax.Assign)
-		if !ok || assign.Value == nil || len(assign.Value.Parts) != 1 {
+		if !ok || assign.Name == nil || assign.Value == nil || len(assign.Value.Parts) != 1 {
 			return true
 		}
 		quoted := assign.Value.Parts[0]
@@ -161,18 +163,34 @@ func assignedCommands(text string) []assignedCommand {
 		default:
 			return true
 		}
-		if strings.Contains(command, "timeout") {
-			out = append(out, assignedCommand{shellCalls(command), int(quoted.Pos().Line()), start})
+		if strings.Contains(command, "timeout") && runsVariable(calls, assign.Name.Value) {
+			out = append(out, assignedCommand{shellCalls(command), int(quoted.Pos().Line())})
 		}
 		return true
 	})
 	return out
 }
 
+// runsVariable reports a call that gets the value of a variable and does not
+// just print or test it.
+func runsVariable(calls []shellcmd.Call, name string) bool {
+	for i := range calls {
+		if printingCommand.MatchString(calls[i].Name) {
+			continue
+		}
+		for _, m := range expandedName.FindAllStringSubmatch(calls[i].Raw, -1) {
+			if m[1] == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // killedRun returns what timeout N around a call stops: tests, a build or a
 // deploy at any length, any other script at a long one; "" for no run. Among
 // tests, a script the call runs may be the one under test.
-func killedRun(call *shellcmd.Call, text scriptText, amongTests bool) string {
+func killedRun(call *shellcmd.Call, amongTests bool) string {
 	if call.Name != "timeout" && call.Name != "gtimeout" {
 		return ""
 	}
@@ -188,13 +206,17 @@ func killedRun(call *shellcmd.Call, text scriptText, amongTests bool) string {
 	if len(args) < 2 {
 		return ""
 	}
-	deadline, known := timeoutLength(args[0], text)
-	if known && deadline == 0 {
+	deadline, err := timeoutLength(args[0])
+	if err == nil && deadline == 0 {
 		return ""
 	}
+	// A length the text does not tell is still a deadline, of zero below: it
+	// stops tests, a build or a deploy and is not known to be a long one.
 	words := make([]string, 0, len(args))
 	for _, a := range args[1:] {
-		if !strings.ContainsAny(a, "$`") {
+		// A word with an expansion comes as it is written, the script of
+		// bash -c '... "$@"' without its quotes.
+		if !strings.ContainsAny(a, "$`") || !isShellWord(a) {
 			a = patternkit.QuoteShellWord(a)
 		}
 		words = append(words, a)
@@ -215,27 +237,34 @@ func killedRun(call *shellcmd.Call, text scriptText, amongTests bool) string {
 	return ""
 }
 
+// isShellWord reports a text that bash reads as one word.
+func isShellWord(text string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return false
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	return ok && len(call.Assigns) == 0 && len(call.Args) == 1
+}
+
 // timeoutLength reads the duration of timeout: a number with s, m, h or d, in
-// the word itself, as the default of its expansion (${T:-20m}) or in the
-// variable it names. Zero is no deadline; false when the text does not tell.
-func timeoutLength(word string, text scriptText) (time.Duration, bool) {
+// the word itself or as the default of its expansion (${T:-20m}). Zero is no
+// deadline. An error means that the word does not tell: which value a variable
+// has at the call depends on the branches the script takes.
+func timeoutLength(word string) (time.Duration, error) {
 	word = strings.Trim(word, `"'`)
-	if strings.HasPrefix(word, "$") {
-		values := text.values(word)
-		if len(values) == 0 {
-			return 0, false
-		}
-		word = strings.Trim(values[len(values)-1], `"'`)
+	if m := expansionDefault.FindStringSubmatch(word); m != nil {
+		word = m[1]
 	}
 	m := timeoutNumber.FindStringSubmatch(word)
 	if m == nil {
-		return 0, false
+		return 0, fmt.Errorf("%q is no duration of timeout", word)
 	}
 	n, err := strconv.ParseFloat(m[1], 64)
 	if err != nil {
-		return 0, false
+		return 0, fmt.Errorf("read the duration of timeout: %w", err)
 	}
-	return time.Duration(n * float64(unitLengths[m[2]])), true
+	return time.Duration(n * float64(unitLengths[m[2]])), nil
 }
 
 var (

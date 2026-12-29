@@ -1,6 +1,7 @@
 package shellrules
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -51,7 +52,11 @@ func (r *runDeadlineRule) checkUnit(ctx *core.FileContext) []*core.Violation {
 		case "Type":
 			oneshot = value == "oneshot"
 		case "TimeoutStartSec", "TimeoutSec":
-			deadline, line = unitTimeSpan(value), i+1
+			span, err := unitTimeSpan(value)
+			if err != nil {
+				continue // systemd skips a value it cannot read; expected for a template (@LIMIT@)
+			}
+			deadline, line = span, i+1
 		}
 	}
 	if !oneshot || deadline < longUnitDeadline {
@@ -74,19 +79,25 @@ var (
 )
 
 // unitTimeSpan reads a time span of systemd (1h 30min, 90); zero for
-// infinity, for 0, which means the same, and for a text that is no span.
-func unitTimeSpan(value string) time.Duration {
+// infinity and for 0, which means the same.
+func unitTimeSpan(value string) (time.Duration, error) {
+	if value == "infinity" {
+		return 0, nil
+	}
 	if !unitSpan.MatchString(value) {
-		return 0
+		return 0, fmt.Errorf("%q is no time span", value)
 	}
 	var total time.Duration
 	for _, part := range unitSpanPart.FindAllStringSubmatch(value, -1) {
 		length, known := unitLengths[part[2]]
+		if !known {
+			return 0, fmt.Errorf("%q is no unit of time", part[2])
+		}
 		n, err := strconv.ParseFloat(part[1], 64)
-		if !known || err != nil {
-			return 0
+		if err != nil {
+			return 0, fmt.Errorf("read a time span: %w", err)
 		}
 		total += time.Duration(n * float64(length))
 	}
-	return total
+	return total, nil
 }

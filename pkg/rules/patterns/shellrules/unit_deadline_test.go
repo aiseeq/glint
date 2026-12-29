@@ -23,7 +23,7 @@ func TestRunKilledByDeadlineUnit(t *testing.T) {
 	for _, line := range []string{
 		"TimeoutStartSec=3h", "TimeoutStartSec=30min", "TimeoutStartSec = 1800", "TimeoutStartSec=1h 30min",
 		"TimeoutStartSec=1h30m", "TimeoutStartSec=2 hours", "TimeoutStartSec=1d", "TimeoutSec=2h", "TimeoutStartSec=0.5h",
-		"TimeoutStartSec=5min\nTimeoutStartSec=2h", "TimeoutStartSec=infinity\nTimeoutSec=2h",
+		"TimeoutStartSec=5min\nTimeoutStartSec=2h", "TimeoutStartSec=1h\nTimeoutSec=5min # systemd skips this value", "TimeoutStartSec=infinity\nTimeoutSec=2h",
 	} {
 		source := oneshotHead + "ExecStart=/usr/local/bin/check --all\n" + line + "\n"
 		assert.Len(t, unitFindings(t, "deploy/nightly.service", source), 1, line)
@@ -66,13 +66,14 @@ done <"$1"
 ssh host "$cmd"
 timeout 20m tools/collect.sh "$1" # want
 timeout 10m bash "$dir/collect.sh" # want
-T=1200
-timeout "$T" ./collect.sh # want
+timeout 20m bash -c 'exec ./collect.sh "$@"' _ "$@" # want
 timeout "${LIMIT:-1h}" ./collect.sh # want
 timeout 1h ssh host 'cd /app && ./collect.sh' # want
 job="cd /app
 timeout 0.5h ./collect.sh" # want
+run_on host "$job"
 local_job='timeout 5m npm run build' # want
+$local_job
 # One command or a wait, no run.
 timeout 5m ./collect.sh
 timeout 599 ./collect.sh
@@ -81,11 +82,27 @@ timeout 20m ./check-status.sh
 timeout 0 ./collect.sh
 timeout inf ./collect.sh
 timeout "$UNKNOWN" ./collect.sh
-timeout "$T" "$@"
+timeout "$UNKNOWN" "$@"
 timeout 4h pidstat -d -l 60
 timeout 1h tail -f app.log
 probe="timeout 30 ./collect.sh"
-usage="collect.sh stops after a timeout 1200 of ./collect.sh"
+eval "$probe"
+# A text that is only printed is no command.
+examples='Examples:
+  timeout 1200 ./collect.sh'
+printf '%s\n' "$examples"
+unused='timeout 1200 ./collect.sh'
+`)
+	// The script may set the variable in a branch, and a comment sets nothing:
+	// a deadline whose length the call does not show still stops the build.
+	shellWanted(t, deadlineRule, "branch.sh", `#!/bin/bash
+LIMIT=30
+if [[ $CI ]]; then
+	LIMIT=0
+fi
+# LIMIT=0 disables the deadline
+timeout "$LIMIT" make build # want
+timeout "$LIMIT" ./deploy.sh # want
 `)
 	shellWanted(t, deadlineRule, "collect_test.sh", `#!/bin/bash
 timeout 20m ./collect.sh
