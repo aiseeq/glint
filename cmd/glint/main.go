@@ -659,12 +659,11 @@ func (c *checkRun) checkRoot(root analysisRoot) error {
 		c.outputFormat = cfg.Settings.Output
 	}
 
-	if lone, err := root.loneFiles(); err != nil {
-		return err
-	} else if lone {
+	if root.alone {
 		alone := *cfg
 		alone.Settings.SkipDirs = []string{core.SkipWholeTree}
-		if err := rules.ConfigureAll(&alone); err != nil {
+		cfg = &alone
+		if err := rules.ConfigureAll(cfg); err != nil {
 			return err
 		}
 	}
@@ -1037,9 +1036,10 @@ func resolvePaths(args []string, allowFiles bool) ([]string, error) {
 type analysisRoot struct {
 	dir    string
 	scopes []string
-	// configured tells that a .glint.yaml makes dir a project; without one dir
-	// is only where the paths of the run lie.
-	configured bool
+	// alone marks the Go files of a tolerant run that no configuration governs
+	// and no module holds: the other files of their directory are nothing to
+	// them and are not read.
+	alone bool
 }
 
 // analysisRoots groups the path arguments by the configuration that governs
@@ -1047,14 +1047,19 @@ type analysisRoot struct {
 // so findings name files relative to it, the project rules see the files of
 // every path together, and the run keeps one result cache. A directory no
 // configuration governs is a root of its own; a file is a scope of the
-// directory that holds it.
+// directory that holds it. Files checked alone are a root apart from the files
+// of other languages beside them, which are still compared with the directory.
 func analysisRoots(args []string) ([]analysisRoot, error) {
 	paths, err := resolvePaths(args, true)
 	if err != nil {
 		return nil, err
 	}
+	type rootKey struct {
+		dir   string
+		alone bool
+	}
 	var roots []analysisRoot
-	index := make(map[string]int)
+	index := make(map[rootKey]int)
 	for _, path := range paths {
 		dir := path
 		if info, err := os.Stat(path); err != nil {
@@ -1070,15 +1075,31 @@ func analysisRoots(args []string) ([]analysisRoot, error) {
 		if configPath != "" {
 			base = filepath.Dir(configPath)
 		}
-		i, ok := index[base]
+		key := rootKey{dir: base, alone: configPath == "" && path != dir && checkedAlone(path)}
+		i, ok := index[key]
 		if !ok {
 			i = len(roots)
-			index[base] = i
-			roots = append(roots, analysisRoot{dir: base, configured: configPath != ""})
+			index[key] = i
+			roots = append(roots, analysisRoot{dir: base, alone: key.alone})
 		}
 		roots[i].addScope(path, path == base)
 	}
-	return roots, nil
+	whole := make(map[string]bool)
+	for _, root := range roots {
+		whole[root.dir] = whole[root.dir] || root.wholeRoot()
+	}
+	return slices.DeleteFunc(roots, func(root analysisRoot) bool { return root.alone && whole[root.dir] }), nil
+}
+
+// checkedAlone reports a file a tolerant run checks without its directory: a
+// Go file no module holds. A go.mod that cannot be looked up is left to the
+// rules that need the module: they report it.
+func checkedAlone(path string) bool {
+	if !flagTolerant || filepath.Ext(path) != ".go" {
+		return false
+	}
+	_, inModule, err := core.NearestGoModule(filepath.Dir(path))
+	return err == nil && !inModule
 }
 
 // addScope adds a directory to the walk of a root; the root itself, or a
@@ -1476,17 +1497,11 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 	}
 	prepared.sortWalked(walked)
 	contexts := prepared.contexts
-	if projectRuleCount > 0 {
-		if err := refuseOutsideModules(root, contexts); err != nil {
-			return prepared, err
-		}
-	}
-	lone, err := root.loneFiles()
-	if err != nil {
+	compared := root.walkScopes() != nil && !root.alone // with the other files of the root
+	typedProjectRules = typedProjectRulesForRun(typedProjectRules, contexts)
+	if err := refuseOutsideModules(root, contexts, projectRuleCount > 0, typedProjectRules); err != nil {
 		return prepared, err
 	}
-	compared := root.walkScopes() != nil && !lone // with the other files of the root
-	typedProjectRules = typedProjectRulesForRun(typedProjectRules, contexts)
 	typedFiles := contexts
 	if len(typedProjectRules) > 0 && compared {
 		if typedFiles, err = filesOfRoot(projectRoot, cfg, contexts, projectRuleCount == 0, typedProjectImports); err != nil {
@@ -1558,30 +1573,20 @@ func prepareScopedAnalysis(loader goProjectLoader, root analysisRoot, cfg *core.
 }
 
 // refuseOutsideModules refuses the Go files of a run over some files of a root
-// that no module holds, as the load of the project rules would. It comes
-// before the root is read: without a configuration that is any directory, such
-// as one of temporary files.
-func refuseOutsideModules(root analysisRoot, contexts []*core.FileContext) error {
+// that no module holds, as the load for the project rules, or for the typed
+// rules these files need, would. It comes before the root is read: without a
+// configuration that is any directory, such as one of temporary files.
+func refuseOutsideModules(root analysisRoot, contexts []*core.FileContext, projectRules bool, typedRules []rules.TypedGoProjectRule) error {
 	if flagTolerant || root.walkScopes() == nil || !hasGoFiles(contexts) {
+		return nil
+	}
+	if !projectRules && !slices.ContainsFunc(typedRules, func(rule rules.TypedGoProjectRule) bool { return rule.NeedsTypedGoProject(contexts) }) {
 		return nil
 	}
 	if _, err := core.FilesOfRunModules(root.dir, contexts, nil, false); err != nil {
 		return fmt.Errorf("find the Go modules of the run: %w", err)
 	}
 	return nil
-}
-
-// loneFiles reports the files a tolerant run checks by themselves: Go files no
-// configuration governs and no module holds. The other files of their
-// directory are nothing to them and are not read.
-func (r *analysisRoot) loneFiles() (bool, error) {
-	if !flagTolerant || r.configured || r.wholeRoot() || !slices.ContainsFunc(r.scopes, func(scope string) bool {
-		return filepath.Ext(scope) == ".go"
-	}) {
-		return false, nil
-	}
-	_, inModule, err := core.NearestGoModule(r.dir)
-	return !inModule, err
 }
 
 // ticketFilesWanted reports whether the walk must also read YAML files for

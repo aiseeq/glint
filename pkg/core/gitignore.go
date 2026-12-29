@@ -373,8 +373,9 @@ type RepositoryTree struct {
 }
 
 // SkipWholeTree is the entry of the skip dirs under which a RepositoryTree
-// enters nothing.
-const SkipWholeTree = "*"
+// reads and enters nothing. No directory can have this name, so it is none a
+// user configures.
+const SkipWholeTree = "\x00"
 
 // NewRepositoryTree tells whether root lies inside a repository and, with
 // respectGitignore (settings.respect_gitignore of the run), loads the ignore
@@ -384,6 +385,9 @@ func NewRepositoryTree(root string, respectGitignore bool, skipDirs ...string) (
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("make %s absolute: %w", root, err)
+	}
+	if slices.Contains(skipDirs, SkipWholeTree) {
+		return &RepositoryTree{root: abs, skipDirs: slices.Clone(skipDirs)}, nil
 	}
 	inside, err := insideRepository(abs)
 	if err != nil {

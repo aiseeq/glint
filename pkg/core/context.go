@@ -322,11 +322,22 @@ func IsTestHelperDir(dir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("test helper dir %s: %w", dir, err)
 	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return AreTestHelperFiles(dir, names)
+}
+
+// AreTestHelperFiles is IsTestHelperDir for files of dir whose package is not
+// to be read further than them.
+func AreTestHelperFiles(dir string, names []string) (bool, error) {
 	fset := token.NewFileSet()
 	named, imports := false, false
-	for _, e := range entries {
-		n := e.Name()
-		if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+	for _, n := range names {
+		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
 			continue
 		}
 		compiled, err := build.Default.MatchFile(dir, n)

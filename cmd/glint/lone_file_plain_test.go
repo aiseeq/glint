@@ -25,34 +25,112 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
+const loneGoFile = "package old\n\n// Sum adds.\nfunc Sum(a, b int) int { return a + b }\n"
+
+// checkIn runs glint check in a subprocess.
+func checkIn(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	cmd := mainSubprocess(t, append([]string{"check"}, args...))
+	output, _ := cmd.CombinedOutput()
+	return string(output), cmd.ProcessState.ExitCode()
+}
+
 // A Go file of no module and no project lies among files that are nothing to
 // it, as in a directory of temporary files: the refusal comes before they are
-// read, and a tolerant run checks the file alone.
+// read, whichever rule needs the module, and a tolerant run checks the file
+// alone. Nothing beside the file can be read here, nor the directory listed.
 func TestCheckLoneGoFileReadsNothingElse(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := writeTree(t, map[string]string{
-		"old.go":            "package old\n\n// Sum adds.\nfunc Sum(a, b int) int { return a + b }\n",
-		"foreign/secret.go": "package foreign\n",
+		".git/HEAD":         "ref: refs/heads/main\n",
+		".git/info/exclude": "", ".gitignore": "",
+		"src/old.go":            loneGoFile,
+		"src/beside.go":         "package old\n",
+		"src/foreign/secret.go": "package foreign\n",
 	})
-	foreign := filepath.Join(root, "foreign")
-	require.NoError(t, os.Chmod(foreign, 0)) // whoever walks into it fails
-	t.Cleanup(func() { require.NoError(t, os.Chmod(foreign, 0o755)) })
-	run := func(args ...string) (string, int) {
-		cmd := mainSubprocess(t, append([]string{"check", "--no-cache", filepath.Join(root, "old.go")}, args...))
-		output, _ := cmd.CombinedOutput()
-		return string(output), cmd.ProcessState.ExitCode()
+	for path, mode := range map[string]os.FileMode{
+		".git/info/exclude": 0, ".gitignore": 0, "src/beside.go": 0, "src/foreign": 0, "src": 0o311,
+	} {
+		full := filepath.Join(root, path)
+		require.NoError(t, os.Chmod(full, mode))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(full, 0o755)) })
 	}
+	file := filepath.Join(root, "src/old.go")
 
-	output, code := run()
+	for name, args := range map[string][]string{
+		"all rules":                  nil,
+		"a rule that needs types":    {"-r", "fallback-return"},
+		"a rule that needs an index": {"-r", "tls-verification-disabled"},
+	} {
+		t.Run("refused: "+name, func(t *testing.T) {
+			output, code := checkIn(t, append([]string{"--no-cache", file}, args...)...)
+			assert.Equal(t, 1, code, output)
+			assert.Contains(t, output, "outside a Go module")
+			assert.Contains(t, output, "--tolerate-broken-packages")
+			assert.NotContains(t, output, "permission denied")
+		})
+	}
+	for name, args := range map[string][]string{
+		"no cache":  {"--no-cache"},
+		"cache":     nil,
+		"all rules": {"--no-cache", "--full"},
+	} {
+		t.Run("checked alone: "+name, func(t *testing.T) {
+			output, code := checkIn(t, append([]string{"--tolerate-broken-packages", file}, args...)...)
+			assert.Zero(t, code, output)
+			assert.Contains(t, output, "Files analyzed: 1")
+			assert.NotContains(t, output, "permission denied")
+		})
+	}
+}
+
+// Files of other languages named beside a Go file checked alone are still
+// compared with their directory.
+func TestCheckLoneGoFileLeavesOtherLanguages(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{
+		"old.go": loneGoFile, "m.js": "export const ID = 0;\n", "m.ts": "export const ID = 1;\n",
+	})
+	output, code := checkIn(t, "--no-cache", "--tolerate-broken-packages", filepath.Join(root, "old.go"), filepath.Join(root, "m.js"))
 	assert.Equal(t, 1, code, output)
-	assert.Contains(t, output, "outside a Go module")
-	assert.Contains(t, output, "--tolerate-broken-packages")
-	assert.NotContains(t, output, "permission denied")
+	assert.Contains(t, output, "js-file-shadows-ts-module")
+	assert.Contains(t, output, "Files analyzed: 2")
+}
 
-	output, code = run("--tolerate-broken-packages")
+// A rule that needs no module does not ask for one.
+func TestCheckLoneGoFileUnderDirectoryNamedGoMod(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{"old.go": loneGoFile, "go.mod/keep": ""})
+	output, code := checkIn(t, "--no-cache", "--tolerate-broken-packages", "-r", "magic-number", filepath.Join(root, "old.go"))
 	assert.Zero(t, code, output)
-	assert.Contains(t, output, "Files analyzed: 1")
-	assert.NotContains(t, output, "permission denied")
+}
+
+// skip_dirs: ["*"] of a configuration names a directory "*", not the project.
+func TestCheckSkipDirsStarStillReadsTheProject(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{
+		".glint.yaml":      "version: 1\nsettings:\n  skip_dirs: [\"*\"]\n",
+		"go.mod":           "module example.com/projecta\n\ngo 1.24\n",
+		"data.go":          "package projecta\n\n// Page is shown.\ntype Page struct{ PairsJSON string }\n",
+		"pages/index.html": "<script>const pairs = {{.PairsJSON}};</script>\n",
+	})
+	output, _ := checkIn(t, "--no-cache", "-r", "go-template-json-string-in-script-context", filepath.Join(root, "data.go"))
+	assert.Contains(t, output, "PairsJSON holds JSON")
+}
+
+// The directory named beside its file is checked whole.
+func TestAnalysisRootsWholeDirectoryCoversLoneFile(t *testing.T) {
+	previous := flagTolerant
+	flagTolerant = true
+	t.Cleanup(func() { flagTolerant = previous })
+	root := writeTree(t, map[string]string{"old.go": loneGoFile})
+	file := filepath.Join(root, "old.go")
+	for _, args := range [][]string{{root, file}, {file, root}} {
+		roots, err := analysisRoots(args)
+		require.NoError(t, err)
+		require.Len(t, roots, 1)
+		assert.True(t, roots[0].wholeRoot())
+	}
 }
 
 // A file is still compared with the files around it when they are its project:

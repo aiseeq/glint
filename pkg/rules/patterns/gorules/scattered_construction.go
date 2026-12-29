@@ -101,7 +101,12 @@ func (r *ScatteredConstructionRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 		helper, seen := helperDir[dir]
 		if !seen {
 			var err error
-			if helper, err = core.IsTestHelperDir(dir); err != nil {
+			if slices.Contains(r.SkipDirs(), core.SkipWholeTree) {
+				helper, err = core.AreTestHelperFiles(dir, filesOfDir(ctx.Files, dir))
+			} else {
+				helper, err = core.IsTestHelperDir(dir)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("%s: %w", r.Name(), err)
 			}
 			helperDir[dir] = helper
@@ -128,6 +133,17 @@ func (r *ScatteredConstructionRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 		collectConstructions(fileCtx, infos[fileCtx], module, constructions)
 	}
 	return r.reportViolations(constructions), nil
+}
+
+// filesOfDir returns the names of the analyzed files that lie in dir.
+func filesOfDir(files []*core.FileContext, dir string) []string {
+	var names []string
+	for _, fileCtx := range files {
+		if fileCtx != nil && filepath.Dir(fileCtx.Path) == dir {
+			names = append(names, filepath.Base(fileCtx.Path))
+		}
+	}
+	return names
 }
 
 func collectConstructions(ctx *core.FileContext, info *types.Info, module map[string]bool, constructions map[string][]constructionSite) {
