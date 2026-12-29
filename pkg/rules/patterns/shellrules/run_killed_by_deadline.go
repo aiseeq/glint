@@ -230,7 +230,7 @@ func killedRun(call *shellcmd.Call, amongTests bool) string {
 		if runsWork(&inner[i]) {
 			return "timeout stops a run of tests, a build or a deploy, and the work done by then is lost"
 		}
-		if script != "" && deadline >= longScriptDeadline && !lookScript.MatchString(path.Base(script)) {
+		if script != "" && deadline >= longScriptDeadline && !onlyLooks(path.Base(script)) {
 			return "timeout of " + deadline.String() + " stops the script " + path.Base(script) + ": a deadline this long covers a run of work, and what is done by then is lost"
 		}
 	}

@@ -147,6 +147,9 @@ timeout 600 bash -c 'go build ./... && ./run-tests.sh' # want
 timeout "$LIMIT" make test # want
 timeout 20m docker build . # want
 timeout 5m npx playwright test # want
+# A script that checks a build may build itself: a long deadline tells a run.
+timeout 1200 ./check-build.sh # want
+timeout 20m bash scripts/release-check.sh prod # want
 timeout 0 npm run build
 timeout "${LIMIT:-0}" npm run build
 # One request or a wait, no run.
@@ -155,6 +158,14 @@ timeout 5 ssh host true
 timeout 10 docker ps
 timeout 10 docker compose logs
 timeout 30 ./check-deploy.sh
+timeout 9m ./check-build.sh
+timeout "$LIMIT" ./check-build.sh
+# A long wait for work done elsewhere, or a look at it.
+timeout 20m ./wait-for-deploy.sh
+timeout 20m ./deploy-status.sh
+timeout 20m ./check-deploy-status.sh
+timeout 20m ./check-status.sh
+timeout 20m ./check.sh
 timeout 30 bash wait-for-app.sh
 timeout 5 graft deploy-status
 timeout 5 graft stats

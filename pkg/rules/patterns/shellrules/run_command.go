@@ -47,7 +47,8 @@ var (
 	packageRun   = regexp.MustCompile(`^(?:test|build|e2e|deploy)(?:[:-].*)?$`)
 	makeRun      = regexp.MustCompile(`^(?:all|install|(?:test|build|deploy|release)(?:-.*)?)$`)
 	runScript    = regexp.MustCompile(`(?:^|[-_])(?:deploy|rollout|release|build|tests?|e2e)(?:[-_.]|$)`)
-	lookScript   = regexp.MustCompile(`(?:^|[-_])(?:status|check|wait|health|version|list|logs?|notify|state|history|report|probe|connection)(?:[-_.]|$)`)
+	lookScript   = regexp.MustCompile(`(?:^|[-_])(?:status|wait|health|version|list|logs?|notify|state|history|report|probe|connection)(?:[-_.]|$)`)
+	checkScript  = regexp.MustCompile(`(?:^|[-_])check(?:[-_.]|$)`)
 	scriptSuffix = regexp.MustCompile(`\.(?:sh|bash)$`)
 )
 
@@ -72,7 +73,7 @@ func runsWork(call *shellcmd.Call) bool {
 	switch call.Name {
 	case "graft":
 		task := first("run")
-		return graftRun.MatchString(task) && !lookScript.MatchString(task)
+		return graftRun.MatchString(task) && !looks(task)
 	case "npm", "pnpm", "yarn", "bun":
 		return packageRun.MatchString(first("run"))
 	case "jest", "vitest", "pytest", "tox", "ansible-playbook":
@@ -110,7 +111,19 @@ func calledScript(call *shellcmd.Call) string {
 }
 
 func isRunScript(name string) bool {
-	return name != "" && runScript.MatchString(name) && !lookScript.MatchString(name)
+	return name != "" && runScript.MatchString(name) && !looks(name)
+}
+
+// looks reports the name of a task or a script that looks at something or
+// waits for it.
+func looks(name string) bool {
+	return lookScript.MatchString(name) || checkScript.MatchString(name)
+}
+
+// onlyLooks leaves out a check with a word of work in its name: check-build.sh
+// may look at a build or build by itself, and the name does not tell which.
+func onlyLooks(name string) bool {
+	return lookScript.MatchString(name) || checkScript.MatchString(name) && !runScript.MatchString(name)
 }
 
 var testDir = regexp.MustCompile(`(?:^|/)tests?/`)
