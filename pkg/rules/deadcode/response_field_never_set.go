@@ -33,7 +33,8 @@ func init() {
 //
 // Every response carries the zero value, and the screen shows zero
 // withdrawals or a blank client number - with no error anywhere. A struct a
-// decoder fills (json.Unmarshal) is input and left alone. For a struct handed
+// decoder fills (json.Unmarshal), itself or inside a generic function it is
+// put in for, is input and left alone. For a struct handed
 // by pointer to an interface parameter or a generic one (sqlx Select/Get,
 // Scan, a copier, jwt claims, a decode[T] helper), a
 // field with a db tag counts as set when some string of the code names the
@@ -88,6 +89,8 @@ type fillSources struct {
 	// throughSubfield holds the struct-valued fields filled through their own
 	// fields (s.Dates.Start = first fills s.Dates).
 	throughSubfield map[token.Pos]bool
+	// decoded holds the structs a generic function decodes from JSON.
+	decoded map[*types.Named]bool
 }
 
 // AnalyzeGoProject reports the JSON fields of built structs that nothing sets.
@@ -117,7 +120,7 @@ func (r *ResponseFieldNeverSetRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 				return true
 			}
 			named, ok := declaredNamedType(spec, info)
-			if !ok || inputTypeName(spec.Name.Name) || access.decoded[named] || sources.converted[named] {
+			if !ok || inputTypeName(spec.Name.Name) || access.decoded[named] || sources.decoded[named] || sources.converted[named] {
 				return true
 			}
 			fields := r.jsonFields(structType, info)
@@ -214,6 +217,7 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 		words:           make(map[string]bool),
 		throughSubfield: make(map[token.Pos]bool),
 	}
+	generic := genericJSON{ctx: ctx, putIn: make(map[*types.TypeParam][]types.Type)}
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || pkg.Package.TypesInfo == nil {
 			continue
@@ -230,6 +234,9 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 					}
 				case *ast.CallExpr:
 					sources.call(node, info)
+					generic.call(node, info)
+				case *ast.Ident:
+					generic.instance(node, info)
 				case *ast.AssignStmt:
 					for i, lhs := range node.Lhs {
 						sources.subfieldWrite(lhs, info)
@@ -248,8 +255,9 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 			})
 		}
 	}
+	sources.decoded = generic.structs()
 	if ctx.MultipleModules() {
-		addSourceTypes(ctx, sources.converted, sources.reflected, sources.allColumns)
+		addSourceTypes(ctx, sources.converted, sources.reflected, sources.allColumns, sources.decoded)
 	}
 	return sources
 }
