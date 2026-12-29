@@ -246,6 +246,7 @@ func TestResponseFieldNeverSetListAddressInAny(t *testing.T) {
 		"pointer elements":   `func load(list []Proposal) []*part { return []*part{{"/p", &list}} }`,
 		"named list": `type proposals []Proposal
 func load(list proposals) part { return part{into: &list} }`,
+		"array":            `func load(list [2]Proposal) part { return part{into: &list} }`,
 		"slice of any":     `func load(list []Proposal) []any { return []any{&list} }`,
 		"map of any":       `func load(list map[string]Proposal) map[string]any { return map[string]any{"p": &list} }`,
 		"field assignment": `func load(p *part, list []Proposal) { p.into = &list }`,
