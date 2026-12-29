@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,13 +85,98 @@ func TestCheckLoneGoFileReadsNothingElse(t *testing.T) {
 	}
 }
 
+// A file of any other language that belongs to no project is checked alone as
+// well, with no flag: neither its directory nor a Go file beside it matters.
+func TestCheckLoneFileOfAnyLanguageReadsNothingElse(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	for name, contents := range map[string]string{
+		"a.sh":           "#!/bin/bash\nset -euo pipefail\necho one\n",
+		"run":            "#!/bin/bash\nset -euo pipefail\necho one\n",
+		"a.ts":           "export const one = 1;\n",
+		"a.tsx":          "export const one = 1;\n",
+		"a.js":           "export const one = 1;\n",
+		"Makefile":       "all:\n\t@echo one\n",
+		"Dockerfile":     "FROM alpine:3.21\nUSER nobody\n",
+		"a.md":           "# One\n",
+		"a.sql":          "SELECT 1;\n",
+		"a.html":         "<p>one</p>\n",
+		"a.test.ts":      "export const one = 1;\n",
+		".gitlab-ci.yml": "test:\n  image: golang:1.24\n  script: [go test ./...]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{name: contents, "old.go": loneGoFile, "foreign/secret.go": "package foreign\n", "jest.config.js": "// ts-jest\n"})
+			directory := os.FileMode(0o311)
+			if strings.HasPrefix(filepath.Ext(name), ".ts") {
+				directory = 0o755 // the names in it, not the files, are part of the key of a tsc result
+			}
+			for path, mode := range map[string]os.FileMode{"old.go": 0, "foreign": 0, "jest.config.js": 0, ".": directory} {
+				full := filepath.Join(root, path)
+				require.NoError(t, os.Chmod(full, mode))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(full, 0o755)) })
+			}
+			for _, args := range [][]string{{"--no-cache", "--full"}, nil} {
+				output, code := checkIn(t, append(args, filepath.Join(root, name))...)
+				assert.Zero(t, code, output)
+				assert.Contains(t, output, "Files analyzed: 1")
+				assert.NotContains(t, output, "permission denied")
+			}
+		})
+	}
+}
+
+// Several files of no project are checked alone together, and a directory by
+// the name of a project's file makes no project.
+func TestCheckSeveralLoneFilesReadNothingElse(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{
+		"a.sh": "#!/bin/bash\nset -euo pipefail\necho one\n", "b.sh": "#!/bin/bash\nset -euo pipefail\necho two\n", "old.go": loneGoFile,
+		"release.sh": "#!/bin/bash\nset -euo pipefail\ngo build -trimpath ./...\n", "a.test.ts": "export const one = 1;\n",
+		"go.mod/keep": "", "package.json/keep": "", "tsconfig.json/keep": "", "go.work": "go 1.24\n\nuse ./other\n",
+	})
+	files := []string{"a.sh", "b.sh", "release.sh", "a.test.ts"}
+	args := []string{"--no-cache", "--full"}
+	for _, name := range files {
+		args = append(args, filepath.Join(root, name))
+	}
+	output, code := checkIn(t, args...)
+	assert.Zero(t, code, output)
+	assert.Contains(t, output, "Files analyzed: 4")
+	assert.Contains(t, output, "No issues found!")
+}
+
+// A project's file that cannot be looked up does not stop the check of a file
+// beside it.
+func TestCheckLoneFileBesideBrokenMarker(t *testing.T) {
+	rulestest.IsolateUserCache(t, t.TempDir())
+	root := writeTree(t, map[string]string{"a.sh": "#!/bin/bash\nset -euo pipefail\necho one\n"})
+	require.NoError(t, os.Symlink("package.json", filepath.Join(root, "package.json")))
+	output, code := checkIn(t, "--no-cache", "-r", "shellcheck", filepath.Join(root, "a.sh"))
+	assert.Zero(t, code, output)
+}
+
+// A repository, a package.json or a tsconfig.json makes the files around a
+// file its project, and it is compared with them.
+func TestCheckOneFileComparesWithItsRepository(t *testing.T) {
+	for _, marker := range []string{".git/HEAD", "package.json", "tsconfig.json"} {
+		t.Run(marker, func(t *testing.T) {
+			root := writeTree(t, map[string]string{marker: "ref: refs/heads/main\n", ".git/objects/keep": "", ".git/refs/keep": "", "src/a.sh": "echo one\n", "src/a.ts": "export const one = 1;\n"})
+			for _, name := range []string{"src/a.sh", "src/a.ts"} {
+				roots, err := analysisRoots([]string{filepath.Join(root, name)})
+				require.NoError(t, err)
+				require.Len(t, roots, 1)
+				assert.False(t, roots[0].alone, name)
+			}
+		})
+	}
+}
+
 // Files of other languages named beside a Go file of no module are still
-// compared with their directory; the modules below, which hold no named file,
+// compared with their directory when it is a project of theirs; the modules below, which hold no named file,
 // are not loaded.
 func TestCheckLoneGoFileLeavesOtherLanguages(t *testing.T) {
 	rulestest.IsolateUserCache(t, t.TempDir())
 	root := writeTree(t, map[string]string{
-		"old.go": loneGoFile, "m.js": "export const ID = 0;\n", "m.ts": "export const ID = 1;\n",
+		"package.json": "{}\n", "old.go": loneGoFile, "m.js": "export const ID = 0;\n", "m.ts": "export const ID = 1;\n",
 		"foreign/go.mod": "invalid module\n", "foreign/a.go": "package foreign\n",
 	})
 	output, code := checkIn(t, "--no-cache", "--tolerate-broken-packages", filepath.Join(root, "old.go"), filepath.Join(root, "m.js"))

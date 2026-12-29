@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -107,7 +108,7 @@ func nearestGoMod(ctx *core.FileContext, respectGitignore bool, skipDirs ...stri
 			break
 		}
 	}
-	if !ctx.IsCIConfig() {
+	if !ctx.IsCIConfig() || slices.Contains(skipDirs, core.SkipWholeTree) {
 		return "", nil
 	}
 	entries, err := os.ReadDir(root)

@@ -486,7 +486,7 @@ func workspaceModules(dir string) []string {
 // there is none.
 func moduleDir(file string) string {
 	for d := filepath.Dir(file); ; d = filepath.Dir(d) {
-		if _, err := os.Stat(filepath.Join(d, "go.mod")); err == nil {
+		if info, err := os.Stat(filepath.Join(d, "go.mod")); err == nil && !info.IsDir() {
 			return d
 		}
 		if filepath.Dir(d) == d {

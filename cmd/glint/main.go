@@ -1036,11 +1036,9 @@ func resolvePaths(args []string, allowFiles bool) ([]string, error) {
 type analysisRoot struct {
 	dir    string
 	scopes []string
-	// alone marks a root of Go files only that a tolerant run checks though no
-	// configuration governs them and no module holds them: the other files of
-	// their directory are nothing to them and are not read. A file of another
-	// language beside them is compared with the directory, and the root is
-	// read as for that file.
+	// alone marks a root in which only files that belong to no project
+	// (checkedAlone) are named: the other files of their directory are nothing
+	// to them and are not read.
 	alone bool
 }
 
@@ -1084,14 +1082,20 @@ func analysisRoots(args []string) ([]analysisRoot, error) {
 	return roots, nil
 }
 
-// checkedAlone reports a file a tolerant run checks without its directory: a
-// Go file no module holds. A go.mod that cannot be looked up is left to the
-// rules that need the module: they report it.
+// checkedAlone reports a file no configuration governs that is checked without
+// its directory, such as one among temporary files. For a Go file that is one
+// no module holds, in a tolerant run: any other run refuses it. A go.mod that
+// cannot be looked up is left to the rules that need the module: they report
+// it. A file of another language is alone when it lies in no project.
 func checkedAlone(path string) bool {
-	if !flagTolerant || filepath.Ext(path) != ".go" {
+	dir := filepath.Dir(path)
+	if filepath.Ext(path) != ".go" {
+		return !core.InProject(dir)
+	}
+	if !flagTolerant {
 		return false
 	}
-	_, inModule, err := core.NearestGoModule(filepath.Dir(path))
+	_, inModule, err := core.NearestGoModule(dir)
 	return err == nil && !inModule
 }
 

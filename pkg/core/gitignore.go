@@ -314,6 +314,27 @@ func insideRepository(dir string) (bool, error) {
 	return hasOwnGit(top)
 }
 
+// InProject reports whether dir belongs to a project although no configuration
+// of glint governs it: a git repository holds it, or a go.mod, a package.json
+// or a tsconfig.json lies in it or above. What cannot be looked up counts as a
+// project: the run then reads the directory and reports what it needs of it.
+func InProject(dir string) bool {
+	if inside, err := insideRepository(dir); err != nil || inside {
+		return true
+	}
+	for ; ; dir = filepath.Dir(dir) {
+		for _, name := range []string{"go.mod", "package.json", "tsconfig.json"} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err == nil && !info.IsDir() || err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
+}
+
 // NestedRepositories returns a test of a path relative to root: whether it
 // lies in a directory below root that holds a repository of its own, the
 // directories a walk of root inside a repository leaves out. Outside any

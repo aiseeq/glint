@@ -215,11 +215,11 @@ func tsconfigsOf(ctx *core.FileContext, loadScope func(string) (tsconfigScope, e
 	}
 	for dir := filepath.Dir(ctx.Path); ; dir = filepath.Dir(dir) {
 		config := filepath.Join(dir, "tsconfig.json")
-		_, err := os.Stat(config)
+		info, err := os.Stat(config)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("stat %s: %w", config, err)
 		}
-		if err == nil {
+		if err == nil && !info.IsDir() {
 			scope, err := loadScope(config)
 			if err != nil {
 				return nil, err

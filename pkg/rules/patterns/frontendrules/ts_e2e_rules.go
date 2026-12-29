@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -248,6 +249,9 @@ func NewTSTestOutsideTypecheckRule() *TSTestOutsideTypecheckRule {
 // groups them under the test runner config above them, or by directory.
 func (r *TSTestOutsideTypecheckRule) UseProjectFiles(files []*core.FileContext) {
 	r.ResetState()
+	if slices.Contains(r.SkipDirs(), core.SkipWholeTree) {
+		return // files of no project: no tsconfig or test runner is theirs
+	}
 	configs := make(map[string]string) // directory → test runner config there
 	for _, ctx := range files {
 		if testRunnerConfig(ctx) {
