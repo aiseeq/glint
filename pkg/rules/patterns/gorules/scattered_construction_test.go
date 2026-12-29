@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -197,9 +198,7 @@ func ` + name + `(h http.Handler) *http.Server {
 		"filter with different fields per call": cases["filter with different fields per call"],
 	})
 	delete(cases, "filter with different fields per call")
-	for name, violations := range rulestest.RunRuleOnCases(t, NewScatteredConstructionRule(), nil, cases) {
-		found[name] = violations
-	}
+	maps.Copy(found, rulestest.RunRuleOnCases(t, NewScatteredConstructionRule(), nil, cases))
 	// Alone, for the first package of the module to be one the answer hangs on.
 	const another = "type of another module with different fields per call"
 	found[another] = rulestest.RunRuleOnFiles(t, NewScatteredConstructionRule(), cases[another])
