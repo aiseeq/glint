@@ -137,7 +137,9 @@ func TestProjectRootClassificationAndLegacyDaily(t *testing.T) {
 	}
 	now := time.Now()
 	data := map[string]*dailyRecord{}
-	temporaryClone := t.TempDir()
+	// t.TempDir would be under GOTMPDIR when it is set, and not under the
+	// temporary directory permanentTestRoot gives the test and removes.
+	temporaryClone := filepath.Join(os.TempDir(), "clone")
 	writeGitDir(t, filepath.Join(temporaryClone, ".git"))
 	for _, root := range []string{submodule, temporaryClone} {
 		if err := addEntry(data, runJournalEntry{Time: now.Format(time.RFC3339), Root: root, Findings: map[string]int{"example": 1}}, map[string]string{}, nil); err != nil {
