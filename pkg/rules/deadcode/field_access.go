@@ -45,8 +45,8 @@ type fieldAccess struct {
 
 	// decoded and encoded are the named structs that reach a decoder or an
 	// encoder, following their fields.
-	decoded map[*types.Named]bool
-	encoded map[*types.Named]bool
+	decoded *structReach
+	encoded *structReach
 	// boxed are the named structs whose values reach an empty interface - an
 	// any parameter, fixed or variadic, or an element of a literal of any -
 	// following pointers, slices, maps and fields: reflection behind it
@@ -54,16 +54,21 @@ type fieldAccess struct {
 	boxed map[*types.Named]bool
 	// decoderWrappers are the functions that hand an untyped parameter to a
 	// decoder (get(path string, out any) { ... Decode(out) }), with the
-	// indexes of those parameters.
-	decoderWrappers map[*types.Func][]int
+	// indexes of those parameters and the fields the decoder fills.
+	decoderWrappers map[*types.Func]map[int]reachedFields
 	// requestDecoded are the named structs decoded from the body of an
 	// incoming request (json.NewDecoder(r.Body).Decode(&req)): what the
 	// program's own clients send to it. requestWrappers are the decoder
 	// wrappers that decode a request body; requestDecoders the variables
 	// holding a decoder of one.
-	requestDecoded  map[*types.Named]bool
+	requestDecoded  *structReach
 	requestWrappers map[*types.Func]bool
 	requestDecoders map[types.Object]bool
+	// genericRequests are the structs put in for the type parameter of a
+	// generic function that itself decodes a request body into it. They are
+	// kept from decoded: whether a generic function fills what it is given is
+	// known here for requests only.
+	genericRequests map[*types.Named]bool
 }
 
 func newFieldAccess() *fieldAccess {
@@ -75,12 +80,12 @@ func newFieldAccess() *fieldAccess {
 		storedInto:   make(map[token.Pos]bool),
 		called:       make(map[token.Pos]bool),
 		hashed:       make(map[token.Pos]bool),
-		decoded:      make(map[*types.Named]bool),
-		encoded:      make(map[*types.Named]bool),
+		decoded:      newStructReach(),
+		encoded:      newStructReach(),
 		boxed:        make(map[*types.Named]bool),
 
-		decoderWrappers: make(map[*types.Func][]int),
-		requestDecoded:  make(map[*types.Named]bool),
+		decoderWrappers: make(map[*types.Func]map[int]reachedFields),
+		requestDecoded:  newStructReach(),
 		requestWrappers: make(map[*types.Func]bool),
 		requestDecoders: make(map[types.Object]bool),
 	}
@@ -110,13 +115,15 @@ func collectProjectFieldAccess(ctx *core.GoProjectContext) (*fieldAccess, error)
 			access.findDecoderWrappers(file, pkg.Package.TypesInfo)
 		}
 	}
+	puts := typeArguments{ctx: ctx, putIn: make(map[*types.TypeParam][]types.Type)}
 	for _, pkg := range ctx.Packages {
 		for _, file := range pkg.Package.Syntax {
-			access.collect(file, pkg.Package.TypesInfo)
+			access.collect(file, pkg.Package.TypesInfo, puts)
 		}
 	}
+	access.genericRequests = puts.structsOf(access.requestDecoded.params, false)
 	if ctx.MultipleModules() {
-		addSourceTypes(ctx, access.decoded, access.encoded, access.boxed, access.requestDecoded)
+		addSourceTypes(ctx, access.decoded.structs, access.encoded.structs, access.boxed, access.requestDecoded.structs, access.genericRequests)
 	}
 	return access, nil
 }
@@ -179,8 +186,8 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 			}
 			for _, arg := range call.Args {
 				if id, ok := ast.Unparen(arg).(*ast.Ident); ok {
-					if i, found := untyped[info.Uses[id]]; found && !slices.Contains(a.decoderWrappers[obj], i) {
-						a.decoderWrappers[obj] = append(a.decoderWrappers[obj], i)
+					if i, found := untyped[info.Uses[id]]; found {
+						a.addDecoderWrapper(obj, i, codecFields(callee, jsonDecoded))
 					}
 					if _, found := untyped[info.Uses[id]]; found && a.decodesRequestBody(call, info) {
 						a.requestWrappers[obj] = true
@@ -192,8 +199,21 @@ func (a *fieldAccess) findDecoderWrappers(file *ast.File, info *types.Info) {
 	}
 }
 
+// addDecoderWrapper records that fn hands its parameter i to a decoder. One
+// handed to several is filled by all of them: what JSON skips, the other fills.
+func (a *fieldAccess) addDecoderWrapper(fn *types.Func, i int, fields reachedFields) {
+	params := a.decoderWrappers[fn]
+	if params == nil {
+		params = make(map[int]reachedFields)
+		a.decoderWrappers[fn] = params
+	}
+	if _, known := params[i]; !known || fields == exportedFields {
+		params[i] = fields
+	}
+}
+
 // collect records the field accesses of one file in a single pass.
-func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
+func (a *fieldAccess) collect(file *ast.File, info *types.Info, puts typeArguments) {
 	// Inspect visits a statement before its operands, so the targets of an
 	// assignment are known by the time its selectors are classified.
 	targets := make(map[ast.Expr]bool)
@@ -217,12 +237,12 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 		case *ast.UnaryExpr:
 			// &x.f hands the address out: assume the callee writes through it.
 			if node.Op == token.AND {
-				if pos, ok := a.selectedField(info, node.X); ok {
+				if pos, ok := selectedField(a.ctx, info, node.X); ok {
 					a.markWritten(pos, true)
 				}
 			}
 		case *ast.StarExpr:
-			if pos, ok := a.selectedField(info, node.X); ok {
+			if pos, ok := selectedField(a.ctx, info, node.X); ok {
 				a.dereferenced[pos] = true
 			}
 		case *ast.CompositeLit:
@@ -234,7 +254,7 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 				a.markHashed(info.TypeOf(node.Y))
 			}
 		case *ast.CallExpr:
-			if pos, ok := a.selectedField(info, node.Fun); ok {
+			if pos, ok := selectedField(a.ctx, info, node.Fun); ok {
 				a.called[pos] = true
 			}
 			a.serialization(node, info)
@@ -242,11 +262,12 @@ func (a *fieldAccess) collect(file *ast.File, info *types.Info) {
 			a.rawMemory(node, info)
 		case *ast.Ident:
 			a.comparableArguments(node, info)
+			puts.instance(node, info)
 		case *ast.TypeAssertExpr:
 			// x.(type) of a type switch and a comma-ok assertion take a nil
 			// interface without panicking.
 			if node.Type != nil && !commaOKAssertions[node] {
-				if pos, ok := a.selectedField(info, node.X); ok {
+				if pos, ok := selectedField(a.ctx, info, node.X); ok {
 					a.dereferenced[pos] = true
 				}
 			}
@@ -423,7 +444,7 @@ func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets,
 			a.dereferenced[a.ctx.SourceObject(embeddedField.Origin()).Pos()] = true
 		}
 	}
-	if pos, ok := a.selectedField(info, sel); ok {
+	if pos, ok := selectedField(a.ctx, info, sel); ok {
 		if targets[sel] {
 			a.markWritten(pos, !nilTargets[sel])
 		} else {
@@ -431,7 +452,7 @@ func (a *fieldAccess) selector(sel *ast.SelectorExpr, info *types.Info, targets,
 		}
 	}
 	// x.f.y / x.f.M() goes through x.f.
-	if pos, ok := a.selectedField(info, sel.X); ok {
+	if pos, ok := selectedField(a.ctx, info, sel.X); ok {
 		a.dereferenced[pos] = true
 	}
 }
@@ -567,7 +588,7 @@ func (a *fieldAccess) target(expr ast.Expr, info *types.Info, targets map[ast.Ex
 	if !ok {
 		return
 	}
-	pos, ok := a.selectedField(info, index.X)
+	pos, ok := selectedField(a.ctx, info, index.X)
 	if !ok {
 		return
 	}
@@ -578,7 +599,7 @@ func (a *fieldAccess) target(expr ast.Expr, info *types.Info, targets map[ast.Ex
 
 // selectedField returns the declaration position of the field an expression
 // selects, or false when it is not a field selector.
-func (a *fieldAccess) selectedField(info *types.Info, expr ast.Expr) (token.Pos, bool) {
+func selectedField(ctx *core.GoProjectContext, info *types.Info, expr ast.Expr) (token.Pos, bool) {
 	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
 		return token.NoPos, false
@@ -591,7 +612,7 @@ func (a *fieldAccess) selectedField(info *types.Info, expr ast.Expr) (token.Pos,
 	if !ok {
 		return token.NoPos, false
 	}
-	return a.ctx.SourceObject(v.Origin()).Pos(), true
+	return ctx.SourceObject(v.Origin()).Pos(), true
 }
 
 // underlyingMap returns the map behind a type, seeing through pointers.
@@ -628,11 +649,11 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	}
 	fn = core.SourceOf(a.ctx, fn.Origin())
 	if params, ok := a.decoderWrappers[fn]; ok {
-		for _, i := range params {
+		for i, fields := range params {
 			if i < len(call.Args) {
-				addReachableStructs(a.decoded, info.TypeOf(call.Args[i]))
+				a.decoded.addDecoded(info.TypeOf(call.Args[i]), fields)
 				if a.requestWrappers[fn] {
-					addReachableStructs(a.requestDecoded, info.TypeOf(call.Args[i]))
+					a.requestDecoded.addDecoded(info.TypeOf(call.Args[i]), fields)
 				}
 			}
 		}
@@ -640,15 +661,16 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	}
 	if fn.Name() == "Decode" && a.decodesRequestBody(call, info) {
 		for _, arg := range call.Args {
-			addReachableStructs(a.requestDecoded, info.TypeOf(arg))
+			a.requestDecoded.addDecoded(info.TypeOf(arg), codecFields(fn, jsonDecoded))
 		}
 	}
-	var target map[*types.Named]bool
+	var target *structReach
+	var fields reachedFields
 	switch {
 	case slices.Contains(decodeFuncs, fn.Name()):
-		target = a.decoded
+		target, fields = a.decoded, codecFields(fn, jsonDecoded)
 	case slices.Contains(helpers.EncodeFuncs, fn.Name()):
-		target = a.encoded
+		target, fields = a.encoded, codecFields(fn, jsonEncoded)
 	default:
 		return
 	}
@@ -658,7 +680,11 @@ func (a *fieldAccess) serialization(call *ast.CallExpr, info *types.Info) {
 	}
 	for i, arg := range call.Args {
 		if isUntypedParam(sig, i) {
-			addReachableStructs(target, info.TypeOf(arg))
+			if target == a.decoded {
+				target.addDecoded(info.TypeOf(arg), fields)
+			} else {
+				target.add(info.TypeOf(arg), fields)
+			}
 		}
 	}
 }
@@ -740,7 +766,7 @@ func isUntypedParam(sig *types.Signature, i int) bool {
 }
 
 // addReflectedStructs records what a value read by reflection reaches: the
-// structs addReachableStructs finds, and the results of what a template calls
+// structs structReach finds, and the results of what a template calls
 // on the way - an exported method of a reached type ({{.FormFor $row}}) and a
 // function value (a FuncMap entry). Methods of standard library types are
 // left out: their results are not the program's structs.
@@ -786,35 +812,4 @@ func addReflectedStructs(set map[*types.Named]bool, t types.Type) {
 		}
 	}
 	walk(t)
-}
-
-// addReachableStructs walks a type and records every named struct it can reach
-// through pointers, slices, maps and fields.
-func addReachableStructs(set map[*types.Named]bool, t types.Type) {
-	switch typ := types.Unalias(t).(type) {
-	case *types.Pointer:
-		addReachableStructs(set, typ.Elem())
-	case *types.Slice:
-		addReachableStructs(set, typ.Elem())
-	case *types.Array:
-		addReachableStructs(set, typ.Elem())
-	case *types.Map:
-		addReachableStructs(set, typ.Elem())
-	case *types.Named:
-		if set[typ] {
-			return
-		}
-		structType, ok := typ.Underlying().(*types.Struct)
-		if !ok {
-			return
-		}
-		set[typ] = true
-		for field := range structType.Fields() {
-			addReachableStructs(set, field.Type())
-		}
-	case *types.Struct:
-		for field := range typ.Fields() {
-			addReachableStructs(set, field.Type())
-		}
-	}
 }

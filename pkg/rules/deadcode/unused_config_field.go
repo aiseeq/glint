@@ -145,10 +145,10 @@ func collectTaggedFields(fileCtx *core.FileContext, info *types.Info, access *fi
 			return true
 		}
 		named, ok := declaredNamedType(spec, info)
-		if !ok || !access.decoded[named] || access.encoded[named] {
+		if !ok || !access.decoded.structs[named] && !access.genericRequests[named] || access.encoded.structs[named] {
 			return true
 		}
-		request := access.requestDecoded[named] && requestTypeName.MatchString(spec.Name.Name)
+		request := (access.requestDecoded.structs[named] || access.genericRequests[named]) && requestTypeName.MatchString(spec.Name.Name)
 
 		for _, field := range structType.Fields.List {
 			if field.Tag == nil {

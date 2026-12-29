@@ -73,17 +73,20 @@ func (r *ResponseFieldNeverSetRule) RequiresSSA() bool { return false }
 // fillSources are the ways a struct is filled other than field by field.
 type fillSources struct {
 	ctx *core.GoProjectContext
+	// wrappers are the functions that hand a parameter to a decoder
+	// (fieldAccess.decoderWrappers).
+	wrappers map[*types.Func]map[int]reachedFields
 	// converted holds the structs a conversion from another struct builds.
-	converted map[*types.Named]bool
+	converted *structReach
 	// reflected holds the structs handed by pointer to an interface parameter
 	// or to a generic one.
-	reflected map[*types.Named]bool
+	reflected *structReach
 	// words holds the identifier-shaped words of the code's string constants:
 	// the columns and aliases its queries name.
 	words map[string]bool
 	// allColumns holds the structs handed to a call together with a query
 	// selecting every column (SELECT *): each column its tags name is filled.
-	allColumns map[*types.Named]bool
+	allColumns *structReach
 	// selectAllVars holds the variables initialized with such a query.
 	selectAllVars map[*types.Var]bool
 	// throughSubfield holds the struct-valued fields filled through their own
@@ -106,7 +109,7 @@ func (r *ResponseFieldNeverSetRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 	if err != nil {
 		return nil, fmt.Errorf("response field never set: %w", err)
 	}
-	sources := collectFillSources(ctx)
+	sources := collectFillSources(ctx, access.decoderWrappers)
 
 	return rules.AnalyzeTypedRunFiles(ctx, r.Name(), func(fileCtx *core.FileContext, info *types.Info) []*core.Violation {
 		var violations []*core.Violation
@@ -120,7 +123,7 @@ func (r *ResponseFieldNeverSetRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 				return true
 			}
 			named, ok := declaredNamedType(spec, info)
-			if !ok || inputTypeName(spec.Name.Name) || access.decoded[named] || sources.decoded[named] || sources.converted[named] {
+			if !ok || inputTypeName(spec.Name.Name) || access.decoded.structs[named] || sources.decoded[named] || sources.converted.structs[named] {
 				return true
 			}
 			fields := r.jsonFields(structType, info)
@@ -129,10 +132,10 @@ func (r *ResponseFieldNeverSetRule) AnalyzeGoProject(ctx *core.GoProjectContext)
 				if access.written[pos] || sources.throughSubfield[pos] {
 					return true
 				}
-				if !sources.reflected[named] {
+				if !sources.reflected.structs[named] {
 					return false
 				}
-				return f.column == "" || sources.allColumns[named] || sources.words[f.column]
+				return f.column == "" || sources.allColumns.structs[named] || sources.words[f.column]
 			}
 			built := false
 			for _, f := range fields {
@@ -207,17 +210,18 @@ func (r *ResponseFieldNeverSetRule) jsonFields(structType *ast.StructType, info 
 
 // collectFillSources walks every loaded package once for the conversions,
 // the reflection calls and the string constants.
-func collectFillSources(ctx *core.GoProjectContext) fillSources {
+func collectFillSources(ctx *core.GoProjectContext, wrappers map[*types.Func]map[int]reachedFields) fillSources {
 	sources := fillSources{
 		ctx:             ctx,
-		converted:       make(map[*types.Named]bool),
-		reflected:       make(map[*types.Named]bool),
-		allColumns:      make(map[*types.Named]bool),
+		wrappers:        wrappers,
+		converted:       newStructReach(),
+		reflected:       newStructReach(),
+		allColumns:      newStructReach(),
 		selectAllVars:   make(map[*types.Var]bool),
 		words:           make(map[string]bool),
 		throughSubfield: make(map[token.Pos]bool),
 	}
-	generic := genericJSON{ctx: ctx, putIn: make(map[*types.TypeParam][]types.Type)}
+	generic := genericJSON{decoded: newStructReach(), typeArguments: typeArguments{ctx: ctx, putIn: make(map[*types.TypeParam][]types.Type)}}
 	for _, pkg := range ctx.Packages {
 		if pkg == nil || pkg.Package == nil || pkg.Package.TypesInfo == nil {
 			continue
@@ -255,9 +259,9 @@ func collectFillSources(ctx *core.GoProjectContext) fillSources {
 			})
 		}
 	}
-	sources.decoded = generic.structs()
+	sources.decoded = generic.structsOf(generic.decoded.params, true)
 	if ctx.MultipleModules() {
-		addSourceTypes(ctx, sources.converted, sources.reflected, sources.allColumns, sources.decoded)
+		addSourceTypes(ctx, sources.converted.structs, sources.reflected.structs, sources.allColumns.structs, sources.decoded)
 	}
 	return sources
 }
@@ -274,7 +278,7 @@ func (s fillSources) subfieldWrite(target ast.Expr, info *types.Info) {
 		if !ok {
 			return
 		}
-		if pos, isField := (&fieldAccess{ctx: s.ctx}).selectedField(info, inner); isField {
+		if pos, isField := selectedField(s.ctx, info, inner); isField {
 			s.throughSubfield[pos] = true
 		}
 		sel = inner
@@ -297,7 +301,7 @@ func (s fillSources) call(call *ast.CallExpr, info *types.Info) {
 	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
 		if len(call.Args) == 1 {
 			if _, fromStruct := helpers.StructUnder(info.TypeOf(call.Args[0])); fromStruct {
-				addReachableStructs(s.converted, tv.Type)
+				s.converted.add(tv.Type, everyField)
 			}
 		}
 		return
@@ -305,7 +309,8 @@ func (s fillSources) call(call *ast.CallExpr, info *types.Info) {
 	// The declared signature, not the instantiated one: a parameter *T of a
 	// generic decoder is filled by reflection whatever T becomes.
 	signature, ok := types.Unalias(info.TypeOf(call.Fun)).(*types.Signature)
-	if fn := helpers.CalledFunc(call, info); fn != nil {
+	fn := helpers.CalledFunc(call, info)
+	if fn != nil {
 		if slices.Contains(helpers.EncodeFuncs, fn.Name()) {
 			return // an encoder reads the fields
 		}
@@ -328,12 +333,28 @@ func (s fillSources) call(call *ast.CallExpr, info *types.Info) {
 			continue
 		}
 		if ptr, ok := types.Unalias(info.TypeOf(arg)).(*types.Pointer); ok {
-			addReachableStructs(s.reflected, ptr.Elem())
+			s.reflected.add(ptr.Elem(), s.filledFields(fn, i))
 			if selectsAll {
-				addReachableStructs(s.allColumns, ptr.Elem())
+				s.allColumns.add(ptr.Elem(), everyField)
 			}
 		}
 	}
+}
+
+// filledFields returns the fields a call of fn may fill of what its parameter
+// i is given: those JSON fills for a JSON decoder, any for another callee.
+func (s fillSources) filledFields(fn *types.Func, i int) reachedFields {
+	if fn == nil {
+		return everyField
+	}
+	fields, wrapper := s.wrappers[core.SourceOf(s.ctx, fn.Origin())][i]
+	if !wrapper && slices.Contains(decodeFuncs, fn.Name()) {
+		fields = codecFields(fn, jsonDecoded)
+	}
+	if fields == jsonDecoded {
+		return jsonDecoded
+	}
+	return everyField
 }
 
 // queryVar records a variable assigned a query selecting every column.
