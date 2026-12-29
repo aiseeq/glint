@@ -506,7 +506,30 @@ func commandAt(script string, offset int) (shellcmd.Call, bool) {
 
 // firstCommand reads the command text starts with. The text may go on with
 // what does not parse alone: the ) of a $( ) around the command, or "; then".
+// A command inside a double-quoted text ends with it at the latest and has its
+// expansions escaped: ssh host "pkill -u \$(id -u) x".
 func firstCommand(text string) (shellcmd.Call, bool) {
+	call, ok := leadingCall(text)
+	if !ok {
+		return leadingCall(doubleQuotedText(text))
+	}
+	return call, ok
+}
+
+// doubleQuotedText reads the text up to the quote that closes it as the shell
+// hands it over, without the escapes.
+func doubleQuotedText(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text) && text[i] != '"'; i++ {
+		if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("$`\"\\", text[i+1]) >= 0 {
+			i++
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+func leadingCall(text string) (shellcmd.Call, bool) {
 	if end := substitutionEnd(text, 0); end >= 0 {
 		text = text[:end]
 	}

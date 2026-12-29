@@ -29,5 +29,15 @@ sed -e '/^#/d' -e 's/-i //' .env > .env.clean # want
 if ! sed -E '/^#/d' .env > .env.clean; then # want
 	exit 1
 fi
+docker exec app sed -i '/^#/d' .env
+ssh host "cd app && sed -E -i '/^#/d' .env"
+sed -E -i "s|TOKEN|$(sed '/^#/d' .env | cut -d= -f2)|" deploy.yml # want
+echo "example: sed -i '/^#/d' .env "
+true # sed -i '/^#/d' .env
+`)
+	shellWanted(t, "hand-rolled-dotenv-parser", "Makefile", `all:
+	@docker exec app sed -i '/^#/d' .env
+	@case "$$mode" in edit) sed -i '/^#/d' .env ;; esac
+	@sed '/^#/d' .env > .env.clean # want
 `)
 }

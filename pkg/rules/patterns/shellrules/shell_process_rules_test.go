@@ -1202,6 +1202,9 @@ bash -c 'echo "$(pgrep worker -f)"' # want
 bash -c 'trap "pkill -f worker" EXIT; true' # want
 bash -c "trap \"pkill -f worker\" EXIT; true" # want
 ssh node 'sudo /usr/bin/pkill -f worker; true' # want
+bash -c "pkill -f -u \$(id -u) worker; echo done" # want
+ssh node "pkill -f -u \$(id -u) worker; echo done" # want
+ssh node "pkill -A -f -u \$(id -u) worker; echo done"
 bash -c '
   echo "stop: pkill -f worker"
   pgrep -x foo || pkill -f -u $(id -u) worker # want

@@ -3,9 +3,7 @@ package shellrules
 import (
 	"go/ast"
 	"regexp"
-	"slices"
 	"strings"
-	"sync"
 
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
@@ -143,21 +141,32 @@ func parsesDotenv(body *ast.BlockStmt) bool {
 var (
 	// dotenvPath is .env or a .env.<stage> file.
 	dotenvPath   = regexp.MustCompile(`(?:^|[\s/"'])\.env(?:\.[\w-]+)*(?:["'\s;)]|$)`)
-	textFilter   = regexp.MustCompile(`(?:^|[\s|;(])(?:sed|awk|gawk)\s`)
+	textFilter   = regexp.MustCompile(`(?:^|[\s|;(])(sed|awk|gawk)\s`)
 	dotenvSyntax = regexp.MustCompile(`\^#|="|\\"|'\\''|"'"'"'`)
 )
 
-// inPlaceEdits returns the commands of a shell text that edit files in place,
-// as written: sed -E -i, perl -pi.
-func inPlaceEdits(text string) []string {
-	var out []string
-	calls := shellCalls(text)
-	for i := range calls {
-		if _, inPlace := shellcmd.InPlaceFiles(calls[i].Name, calls[i].Args); inPlace {
-			out = append(out, calls[i].Raw)
+// withoutInPlaceEdits takes the sed commands that edit files in place out of
+// a step (sed -E -i), and leaves what a $( ) in one of them runs.
+func withoutInPlaceEdits(text string) string {
+	from := 0
+	for {
+		loc := textFilter.FindStringSubmatchIndex(text[from:])
+		if loc == nil {
+			return text
 		}
+		start := from + loc[2]
+		from = start + 1
+		call, ok := firstCommand(text[start:])
+		if !ok {
+			continue
+		}
+		if _, inPlace := shellcmd.InPlaceFiles(call.Name, call.Args); !inPlace {
+			continue
+		}
+		end := min(start+len(call.Raw), len(text))
+		_, nested, _ := strings.Cut(text[start:end], "$(")
+		text = text[:start] + " " + nested + text[end:]
 	}
-	return out
 }
 
 // rewritesDotenv reports a step whose sed or awk reads .env with a program for
@@ -173,23 +182,9 @@ func rewritesDotenv(text string) bool {
 // a parser.
 func (r *HandRolledDotenvParserRule) shellRewrites(src *patternkit.ShellSource) []*core.Violation {
 	var out []*core.Violation
-	// Read once a line needs it: most scripts have none.
-	edits := sync.OnceValue(func() []string {
-		if src.Make {
-			return nil
-		}
-		return inPlaceEdits(strings.Join(src.Ctx.Lines, "\n"))
-	})
 	for _, l := range src.Lines {
 		for _, seg := range patternkit.Segments(l.Text) {
-			text := seg.Text
-			if !rewritesDotenv(text) {
-				continue
-			}
-			for _, edit := range slices.Concat(edits(), inPlaceEdits(patternkit.CommandPrefix.ReplaceAllString(seg.Trimmed(), ""))) {
-				text = strings.ReplaceAll(text, edit, "")
-			}
-			if !rewritesDotenv(text) {
+			if !rewritesDotenv(seg.Text) || !rewritesDotenv(withoutInPlaceEdits(seg.Text)) {
 				continue
 			}
 			out = appendReport(out, src.Report(r, l.LineAt(seg.Offset),

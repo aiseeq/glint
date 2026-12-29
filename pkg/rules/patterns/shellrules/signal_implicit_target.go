@@ -316,15 +316,19 @@ func badKill(s string) bool {
 	return badKillArgs(args, nil)
 }
 
+// oneQuotedWord is a word in one pair of double quotes, which stays one word
+// whatever its variables hold; "$@" and "${list[@]}" do not.
+var oneQuotedWord = regexp.MustCompile(`^"[^"@]*"$`)
+
 // badKillArgs reports a terminating kill of the parent, every process or the
 // process group. literal(i) tells that args[i] reaches kill as written, so a
 // $PPID there is text, not the parent; nil means no word is known literal.
 func badKillArgs(args []string, literal func(int) bool) bool {
-	// An expansion without quotes may bring more words: with sig='TERM 0' the
+	// An expansion outside quotes, or "$@", may bring more words: with sig='TERM 0' the
 	// command kill -s $sig -s 0 sends TERM.
 	splits := make([]bool, len(args))
 	for i, arg := range args {
-		splits[i] = strings.ContainsAny(arg, "$`") && !strings.HasPrefix(arg, `"`) && (literal == nil || !literal(i))
+		splits[i] = strings.ContainsAny(arg, "$`") && !oneQuotedWord.MatchString(arg) && (literal == nil || !literal(i))
 		args[i] = unquote(arg)
 	}
 	kill := shellcmd.ParseKill(args)

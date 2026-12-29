@@ -224,7 +224,7 @@ trap 'trap - TERM; kill -n 15 $$' TERM
 while true; do sleep 1; done
 `)
 	shellWanted(t, "shell-trap-signal-without-exit", "long.sh", `#!/bin/bash
-trap 'trap - TERM; kill --signal=TERM $$' TERM
+trap 'trap - TERM; kill --signal=TERM $$' TERM # want
 while true; do sleep 1; done
 `)
 	shellWanted(t, "shell-trap-signal-without-exit", "attached.sh", `#!/bin/bash

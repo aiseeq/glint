@@ -287,6 +287,9 @@ func handlerKill(args []*syntax.Word, params []string) (uint8, bool) {
 	words := make([]string, len(args))
 	for i, arg := range args {
 		words[i] = resolveHandlerWord(arg, params)
+		if strings.HasPrefix(words[i], "--signal") {
+			return 0, false // an option of /bin/kill, which the kill of the shell refuses
+		}
 	}
 	kill := shellcmd.ParseKill(words)
 	if kill.Lists || kill.Targets != len(args)-1 || !isCurrentShellPID(args[kill.Targets]) {
