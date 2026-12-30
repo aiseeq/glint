@@ -842,3 +842,109 @@ var (
 		})
 	}
 }
+
+// A sentinel that wraps another matches both.
+func TestErrorsIsTargetUnreachableWrappingSentinel(t *testing.T) {
+	const kinds = `package kinds
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+var (
+	ErrFull   = errors.New("full")
+	ErrOther  = errors.New("other")
+	ErrDeep   = fmt.Errorf("deep: %w", ErrFull)
+	ErrDeeper = fmt.Errorf("deeper: %w", ErrDeep)
+	ErrJoined = errors.Join(ErrOther, ErrFull)
+	ErrHelped = mark("helped", ErrFull)
+	ErrText   = fmt.Errorf("text: %v", ErrFull)
+	ErrAbsent = fmt.Errorf("absent: %w", sql.ErrNoRows)
+	ErrLinked = &Linked{Cause: ErrFull}
+	ErrLate   error
+)
+`
+	const helpers = `package kinds
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+type Linked struct{ Cause error }
+
+func (l *Linked) Error() string { return "linked" }
+
+func (l *Linked) Unwrap() error { return l.Cause }
+
+type Coded struct{ Code int }
+
+func (c Coded) Error() string { return "coded" }
+
+type raw struct{ Code int }
+
+func (raw) Error() string { return "raw" }
+
+var ErrCoded error = Coded{1}
+
+func mark(op string, err error) error { return fmt.Errorf("%s: %w", op, err) }
+
+func init() { ErrLate = mark("late", ErrFull) }
+
+func Converted() error { return Coded(raw{1}) }
+
+func NoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+`
+	tests := map[string]struct {
+		returned, sentinel string
+		dead               bool
+	}{
+		"wraps":                   {"kinds.ErrDeep", "kinds.ErrFull", false},
+		"wraps a wrapper":         {"kinds.ErrDeeper", "kinds.ErrFull", false},
+		"joins":                   {"kinds.ErrJoined", "kinds.ErrFull", false},
+		"wraps through a helper":  {"kinds.ErrHelped", "kinds.ErrFull", false},
+		"wraps a driver's":        {"kinds.ErrAbsent", "sql.ErrNoRows", false},
+		"a type that wraps":       {"kinds.ErrLinked", "kinds.ErrFull", false},
+		"set later":               {"kinds.ErrLate", "kinds.ErrFull", false},
+		"converted value":         {"kinds.Converted()", "kinds.ErrCoded", false},
+		"wraps another":           {"kinds.ErrDeep", "kinds.ErrOther", true},
+		"names another in text":   {"kinds.ErrText", "kinds.ErrFull", true},
+		"wrapped does not match":  {"kinds.ErrFull", "kinds.ErrDeep", true},
+		"plain is not the driver": {"kinds.ErrFull", "sql.ErrNoRows", true},
+	}
+	sources := map[string]map[string]string{}
+	for name, test := range tests {
+		sources[name] = map[string]string{
+			"kinds/errors.go": kinds,
+			"kinds/kinds.go":  helpers,
+			"jobs/jobs.go": `package jobs
+
+import (
+	"database/sql"
+	"errors"
+
+	"example.com/rulestest/kinds"
+)
+
+var _ = sql.ErrNoRows
+
+func work() error { return ` + test.returned + ` }
+
+func Check() bool { return errors.Is(work(), ` + test.sentinel + `) }
+`,
+		}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if test.dead {
+				assert.Len(t, found[name], 1)
+			} else {
+				assert.Empty(t, patterntest.FoundLines(found[name]))
+			}
+		})
+	}
+}

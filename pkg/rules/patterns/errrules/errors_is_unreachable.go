@@ -260,8 +260,15 @@ type errorFlow struct {
 	summaries map[*types.Func]*errorSet
 	visiting  map[*types.Func]bool
 	aliases   map[*types.Var]*types.Var
-	madeByNew map[*types.Var]bool       // sentinels declared with errors.New or fmt.Errorf
-	declared  map[*types.Var]types.Type // types of the values sentinels are declared with
+	madeByNew map[*types.Var]bool          // sentinels declared with errors.New or fmt.Errorf
+	declared  map[*types.Var]declaredValue // what the project's sentinels are declared with
+}
+
+// declaredValue is the value a sentinel is declared with, and its file.
+type declaredValue struct {
+	expr ast.Expr
+	file *core.FileContext
+	info *types.Info
 }
 
 func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
@@ -273,14 +280,14 @@ func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 		visiting:  map[*types.Func]bool{},
 		aliases:   map[*types.Var]*types.Var{},
 		madeByNew: map[*types.Var]bool{},
-		declared:  map[*types.Var]types.Type{},
+		declared:  map[*types.Var]declaredValue{},
 	}
 	for _, pkg := range ctx.Packages {
 		if pkg != nil && pkg.Package != nil {
 			flow.project[pkg.Package.PkgPath] = true
 			for _, file := range pkg.Files {
 				if file.GoAST != nil && pkg.Package.TypesInfo != nil && !file.IsTestFile() {
-					flow.collectAliases(file.GoAST, pkg.Package.TypesInfo)
+					flow.collectAliases(file, pkg.Package.TypesInfo)
 				}
 			}
 		}
@@ -320,9 +327,9 @@ func testDouble(fn *types.Func) bool {
 
 // collectAliases records the sentinels declared as another sentinel
 // (var ErrAbsent = ErrNotFound), those made by errors.New or fmt.Errorf, and
-// the type of the value each is declared with.
-func (f *errorFlow) collectAliases(file *ast.File, info *types.Info) {
-	for _, decl := range file.Decls {
+// the value each is declared with.
+func (f *errorFlow) collectAliases(file *core.FileContext, info *types.Info) {
+	for _, decl := range file.GoAST.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.VAR {
 			continue
@@ -337,12 +344,12 @@ func (f *errorFlow) collectAliases(file *ast.File, info *types.Info) {
 				if !ok {
 					continue
 				}
-				f.declared[v] = info.TypeOf(vs.Values[i])
+				f.declared[v] = declaredValue{expr: vs.Values[i], file: file, info: info}
 				if target := sentinelVar(info, vs.Values[i]); target != nil {
 					f.aliases[v] = target
 				}
 				if call, ok := ast.Unparen(vs.Values[i]).(*ast.CallExpr); ok &&
-					(patternkit.IsPackageFuncCall(file, info, call, "errors", "New") || patternkit.IsPackageFuncCall(file, info, call, "fmt", "Errorf")) {
+					(patternkit.IsPackageFuncCall(file.GoAST, info, call, "errors", "New") || patternkit.IsPackageFuncCall(file.GoAST, info, call, "fmt", "Errorf")) {
 					f.madeByNew[v] = true
 				}
 			}
@@ -377,8 +384,13 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 	if set.unknown || set.opaque || len(set.params) > 0 || set.sentinels[sentinel] {
 		return "", false
 	}
-	if !library && !f.madeByNew[sentinel] && set.mayEqual(f.declared[sentinel]) {
+	if !library && !f.madeByNew[sentinel] && set.mayEqual(f.declaredType(sentinel)) {
 		return "", false
+	}
+	for held := range set.sentinels {
+		if f.mayWrap(held, sentinel, 0) {
+			return "", false
+		}
 	}
 	if library {
 		for lib := range set.libraries {
@@ -391,6 +403,45 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 		return types.ExprString(call.Fun) + " never returns it", true
 	}
 	return "the checked error never holds it", true
+}
+
+// declaredType returns the type of the value a sentinel is declared with, nil
+// when it is declared without one.
+func (f *errorFlow) declaredType(sentinel *types.Var) types.Type {
+	value, ok := f.declared[sentinel]
+	if !ok {
+		return nil
+	}
+	return value.info.TypeOf(value.expr)
+}
+
+// mayWrap reports a sentinel whose own value holds another one:
+// var ErrDeep = fmt.Errorf("deep: %w", ErrFull). One of the project declared
+// without a value gets it in code that is not followed. A value made by code
+// the analysis cannot see is taken for an error of its own.
+func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
+	if held.Pkg() == nil || !f.project[held.Pkg().Path()] {
+		return false
+	}
+	value, ok := f.declared[held]
+	if !ok || depth > maxErrorTrace {
+		return true
+	}
+	// The value stands outside any function: one without parameters or
+	// statements takes its place.
+	outside := patternkit.TypedFunc{File: value.file, Info: value.info, Decl: &ast.FuncDecl{
+		Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{},
+	}}
+	set := f.exprErrors(outside, value.expr, value.expr, 0)
+	if set.opaque || set.sentinels[sentinel] {
+		return true
+	}
+	for inner := range set.sentinels {
+		if f.mayWrap(inner, sentinel, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // importsSQL reports a library that reaches database/sql through its imports:
@@ -478,7 +529,14 @@ func (f *errorFlow) originCall(fn patternkit.TypedFunc, checked ast.Expr, at ast
 func (f *errorFlow) callErrors(fn patternkit.TypedFunc, call *ast.CallExpr, at ast.Node) *errorSet {
 	if tv, ok := fn.Info.Types[call.Fun]; ok && tv.IsType() {
 		if len(call.Args) == 1 {
-			return f.exprErrors(fn, call.Args[0], at, 0)
+			set := f.exprErrors(fn, call.Args[0], at, 0)
+			if len(set.concrete) > 0 && !types.IsInterface(tv.Type) {
+				// T(v): the value is of the type it is converted to.
+				clear(set.concrete)
+				set.concrete[tv.Type] = true
+				set.opaque = set.opaque || hasErrorChainMethod(tv.Type)
+			}
+			return set
 		}
 		return unknownErrors()
 	}
