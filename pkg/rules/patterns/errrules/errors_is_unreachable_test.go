@@ -786,6 +786,10 @@ func (e valueErr) Error() string { return "value" }
 
 type codeErr = valueErr
 
+type blankErr struct{}
+
+func (blankErr) Error() string { return "blank" }
+
 type kindErr[T any] struct{ kind T }
 
 func (e kindErr[T]) Error() string { return "kind" }
@@ -811,6 +815,7 @@ var (
 	ErrAlias           = ErrPointer
 	ErrCode       error  = codeErr{1}
 	ErrKind       error  = kindErr[int]{1}
+	ErrBlank      error  = blankErr{}
 )
 `
 	tests := map[string]struct {
@@ -827,6 +832,7 @@ var (
 		"sentinel of an unknown type":    {"return valueErr{1}", "ErrDeclared", false},
 		"new pointer":                    {"return &pointerErr{1}", "ErrPointer", true},
 		"new pointer to an empty struct": {"return &emptyErr{}", "ErrEmpty", false},
+		"new pointer to an empty value":  {"return &blankErr{}", "ErrBlank", true},
 		"alias of the sentinel":          {"return reload()", "ErrAlias", false},
 		"new pointer to an equal value":  {"return &valueErr{1}", "ErrValue", true},
 		"value of another type":          {"return valueErr{1}", "ErrPointer", true},
