@@ -3,6 +3,7 @@ package errrules
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
@@ -945,6 +946,99 @@ func Check() bool { return errors.Is(work(), ` + test.sentinel + `) }
 			} else {
 				assert.Empty(t, patterntest.FoundLines(found[name]))
 			}
+		})
+	}
+}
+
+// The sentinel of a library that works through database/sql may wrap
+// sql.ErrNoRows, as pgx.ErrNoRows does; one of any other library does not.
+func TestErrorsIsTargetUnreachableLibrarySentinelWrappingNoRows(t *testing.T) {
+	files := map[string]string{
+		"go.mod": `module example.com/rulestest
+
+go 1.24
+
+require (
+	example.com/driver v0.0.0
+	example.com/feed v0.0.0
+)
+
+replace (
+	example.com/driver => ./driver
+	example.com/feed => ./feed
+)
+`,
+		"driver/go.mod": "module example.com/driver\n\ngo 1.24\n",
+		"driver/driver.go": `package driver
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+type Pool struct{ DB *sql.DB }
+
+var ErrNoRows = fmt.Errorf("no rows in result set: %w", sql.ErrNoRows)
+`,
+		"feed/go.mod": "module example.com/feed\n\ngo 1.24\n",
+		"feed/feed.go": `package feed
+
+import "errors"
+
+var ErrClosed = errors.New("closed")
+`,
+		"jobs/jobs.go": `package jobs
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"example.com/driver"
+	"example.com/feed"
+)
+
+var ErrFull = errors.New("full")
+
+var ErrDeep = fmt.Errorf("deep: %w", ErrFull)
+
+var ErrAbsent = fmt.Errorf("absent: %w", driver.ErrNoRows)
+
+func direct() error { return driver.ErrNoRows }
+
+func absent() error { return ErrAbsent }
+
+func closed() error { return feed.ErrClosed }
+
+func deep() error { return ErrDeep }
+
+func Direct() bool { return errors.Is(direct(), sql.ErrNoRows) }
+
+func Absent() bool { return errors.Is(absent(), sql.ErrNoRows) }
+
+func DriverFull() bool { return errors.Is(direct(), ErrFull) }
+
+func Closed() bool { return errors.Is(closed(), sql.ErrNoRows) }
+
+func Equal() bool { return deep() == ErrFull }
+
+func Switched() bool {
+	switch deep() {
+	case ErrFull:
+		return true
+	}
+	return false
+}
+`,
+	}
+	for name, project := range map[string]*core.GoProjectContext{
+		"libraries":                 rulestest.ProjectRunning(t, files, "jobs/jobs.go"),
+		"modules of one repository": rulestest.Project(t, files),
+	} {
+		t.Run(name, func(t *testing.T) {
+			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(project)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"jobs/jobs.go:30", "jobs/jobs.go:32", "jobs/jobs.go:34", "jobs/jobs.go:38"}, patterntest.FoundLines(violations))
 		})
 	}
 }

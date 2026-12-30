@@ -45,6 +45,11 @@ func init() {
 // database/sql returns it from is known (Row.Scan, sqlx Get), and a library
 // that does not import database/sql cannot return it.
 //
+// A sentinel stands for what its own value wraps as well, for errors.Is only:
+// == does not unwrap. The value of a sentinel made by code the analysis cannot
+// see is taken for an error of its own, or most sentinels made by a project's
+// constructor would silence the rule.
+//
 // A value whose static type is a concrete error type without Unwrap or Is is
 // judged by its type alone: errors.Is compares it with the sentinel and
 // nothing else, and a sentinel made by errors.New is never of that type.
@@ -175,8 +180,8 @@ type errorSet struct {
 	unknown   bool
 	opaque    bool // an error type with its own Unwrap or Is
 	// concrete are the types without Unwrap or Is a value was made of: it may
-	// equal a sentinel declared as a value of the same type.
-	concrete map[types.Type]bool
+	// equal a sentinel declared as a value of the same type. Keyed by typeKey.
+	concrete map[string]bool
 	// notFoundText marks an error made by errors.New or fmt.Errorf whose text
 	// says "not found": a not-found no caller can tell apart.
 	notFoundText bool
@@ -187,7 +192,7 @@ type errorSet struct {
 }
 
 func newErrorSet() *errorSet {
-	return &errorSet{sentinels: map[*types.Var]bool{}, params: map[int]map[*types.Var]bool{}, libraries: map[*types.Package]bool{}, concrete: map[types.Type]bool{}}
+	return &errorSet{sentinels: map[*types.Var]bool{}, params: map[int]map[*types.Var]bool{}, libraries: map[*types.Package]bool{}, concrete: map[string]bool{}}
 }
 
 func unknownErrors() *errorSet {
@@ -243,16 +248,15 @@ func (s *errorSet) mayEqual(declared types.Type) bool {
 	if declared == nil || types.IsInterface(declared) {
 		return len(s.concrete) > 0
 	}
-	for t := range s.concrete {
-		if types.Identical(t, declared) {
-			return true
-		}
-	}
-	return false
+	return s.concrete[typeKey(declared)]
 }
+
+// typeKey names a type the same in every module, see canonical.
+func typeKey(t types.Type) string { return types.TypeString(t, nil) }
 
 // errorFlow follows what the project's functions return as errors.
 type errorFlow struct {
+	ctx       *core.GoProjectContext
 	funcs     map[*types.Func]patternkit.TypedFunc
 	order     []patternkit.TypedFunc
 	project   map[string]bool
@@ -260,6 +264,7 @@ type errorFlow struct {
 	summaries map[*types.Func]*errorSet
 	visiting  map[*types.Func]bool
 	aliases   map[*types.Var]*types.Var
+	noRows    *types.Var                   // sql.ErrNoRows, the first one met
 	madeByNew map[*types.Var]bool          // sentinels declared with errors.New or fmt.Errorf
 	declared  map[*types.Var]declaredValue // what the project's sentinels are declared with
 }
@@ -273,6 +278,7 @@ type declaredValue struct {
 
 func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 	flow := &errorFlow{
+		ctx:       ctx,
 		funcs:     map[*types.Func]patternkit.TypedFunc{},
 		project:   map[string]bool{},
 		impls:     map[*types.Func][]*types.Func{},
@@ -357,16 +363,26 @@ func (f *errorFlow) collectAliases(file *core.FileContext, info *types.Info) {
 	}
 }
 
-// canonical follows sentinel aliases to the variable holding the value.
+// canonical follows sentinel aliases to the variable holding the value. Each
+// module of a repository is typed apart and sees the variables of another as
+// objects of its own: the declaration stands for all of them, and the first
+// sql.ErrNoRows met for every other.
 func (f *errorFlow) canonical(v *types.Var) *types.Var {
 	for range 8 {
+		v = core.SourceOf(f.ctx, v)
 		target, ok := f.aliases[v]
 		if !ok {
-			return v
+			break
 		}
 		v = target
 	}
-	return v
+	if !isNoRows(v) {
+		return v
+	}
+	if f.noRows == nil {
+		f.noRows = v
+	}
+	return f.noRows
 }
 
 // unreachable reports a check whose checked error can never be the sentinel,
@@ -387,9 +403,11 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 	if !library && !f.madeByNew[sentinel] && set.mayEqual(f.declaredType(sentinel)) {
 		return "", false
 	}
-	for held := range set.sentinels {
-		if f.mayWrap(held, sentinel, 0) {
-			return "", false
+	if _, unwraps := site.node.(*ast.CallExpr); unwraps { // errors.Is, not ==
+		for held := range set.sentinels {
+			if f.mayWrap(held, sentinel, 0) {
+				return "", false
+			}
 		}
 	}
 	if library {
@@ -417,11 +435,16 @@ func (f *errorFlow) declaredType(sentinel *types.Var) types.Type {
 
 // mayWrap reports a sentinel whose own value holds another one:
 // var ErrDeep = fmt.Errorf("deep: %w", ErrFull). One of the project declared
-// without a value gets it in code that is not followed. A value made by code
-// the analysis cannot see is taken for an error of its own.
+// without a value gets it in code that is not followed. Of a library's values
+// nothing is seen but its imports: one that works through database/sql may
+// wrap ErrNoRows, as pgx.ErrNoRows does. Any other value made by code the
+// analysis cannot see is taken for an error of its own.
 func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
-	if held.Pkg() == nil || !f.project[held.Pkg().Path()] {
+	if held.Pkg() == nil {
 		return false
+	}
+	if path := held.Pkg().Path(); !f.project[path] {
+		return isNoRows(sentinel) && !patternkit.StdlibPath(path) && importsSQL(held.Pkg(), map[*types.Package]bool{})
 	}
 	value, ok := f.declared[held]
 	if !ok || depth > maxErrorTrace {
@@ -533,7 +556,7 @@ func (f *errorFlow) callErrors(fn patternkit.TypedFunc, call *ast.CallExpr, at a
 			if len(set.concrete) > 0 && !types.IsInterface(tv.Type) {
 				// T(v): the value is of the type it is converted to.
 				clear(set.concrete)
-				set.concrete[tv.Type] = true
+				set.concrete[typeKey(tv.Type)] = true
 				set.opaque = set.opaque || hasErrorChainMethod(tv.Type)
 			}
 			return set
@@ -636,7 +659,7 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 	}
 	set.libraries[callee.Pkg()] = true
 	if noRows := noRowsSource(callee); noRows != nil {
-		set.sentinels[noRows] = true
+		set.sentinels[f.canonical(noRows)] = true
 	}
 	return set
 }
@@ -976,7 +999,7 @@ func (f *errorFlow) exprErrors(fn patternkit.TypedFunc, expr ast.Expr, at ast.No
 			// an empty struct it may be, the language leaves that open.
 			clear(set.concrete)
 			if t := fn.Info.TypeOf(e); t != nil && !set.opaque && pointsToEmptyStruct(t) {
-				set.concrete[t] = true
+				set.concrete[typeKey(t)] = true
 			}
 			return set
 		}
@@ -985,7 +1008,7 @@ func (f *errorFlow) exprErrors(fn patternkit.TypedFunc, expr ast.Expr, at ast.No
 		if t := fn.Info.TypeOf(e); t == nil || hasErrorChainMethod(t) || hasErrorChainMethod(types.NewPointer(t)) {
 			set.opaque = true
 		} else {
-			set.concrete[t] = true
+			set.concrete[typeKey(t)] = true
 		}
 		return set
 	}
@@ -1030,7 +1053,7 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		set.unknown = written
 	} else if _, pointer := v.Type().Underlying().(*types.Pointer); written || !pointer {
 		// Whatever is stored in it, or in its fields, is of its type.
-		set.concrete[v.Type()] = true
+		set.concrete[typeKey(v.Type())] = true
 	}
 	// An error type that wraps or compares: what it holds is set through its
 	// fields, or by errors.As.
