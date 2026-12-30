@@ -1089,13 +1089,26 @@ require (
 	example.com/broker v0.0.0
 	feed v0.0.0
 	example.com/store v0.0.0
+	github.com/jmoiron/sqlx v0.0.0
 )
 
 replace (
 	example.com/broker => ./broker
 	feed => ./feed
 	example.com/store => ./store
+	github.com/jmoiron/sqlx => ./sqlx
 )
+`,
+		"sqlx/go.mod": "module github.com/jmoiron/sqlx\n\ngo 1.24\n",
+		"sqlx/sqlx.go": `package sqlx
+
+import "database/sql"
+
+type DB struct{ *sql.DB }
+
+func (db *DB) Get(dest any, query string, args ...any) error { return db.QueryRow(query, args...).Scan(dest) }
+
+func (db *DB) Select(dest any, query string, args ...any) error { return db.Ping() }
 `,
 		"store/go.mod": "module example.com/store\n\ngo 1.24\n",
 		"store/store.go": `package store
@@ -1139,6 +1152,7 @@ import (
 	"example.com/broker"
 	"example.com/store"
 	"feed"
+	"github.com/jmoiron/sqlx"
 )
 
 func missing() error { return store.ErrMissing }
@@ -1158,6 +1172,10 @@ func Send() bool { return errors.Is(broker.Send(), sql.ErrNoRows) }
 func done() error { return sql.ErrTxDone }
 
 func Done() bool { return errors.Is(done(), sql.ErrNoRows) }
+
+func Get(db *sqlx.DB, n *int) bool { return errors.Is(db.Get(n, "SELECT 1"), sql.ErrNoRows) }
+
+func Select(db *sqlx.DB, n *[]int) bool { return errors.Is(db.Select(n, "SELECT 1"), sql.ErrNoRows) }
 `,
 	})
 	jobs := slices.DeleteFunc(contexts, func(ctx *core.FileContext) bool { return ctx.RelPath != "jobs/jobs.go" })
@@ -1170,7 +1188,7 @@ func Done() bool { return errors.Is(done(), sql.ErrNoRows) }
 			require.NoError(t, err)
 			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(project)
 			require.NoError(t, err)
-			assert.Equal(t, []string{"jobs/jobs.go:22", "jobs/jobs.go:24", "jobs/jobs.go:28"}, patterntest.FoundLines(violations))
+			assert.Equal(t, []string{"jobs/jobs.go:23", "jobs/jobs.go:25", "jobs/jobs.go:29", "jobs/jobs.go:33"}, patterntest.FoundLines(violations))
 		})
 	}
 }
