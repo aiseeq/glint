@@ -258,10 +258,16 @@ type selfExecLaunch struct {
 	cmdVar   any
 	envList  ast.Expr
 	labels   []string
-	// in is the body the launch sits in when it is not the body of the
-	// point, a launcher the point calls with via.
-	in  *selfExecBody
-	via *ast.CallExpr
+	// steps are the calls from the body of the point to the body the launch
+	// sits in, one per launcher on the way; none when it sits in the body of
+	// the point.
+	steps []selfExecStep
+}
+
+// selfExecStep is a call of a launcher and the body it leads into.
+type selfExecStep struct {
+	call *ast.CallExpr
+	into *selfExecBody
 }
 
 type selfExecFinding struct {
@@ -1035,18 +1041,19 @@ func (a *selfExecAnalysis) forwarded(call *ast.CallExpr, callee *selfExecBody, i
 	if a.forwardsAt(callee, i) {
 		return selfExecLaunch{args: call.Args[i+1:], ellipsis: call.Ellipsis.IsValid(), known: true}
 	}
-	// The one launch of the launcher that starts the path parameter, read
-	// with the parameters the call gives it.
+	// The one launch that starts the path parameter, of the launcher or of
+	// another it calls, read with the parameters each call gives.
 	launch, ok := a.innerLaunch(callee, i)
 	if !ok {
 		return selfExecLaunch{}
 	}
-	launch.in, launch.via = callee, call
+	launch.steps = append([]selfExecStep{{call: call, into: callee}}, launch.steps...)
 	return launch
 }
 
-// innerLaunch is the summary of a launcher: the one launch of its own that
-// starts the i-th parameter, found once per launcher and parameter. A
+// innerLaunch is the summary of a launcher: the one launch that
+// starts the i-th parameter, its own or that of another launcher it calls,
+// found once per launcher and parameter. A
 // launcher met again while its summary is being found (a call cycle: a
 // retry that calls itself, two launchers that call each other) has none.
 func (a *selfExecAnalysis) innerLaunch(callee *selfExecBody, i int) (selfExecLaunch, bool) {
@@ -1064,15 +1071,15 @@ func (a *selfExecAnalysis) innerLaunch(callee *selfExecBody, i int) (selfExecLau
 	summary := &selfExecInner{}
 	if len(found) == 1 {
 		summary.launch = found[0]()
-		summary.known = summary.launch.known && summary.launch.in == nil
+		summary.known = summary.launch.known
 	}
 	a.inner[key] = summary
 	return summary.launch, summary.known
 }
 
 // selfExecInner is the summary innerLaunch keeps: known when the launcher
-// has exactly one launch of the parameter, of its own; while it is being
-// found, it is not known.
+// starts the parameter at exactly one place and what is passed there is
+// known; while it is being found, it is not known.
 type selfExecInner struct {
 	launch selfExecLaunch
 	known  bool
@@ -1098,7 +1105,8 @@ func (a *selfExecAnalysis) forwardsAt(b *selfExecBody, i int) bool {
 	if b.variadic && i == len(b.params)-2 && b.params[i+1] != nil && !a.reassigned(b, b.params[i+1]) {
 		a.eachLaunchArg(b, func(arg ast.Expr, _ string, at ast.Node, launch func() selfExecLaunch) {
 			l := launch()
-			if !slices.Contains(a.origin(b, arg).params, i) || !l.known || l.argv || !l.ellipsis || len(l.args) != 1 || l.envList != nil {
+			// A launch of another body names the variables of that body.
+			if !slices.Contains(a.origin(b, arg).params, i) || !l.known || len(l.steps) > 0 || l.argv || !l.ellipsis || len(l.args) != 1 || l.envList != nil {
 				return
 			}
 			if b.key(l.args[0]) == b.params[i+1] && !a.setsEnv(b, l) {

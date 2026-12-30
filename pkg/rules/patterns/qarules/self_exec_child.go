@@ -99,6 +99,23 @@ func (a *selfExecAnalysis) childRun(parent *selfExecRun, point *selfExecPoint) *
 	return child
 }
 
+// enterLaunch returns the body the launch of a point sits in, with the
+// parameters of each launcher on the way to it bound to what its call gives
+// them until the returned function is called.
+func (a *selfExecAnalysis) enterLaunch(point *selfExecPoint) (*selfExecBody, func()) {
+	b := point.body
+	unbinds := make([]func(), 0, len(point.launch.steps))
+	for _, step := range point.launch.steps {
+		unbinds = append(unbinds, a.bindCall(b, step.call, step.into))
+		b = step.into
+	}
+	return b, func() {
+		for _, unbind := range slices.Backward(unbinds) {
+			unbind()
+		}
+	}
+}
+
 // selfExecEnvSet is the environment a start gives: the variables it names
 // and whether it passes the rest of its own on (open).
 type selfExecEnvSet struct {
@@ -110,11 +127,8 @@ type selfExecEnvSet struct {
 // launchEnv returns the environment a start sets: the Env of its command or
 // the list it passes, by the strings of the form NAME=value it holds.
 func (a *selfExecAnalysis) launchEnv(point *selfExecPoint) selfExecEnvSet {
-	b := point.body
-	if point.launch.in != nil {
-		defer a.bindCall(b, point.launch.via, point.launch.in)()
-		b = point.launch.in
-	}
+	b, leave := a.enterLaunch(point)
+	defer leave()
 	var lists []ast.Expr
 	if point.launch.envList != nil {
 		lists = append(lists, point.launch.envList)
@@ -162,11 +176,8 @@ func (a *selfExecAnalysis) inits(dir string) []*selfExecBody {
 // arguments after it. Args set more than once, or to a list the analysis
 // cannot tell, leaves the arguments unknown.
 func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
-	b := point.body
-	if point.launch.in != nil {
-		defer a.bindCall(b, point.launch.via, point.launch.in)()
-		b = point.launch.in
-	}
+	b, leave := a.enterLaunch(point)
+	defer leave()
 	if point.launch.cmdVar == nil {
 		return
 	}
@@ -178,6 +189,14 @@ func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
 	}
 	if len(lists) == 0 {
 		return
+	}
+	if len(lists) == 1 && run.argsKnown {
+		if more, ok := a.addedArgs(b, point.launch.cmdVar, lists[0]); ok {
+			if !run.args.open {
+				run.args = selfExecArgs{elems: slices.Concat(run.args.elems, more.elems), open: more.open}
+			}
+			return
+		}
 	}
 	var elems selfExecArgs
 	if len(lists) == 1 {
@@ -191,17 +210,31 @@ func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
 	run.args, run.argsKnown = selfExecArgs{elems: elems.elems[1:], open: elems.open}, true
 }
 
+// addedArgs returns the arguments an append to the Args of a command adds to
+// those the command was made with: cmd.Args = append(cmd.Args, more...).
+func (a *selfExecAnalysis) addedArgs(b *selfExecBody, cmdVar any, list ast.Expr) (selfExecArgs, bool) {
+	call, ok := ast.Unparen(list).(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return selfExecArgs{}, false
+	}
+	if fun, ok := call.Fun.(*ast.Ident); !ok || fun.Name != "append" {
+		return selfExecArgs{}, false
+	}
+	head, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr)
+	if !ok || head.Sel.Name != "Args" || b.key(head.X) != cmdVar {
+		return selfExecArgs{}, false
+	}
+	return a.argList(b, call.Args[1:], call.Ellipsis.IsValid(), 0), true
+}
+
 // launchArgs returns the arguments a start passes after the program name.
 func (a *selfExecAnalysis) launchArgs(point *selfExecPoint) (selfExecArgs, bool) {
 	launch := point.launch
 	if !launch.known {
 		return selfExecArgs{}, false
 	}
-	b := point.body
-	if launch.in != nil {
-		defer a.bindCall(b, launch.via, launch.in)()
-		b = launch.in
-	}
+	b, leave := a.enterLaunch(point)
+	defer leave()
 	args := a.argList(b, launch.args, launch.ellipsis, 0)
 	if launch.argv {
 		if len(args.elems) == 0 {
@@ -351,18 +384,19 @@ func (a *selfExecAnalysis) str(b *selfExecBody, expr ast.Expr, depth int) selfEx
 	return selfExecStr{}
 }
 
-// helperPattern returns the -test.run pattern a start passes: helper is set
+// selfExecHelperPattern returns the -test.run pattern a child is started
+// with, the Args its command sets included: helper is set
 // when the child is sure to get the flag, known when the pattern is a
 // constant no later argument may replace. The flags of the test binary end
 // at the first argument that is not a flag, so a -test.run after a
 // subcommand selects nothing; a flag whose value the analysis cannot tell
 // apart from the next argument, or an argument it does not know, ends what
 // it can prove; the last -test.run wins.
-func (a *selfExecAnalysis) helperPattern(point *selfExecPoint) (pattern string, known, helper bool) {
-	args, ok := a.launchArgs(point)
-	if !ok {
+func selfExecHelperPattern(run *selfExecRun) (pattern string, known, helper bool) {
+	if !run.argsKnown {
 		return "", false, false
 	}
+	args := run.args
 	elems := args.elems
 	for i := 0; i < len(elems); i++ {
 		arg := elems[i]

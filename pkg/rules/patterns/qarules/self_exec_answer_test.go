@@ -1,6 +1,10 @@
 package qarules
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // selfExecAnsweredBy builds a package whose TestMain is given, with a test
 // that starts the own binary with APP_CHILD=1 added to the environment.
@@ -268,4 +272,168 @@ func TestMain(m *testing.M) {
 
 func TestStart(t *testing.T) { spawn() }
 `})
+}
+
+// selfExecLaunchers builds a package with the given launchers and a TestMain
+// with the given head, and a test that makes the call.
+func selfExecLaunchers(launchers, head, call string) map[string]string {
+	return map[string]string{
+		"app/app.go": "package app\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n" + launchers,
+		"app/app_test.go": `package app
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+` + head + `
+	os.Exit(m.Run())
+}
+
+func self(t *testing.T) string {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestRun(t *testing.T) {
+	` + call + `
+}
+`}
+}
+
+// What a launch passes the child is told through every launcher on the way
+// to it, so TestMain answers a child started two or three calls away as it
+// answers one started by the test; a child it does not answer, answers
+// without an exit or may not answer is still reported.
+func TestSelfExecInTestRule_AnswerThroughLaunchers(t *testing.T) {
+	const (
+		fixed = `
+func Run(bin string, command ...string) error {
+	if err := start(bin); err != nil {
+		return err
+	}
+	return exec.Command(command[0], command[1:]...).Run()
+}
+
+func start(bin string) error {
+	cmd := exec.Command(bin, "server")
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+`
+		passed = `
+func Run(bin, mode string) error { return start(bin, "--quiet", mode) }
+
+func start(path, flag, name string) error { return launch(name, flag, path) }
+
+func launch(mode, flag, bin string) error {
+	cmd := exec.Command(bin, mode, flag)
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+`
+		env = `
+func Run(bin string) error { return start(bin, "server") }
+
+func start(bin, role string) error {
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(), "APP_ROLE="+role)
+	return cmd.Run()
+}
+`
+		either = `
+func Run(bin string, worker bool) error {
+	if worker {
+		return start(bin, "worker")
+	}
+	return start(bin, "server")
+}
+
+func start(bin, mode string) error {
+	cmd := exec.Command(bin, mode)
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+`
+		answers = `	if len(os.Args) > 1 && os.Args[1] == "server" {
+		os.Exit(1)
+	}`
+		answersEnv = `	if os.Getenv("APP_ROLE") == "server" {
+		os.Exit(1)
+	}`
+		goesOn = `	if len(os.Args) > 1 && os.Args[1] == "server" {
+		println("server")
+	}`
+		runFixed = `_ = Run(self(t), "sh", "-c", "exit 1")`
+	)
+	selfExecCases(t, map[string]map[string]string{
+		"argument of the last launcher":              selfExecLaunchers(fixed, answers, runFixed),
+		"no answer":                                  selfExecLaunchers(fixed, "", runFixed+" // boom"),
+		"answer without an exit":                     selfExecLaunchers(fixed, goesOn, runFixed+" // boom"),
+		"argument passed through three launchers":    selfExecLaunchers(passed, answers, `_ = Run(self(t), "server")`),
+		"another argument passed through three":      selfExecLaunchers(passed, answers, `_ = Run(self(t), "worker") // boom`),
+		"environment set by the last launcher":       selfExecLaunchers(env, answersEnv, `_ = Run(self(t))`),
+		"environment TestMain does not answer":       selfExecLaunchers(env, answers, `_ = Run(self(t)) // boom`),
+		"a launcher that passes one of two commands": selfExecLaunchers(either, answers, `_ = Run(self(t), false) // boom`),
+	})
+}
+
+// A launcher of a test file that calls another does not hand it its own rest
+// of arguments because the other names a variable of its own the same.
+func TestSelfExecInTestRule_RestNamedAsAnotherLaunchersVariable(t *testing.T) {
+	selfExecExpect(t, map[string]string{"app/app.go": "package app\n", "app/app_test.go": `package app
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "server" {
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+func run(bin string, args ...string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return start(bin)
+}
+
+func start(bin string) error {
+	args := []string{"worker"}
+	return exec.Command(bin, args...).Run()
+}
+
+func TestRun(t *testing.T) {
+	_ = run(os.Args[0], "server") // boom
+}
+`})
+}
+
+// A launch at the end of a long chain of launchers is told in the time the
+// chain takes to walk, from whichever launcher the test enters it.
+func TestSelfExecInTestRule_AnswerThroughLongChain(t *testing.T) {
+	const n = 60
+	var src, tests strings.Builder
+	src.WriteString("package app\n\nimport \"os/exec\"\n\n")
+	tests.WriteString("package app\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif len(os.Args) > 1 && os.Args[1] == \"server\" {\n\t\tos.Exit(1)\n\t}\n\tos.Exit(m.Run())\n}\n\n")
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&src, "func f%d(bin, mode string) error { return f%d(bin, mode) }\n\n", i, i+1)
+	}
+	fmt.Fprintf(&src, "func f%d(bin, mode string) error { return exec.Command(bin, mode).Run() }\n", n)
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&tests, "func TestF%d(t *testing.T) { _ = f%d(os.Args[0], \"server\") }\n", i, i)
+	}
+	places := selfExecWithin(t, map[string]string{"app/app.go": src.String(), "app/app_test.go": tests.String()}, "a chain of 60 launchers")
+	if len(places) != 0 {
+		t.Fatalf("places %q, want none: TestMain answers every child", places)
+	}
 }

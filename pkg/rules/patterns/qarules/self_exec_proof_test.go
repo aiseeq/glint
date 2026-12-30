@@ -645,8 +645,46 @@ func TestWorker(t *testing.T) {
 	})
 }
 
+// The Args a command is given after it is made are what the child gets: a
+// list in their place drops the -test.run the command was made with, an
+// append to them keeps it.
+func TestSelfExecInTestRule_PatternOfTheArgsSet(t *testing.T) {
+	start := func(made, set string) map[string]string {
+		return map[string]string{"app/app.go": "package app\n", "app/app_test.go": `package app
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestWorker(t *testing.T) {
+	cmd := exec.Command(os.Args[0], ` + made + `
+	cmd.Args = ` + set + `
+	cmd.Env = append(os.Environ(), "APP_HELPER=1")
+	_ = cmd.Run()
+}
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("APP_HELPER") != "1" {
+		return
+	}
+	os.Exit(0)
+}
+`}
+	}
+	selfExecCases(t, map[string]map[string]string{
+		"replaced without the pattern": start(`"-test.run=TestHelperProcess") // boom`, `[]string{os.Args[0], "worker"}`),
+		"replaced with the pattern":    start(`"worker")`, `[]string{os.Args[0], "-test.run=TestHelperProcess"}`),
+		"appended to":                  start(`"-test.run=TestHelperProcess")`, `append(cmd.Args, "--", os.Getenv("APP_MODE"))`),
+		"appended a pattern":           start(`"-test.v")`, `append(cmd.Args, "-test.run=TestHelperProcess")`),
+		"appended another pattern":     start(`"-test.run=TestHelperProcess") // boom`, `append(cmd.Args, "-test.run=TestWorker")`),
+		"appended what is not told":    start(`"-test.run=TestHelperProcess") // boom`, `append(cmd.Args, os.Getenv("APP_FLAG"))`),
+	})
+}
+
 // A launcher is read for the start only where what it starts is proven: it
-// has one launch of the path, its own, and the rest it forwards is the one
+// has one launch of the path, its own or of another it calls, and the rest it forwards is the one
 // the call gives, not one it appends to.
 func TestSelfExecInTestRule_LauncherIsProven(t *testing.T) {
 	helper := `
