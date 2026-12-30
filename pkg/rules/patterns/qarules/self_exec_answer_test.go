@@ -382,6 +382,63 @@ func start(bin, mode string) error {
 	})
 }
 
+// A parameter a launcher assigns again passes the child what it was assigned,
+// not only what the call gave it: TestMain answers the child where it answers
+// both.
+func TestSelfExecInTestRule_LauncherAssignsItsParameter(t *testing.T) {
+	const run = `
+func Run(bin string) error { return start(bin, "server") }
+`
+	start := func(assign string) string {
+		return `
+func start(bin, mode string) error {
+	` + assign + `
+	return exec.Command(bin, mode).Run()
+}
+`
+	}
+	const answers = `	if len(os.Args) > 1 && os.Args[1] == "server" {
+		os.Exit(1)
+	}`
+	inTest := func(launcher, call string) map[string]string {
+		return map[string]string{"app/app.go": "package app\n", "app/app_test.go": `package app
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+` + answers + `
+	os.Exit(m.Run())
+}
+` + launcher + `
+func TestRun(t *testing.T) {
+	` + call + `
+}
+`}
+	}
+	other := run + start(`mode = "worker"`)
+	same := run + start(`if mode == "" {
+		mode = "server"
+	}`)
+	shadow := run + start(`if bin == "" {
+		mode := "worker"
+		println(mode)
+	}`)
+	const libImports = "\nvar _ = os.Stderr\n"
+	selfExecCases(t, map[string]map[string]string{
+		"another value":                       selfExecLaunchers(libImports+other, answers, `_ = Run(self(t)) // boom`),
+		"the same value":                      selfExecLaunchers(libImports+same, answers, `_ = Run(self(t))`),
+		"another variable of the name":        selfExecLaunchers(libImports+shadow, answers, `_ = Run(self(t))`),
+		"another value, one launcher":         selfExecLaunchers(libImports+start(`mode = "worker"`), answers, `_ = start(self(t), "server") // boom`),
+		"test file: another value":            inTest(other, `_ = Run(os.Args[0]) // boom`),
+		"test file: the same value":           inTest(same, `_ = Run(os.Args[0])`),
+		"test file: another variable of name": inTest(shadow, `_ = Run(os.Args[0])`),
+	})
+}
+
 // A launcher of a test file that calls another does not hand it its own rest
 // of arguments because the other names a variable of its own the same.
 func TestSelfExecInTestRule_RestNamedAsAnotherLaunchersVariable(t *testing.T) {

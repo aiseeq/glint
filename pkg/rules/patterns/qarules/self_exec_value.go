@@ -368,25 +368,26 @@ func (b *selfExecBody) localOf(assign selfExecAssign, name *ast.Ident) *selfExec
 }
 
 // identStr says what a name may hold: a parameter the constants its
-// callers pass, a variable what each of its assignments may hold, the
+// callers pass or what the body assigns to it, a variable what each of its assignments may hold, the
 // value of a range over a literal one of its elements.
 func (a *selfExecAnalysis) identStr(b *selfExecBody, id *ast.Ident, depth int) selfExecStr {
 	key := b.key(id)
 	if key == nil {
 		return selfExecStr{}
 	}
-	if a.isParam(b, id, key) {
-		values, ok := a.paramValues(b, key)
-		if !ok {
-			return a.paramStr(b, key)
-		}
-		return selfExecMergeValues(values)
-	}
 	assigns := a.localAssigns(b, id, key)
-	if len(assigns) == 0 {
+	param := a.isParam(b, id, key)
+	var merged selfExecStr
+	switch {
+	case param:
+		if values, ok := a.paramValues(b, key); ok {
+			merged = selfExecMergeValues(values)
+		} else {
+			merged = a.paramStr(b, key)
+		}
+	case len(assigns) == 0:
 		return a.rangeStr(b, id, key)
 	}
-	var merged selfExecStr
 	for n, at := range assigns {
 		value := selfExecAssigned(at.assign, at.index)
 		if value == nil {
@@ -396,7 +397,7 @@ func (a *selfExecAnalysis) identStr(b *selfExecBody, id *ast.Ident, depth int) s
 		if a.checkedSuccess(b, at) {
 			s = selfExecStr{more: true}
 		}
-		if n == 0 {
+		if n == 0 && !param {
 			merged = s
 		} else {
 			merged = selfExecMerge(merged, s)
@@ -502,9 +503,6 @@ func (a *selfExecAnalysis) localAssigns(b *selfExecBody, id *ast.Ident, key any)
 	}
 	local := b.localAt(id.Name, id.Pos())
 	if local == nil {
-		return nil
-	}
-	if _, param := local.decl.(*ast.Field); param {
 		return nil
 	}
 	for _, assign := range a.facts(b).assigns {

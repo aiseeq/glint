@@ -398,9 +398,9 @@ func (a *selfExecAnalysis) str(b *selfExecBody, expr ast.Expr, depth int) selfEx
 }
 
 // selfExecHelperPattern returns the -test.run pattern a child is started
-// with, the Args its command sets included: helper is set
-// when the child is sure to get the flag, known when the pattern is a
-// constant no later argument may replace. The flags of the test binary end
+// with, by the arguments commandArgs returns for it: helper is set when the
+// child is sure to get the flag, known when the pattern is a constant no
+// later argument of these may replace. The flags of the test binary end
 // at the first argument that is not a flag, so a -test.run after a
 // subcommand selects nothing; a flag whose value the analysis cannot tell
 // apart from the next argument, or an argument it does not know, ends what
