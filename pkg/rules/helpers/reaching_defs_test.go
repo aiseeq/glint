@@ -232,6 +232,18 @@ func TestReachingDefinitions_Origins(t *testing.T) {
 	assert.Empty(t, origins(`func f() { var x int; use(x) }`))
 }
 
+func TestReachingDefinitions_Always(t *testing.T) {
+	small := func(src string) bool {
+		_, got := defsOf(t, src)
+		return got.Always(func(def Definition) bool { return def.Value() != nil && len(types.ExprString(def.Value())) == 1 })
+	}
+	assert.True(t, small(`func f() { x := 10; x = 1; if cond() { x = 2 }; use(x) }`))
+	assert.False(t, small(`func f() { x := 1; if cond() { x = 20 }; use(x) }`))
+	assert.False(t, small(`func f(x int) { if cond() { x = 1 }; use(x) }`), "the parameter may be anything")
+	assert.False(t, small(`func f(x int) { use(x) }`), "nothing written is no proof")
+	assert.False(t, small(`func f() { x := 1; p := &x; *p = 20; use(x) }`), "written out of sight")
+}
+
 func TestReachingDefinitions_Before(t *testing.T) {
 	_, got := defsOf(t, `func f() { x := 0; if cond() { x = 1 }; for cond() { use(x); x = 2 } }`)
 	require.Len(t, got.List, 3)

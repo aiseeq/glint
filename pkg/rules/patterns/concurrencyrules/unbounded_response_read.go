@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -100,14 +99,6 @@ func isDecompressorCall(info *types.Info, expr ast.Expr) bool {
 	return decompressorConstructors[fn.Pkg().Path()][fn.Name()]
 }
 
-// onlyDecompressor reports a variable that can hold nothing but the result of
-// a decompressor constructor.
-func onlyDecompressor(info *types.Info, defs helpers.Definitions) bool {
-	origins := defs.Origins()
-	return defs.Complete && !defs.Entry && len(origins) > 0 && len(origins) == len(defs.List) &&
-		!slices.ContainsFunc(origins, func(origin ast.Expr) bool { return !isDecompressorCall(info, origin) })
-}
-
 // decompressedReads reports io.ReadAll over a decompressing reader: a small
 // compressed input, bounded or not, expands without bound. A reader is a
 // variable that can hold nothing but the result of a decompressor constructor
@@ -130,7 +121,9 @@ func (r *UnboundedResponseReadRule) decompressedReads(ctx *core.FileContext, inf
 		arg := ast.Unparen(call.Args[0])
 		decompressed := isDecompressorCall(info, arg)
 		if ident, ok := arg.(*ast.Ident); ok {
-			decompressed = onlyDecompressor(info, helpers.ReachingDefinitionsOf(info, decl, ident))
+			decompressed = helpers.ReachingDefinitionsOf(info, decl, ident).Always(func(def helpers.Definition) bool {
+				return def.Index == 0 && !def.Range && !def.Updates() && isDecompressorCall(info, def.Source())
+			})
 		}
 		if !decompressed {
 			return true

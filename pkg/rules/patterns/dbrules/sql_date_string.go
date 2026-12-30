@@ -125,27 +125,29 @@ func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr, depth int)
 	}
 	if id, ok := expr.(*ast.Ident); ok {
 		defs := helpers.ReachingDefinitionsOf(info, fn, id)
-		if defs.Entry || !defs.Complete || len(defs.List) == 0 {
-			return ""
-		}
 		column := ""
-		for i, def := range defs.List {
-			value := def.Value()
-			if value == nil {
-				return ""
+		if !defs.Always(func(def helpers.Definition) bool {
+			read := ""
+			if value := def.Value(); value != nil {
+				read = scannedColumn(info, fn, value, depth-1)
 			}
-			read := scannedColumn(info, fn, value, depth-1)
-			if read == "" || i > 0 && read != column {
-				return ""
-			}
+			same := column == "" || read == column
 			column = read
+			return read != "" && same
+		}) {
+			return ""
 		}
 		return column
 	}
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok {
-		return ""
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		return stringFieldColumn(info, sel)
 	}
+	return ""
+}
+
+// stringFieldColumn returns the column of the db tag of a string field, "" for
+// any other selector.
+func stringFieldColumn(info *types.Info, sel *ast.SelectorExpr) string {
 	selection := info.Selections[sel]
 	if selection == nil || selection.Kind() != types.FieldVal {
 		return ""

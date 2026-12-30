@@ -27,7 +27,7 @@ func init() {
 
 // findInFlow returns the first node of expr, or of a value assigned to a
 // variable expr reads, that match accepts.
-func findInFlow(info *types.Info, assigned helpers.VarsOf, expr ast.Expr, match func(ast.Node) bool) ast.Node {
+func findInFlow(assigned helpers.VarsOf, expr ast.Expr, match func(ast.Node) bool) ast.Node {
 	seen := make(map[*ast.Ident]bool)
 	var visit func(ast.Expr, int) ast.Node
 	visit = func(e ast.Expr, depth int) ast.Node {
@@ -120,7 +120,7 @@ func NewDecimalInputSeparatorNormalizedByReplaceRule() *patternkit.TypedFuncRule
 		var findings []patternkit.FuncFinding
 		reported := make(map[ast.Node]bool)
 		for _, parse := range numberParses(scope.Info, fn.Body) {
-			hit := findInFlow(scope.Info, assigned, parse.Args[0], func(n ast.Node) bool {
+			hit := findInFlow(assigned, parse.Args[0], func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				return ok && removesSeparator(scope.Info, call)
 			})
@@ -156,7 +156,7 @@ func removesSeparator(info *types.Info, call *ast.CallExpr) bool {
 // scrapedText reports text taken out of a page by a regular expression: a
 // machine-rendered number in the one notation of its source, not typed input.
 func scrapedText(info *types.Info, assigned helpers.VarsOf, expr ast.Expr) bool {
-	return findInFlow(info, assigned, expr, func(n ast.Node) bool {
+	return findInFlow(assigned, expr, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return false
@@ -193,7 +193,7 @@ func NewParseTruncatesInputAtSeparatorRule() *patternkit.TypedFuncRule {
 		var findings []patternkit.FuncFinding
 		reported := make(map[ast.Node]bool)
 		for _, parse := range numberParses(scope.Info, fn.Body) {
-			hit := findInFlow(scope.Info, assigned, parse.Args[0], func(n ast.Node) bool {
+			hit := findInFlow(assigned, parse.Args[0], func(n ast.Node) bool {
 				return headOfSeparator(scope.Info, assigned, fn.Body, n)
 			})
 			if hit == nil || reported[hit] {
@@ -312,7 +312,7 @@ func payloadNumbers(info *types.Info, body *ast.BlockStmt) map[types.Object]bool
 // readsPayloadField reports an expression reading, directly or through a
 // variable, a struct field with a json or xml tag.
 func readsPayloadField(info *types.Info, expr ast.Expr, assigned helpers.VarsOf) bool {
-	return findInFlow(info, assigned, expr, func(n ast.Node) bool {
+	return findInFlow(assigned, expr, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)
 		if !ok {
 			return false
@@ -412,7 +412,7 @@ func NewEnvBoolParsedByStringEqualityRule() *patternkit.TypedFuncRule {
 			if !ok {
 				return true
 			}
-			env := findInFlow(scope.Info, assigned, value, func(m ast.Node) bool {
+			env := findInFlow(assigned, value, func(m ast.Node) bool {
 				call, ok := m.(*ast.CallExpr)
 				return ok && (patternkit.IsPkgFunc(scope.Info, call, "os", "Getenv") || patternkit.IsPkgFunc(scope.Info, call, "os", "LookupEnv"))
 			})

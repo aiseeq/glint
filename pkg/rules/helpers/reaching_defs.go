@@ -71,6 +71,12 @@ func (d Definitions) Sole() ast.Expr {
 	return d.List[0].Value()
 }
 
+// Always reports a variable that holds, on every path to the place, what a
+// write match accepts gave it.
+func (d Definitions) Always(match func(Definition) bool) bool {
+	return d.Complete && !d.Entry && len(d.List) > 0 && !slices.ContainsFunc(d.List, func(def Definition) bool { return !match(def) })
+}
+
 // Values returns the values the variable may hold at the place, of the writes
 // that have one.
 func (d Definitions) Values() []ast.Expr {
@@ -509,21 +515,8 @@ func (w *defsWalk) scan(root ast.Node, foreign bool) {
 				w.scanDefer(node)
 				return false
 			}
-		case *ast.UnaryExpr:
-			if node.Op == token.AND && w.is(node.X) {
-				w.hidden = true
-			}
-		case *ast.SelectorExpr:
-			if w.is(node.X) && w.takesAddress(node) {
-				w.hidden = true
-			}
-		case *ast.CallExpr:
-			// Of a type FileScopes does not know, any method may be one with a
-			// pointer receiver.
-			if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok && w.is(sel.X) && w.v.Type() == types.Typ[types.Invalid] {
-				w.hidden = true
-			}
 		}
+		w.hidden = w.hidden || w.handsOut(n)
 		if stmt, ok := n.(ast.Stmt); ok && foreign {
 			if defs := w.writes(stmt); len(defs) > 0 {
 				w.add(defs...)
@@ -532,6 +525,22 @@ func (w *defsWalk) scan(root ast.Node, foreign bool) {
 		}
 		return true
 	})
+}
+
+// handsOut reports a node that gives the address of the variable away.
+func (w *defsWalk) handsOut(n ast.Node) bool {
+	switch node := n.(type) {
+	case *ast.UnaryExpr:
+		return node.Op == token.AND && w.is(node.X)
+	case *ast.SelectorExpr:
+		return w.is(node.X) && w.takesAddress(node)
+	case *ast.CallExpr:
+		// Of a type FileScopes does not know, any method may be one with a
+		// pointer receiver.
+		sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr)
+		return ok && w.is(sel.X) && w.v.Type() == types.Typ[types.Invalid]
+	}
+	return false
 }
 
 // jumps reports a goto anywhere in the functions around the place: it may bring

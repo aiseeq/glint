@@ -233,7 +233,16 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 			return true
 		})
 	}
-	for changed := true; changed; {
+	changed := true
+	hold := func(target *ast.Ident, rhs ast.Expr) types.Object {
+		obj := info.ObjectOf(target)
+		if obj != nil {
+			changed = tracked.add(target, obj) || changed
+			markSource(rhs)
+		}
+		return obj
+	}
+	for changed {
 		changed = false
 		ast.Inspect(scope, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -254,17 +263,9 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 						if target == nil {
 							continue
 						}
-						obj := info.ObjectOf(target)
-						if obj == nil {
-							continue
-						}
-						if tracked.add(target, obj) {
-							changed = true
-						}
-						if scope.Pos() <= obj.Pos() && obj.Pos() < scope.End() {
+						if obj := hold(target, rhs); obj != nil && scope.Pos() <= obj.Pos() && obj.Pos() < scope.End() {
 							propagated[target] = true // a write is no use, and the uses are all here
 						}
-						markSource(rhs)
 					}
 				}
 			case *ast.ValueSpec:
@@ -273,14 +274,7 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 						continue
 					}
 					for _, lhs := range n.Names {
-						obj := info.ObjectOf(lhs)
-						if obj == nil {
-							continue
-						}
-						if tracked.add(lhs, obj) {
-							changed = true
-						}
-						markSource(rhs)
+						hold(lhs, rhs)
 					}
 				}
 			}

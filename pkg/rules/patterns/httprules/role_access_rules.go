@@ -318,20 +318,19 @@ func (t *nameText) carries(expr ast.Expr, depth int) bool {
 	case *ast.BinaryExpr:
 		return t.carries(e.X, depth) || t.carries(e.Y, depth)
 	case *ast.Ident:
-		defs := helpers.ReachingDefinitionsOf(t.info, t.fn, e)
-		if defs.Complete && !defs.Entry && len(defs.List) > 0 && depth < maxNameDepth {
-			return slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
-				if len(def.RHS) == 0 {
-					return false // the empty string
-				}
-				if def.Range || len(def.RHS) != len(def.LHS) {
-					return true
-				}
-				return t.carries(def.Source(), depth+1)
-			})
-		}
+		return depth >= maxNameDepth || !helpers.ReachingDefinitionsOf(t.info, t.fn, e).Always(func(def helpers.Definition) bool {
+			return !t.stores(def, depth+1)
+		})
 	}
 	return true
+}
+
+// stores reports a write that may give a variable any text.
+func (t *nameText) stores(def helpers.Definition, depth int) bool {
+	if len(def.RHS) == 0 {
+		return false // the empty string
+	}
+	return def.Range || len(def.RHS) != len(def.LHS) || t.carries(def.Source(), depth)
 }
 
 // WebStorageHoldsTokenRule detects a session token written into

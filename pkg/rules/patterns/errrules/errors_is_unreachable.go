@@ -1273,7 +1273,6 @@ func (f *errorFlow) handledBefore(fn patternkit.TypedFunc, v *types.Var, at ast.
 	path, _ := astutil.PathEnclosingInterval(fn.File.GoAST, at.Pos(), at.Pos())
 	for i := 1; i < len(path); i++ {
 		child := path[i-1]
-		var before []ast.Stmt // what runs before the child, in order
 		switch parent := path[i].(type) {
 		case *ast.IfStmt:
 			if parent.Else == child {
@@ -1281,26 +1280,15 @@ func (f *errorFlow) handledBefore(fn patternkit.TypedFunc, v *types.Var, at ast.
 					handled[s] = true
 				}
 			}
-			before = []ast.Stmt{parent.Init}
-		case *ast.SwitchStmt:
-			before = []ast.Stmt{parent.Init}
-		case *ast.TypeSwitchStmt:
-			before = []ast.Stmt{parent.Init}
 		case *ast.ForStmt, *ast.RangeStmt:
 			// The next iteration comes after all of the loop.
 			if patternkit.MayMutateVar(fn.Info, parent, v) {
 				return handled
 			}
-		case *ast.BlockStmt:
-			before = parent.List
-		case *ast.CaseClause:
-			before = parent.Body
-		case *ast.CommClause:
-			before = append([]ast.Stmt{parent.Comm}, parent.Body...)
 		case *ast.FuncLit, *ast.FuncDecl:
 			return handled
 		}
-		for _, stmt := range slices.Backward(before) {
+		for _, stmt := range slices.Backward(stmtsOf(path[i])) {
 			if stmt == nil || stmt.Pos() >= child.Pos() || isSwitchCase(stmt) {
 				continue
 			}
@@ -1317,6 +1305,26 @@ func (f *errorFlow) handledBefore(fn patternkit.TypedFunc, v *types.Var, at ast.
 		}
 	}
 	return handled
+}
+
+// stmtsOf returns the statements a node runs one after another, with those that
+// run before its body.
+func stmtsOf(n ast.Node) []ast.Stmt {
+	switch node := n.(type) {
+	case *ast.IfStmt:
+		return []ast.Stmt{node.Init}
+	case *ast.SwitchStmt:
+		return []ast.Stmt{node.Init}
+	case *ast.TypeSwitchStmt:
+		return []ast.Stmt{node.Init}
+	case *ast.BlockStmt:
+		return node.List
+	case *ast.CaseClause:
+		return node.Body
+	case *ast.CommClause:
+		return append([]ast.Stmt{node.Comm}, node.Body...)
+	}
+	return nil
 }
 
 // isSwitchCase reports a case of a switch or a select: one of its neighbours

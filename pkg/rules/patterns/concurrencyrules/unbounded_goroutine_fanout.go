@@ -3,7 +3,6 @@ package concurrencyrules
 import (
 	"go/ast"
 	"go/types"
-	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -126,7 +125,10 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 	if !ok || variable.Pkg() == nil || variable.Parent() == variable.Pkg().Scope() {
 		return false
 	}
-	return holdsLiteral(helpers.ReachingDefinitionsOf(info, fnBody, ident))
+	return helpers.ReachingDefinitionsOf(info, fnBody, ident).Always(func(def helpers.Definition) bool {
+		_, literal := ast.Unparen(def.Value()).(*ast.CompositeLit)
+		return literal
+	})
 }
 
 // isFuncType reports a function type: a collection of them is a set of tasks
@@ -134,15 +136,6 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 func isFuncType(t types.Type) bool {
 	_, ok := t.Underlying().(*types.Signature)
 	return ok
-}
-
-// holdsLiteral reports a local variable that holds a composite literal on every
-// path.
-func holdsLiteral(defs helpers.Definitions) bool {
-	return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
-		_, literal := ast.Unparen(def.Value()).(*ast.CompositeLit)
-		return !literal
-	})
 }
 
 // unboundedSpawn returns the statement starting a goroutine per element of
