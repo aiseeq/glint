@@ -253,7 +253,8 @@ func (s *Schema) check(refs *queryRefs) []Problem {
 // checkColumn looks a column reference up: a qualified one in every source
 // bound under its qualifier (scopes are flattened, so one alias can name a
 // table in a CTE and the CTE outside it), a bare one in every source when all
-// of them are known.
+// of them are known. A bare name a source is visible under is its whole row:
+// to_jsonb(f) FROM item f.
 func (refs *queryRefs) checkColumn(ref *pgquery.ColumnRef) (Problem, bool) {
 	var names []string
 	for _, field := range ref.GetFields() {
@@ -269,7 +270,7 @@ func (refs *queryRefs) checkColumn(ref *pgquery.ColumnRef) (Problem, bool) {
 			return Problem{}, false
 		}
 		for _, src := range refs.sources {
-			if src.table == nil || src.table.Column(name) != nil {
+			if src.table == nil || src.name == name || src.table.Column(name) != nil {
 				return Problem{}, false
 			}
 		}

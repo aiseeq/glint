@@ -81,6 +81,32 @@ func TestCheckQueryUnknownColumnsAndTables(t *testing.T) {
 	}
 }
 
+// PostgreSQL reads a bare name no column has as the whole row of the relation
+// visible under it: its alias, or its own name when it has none.
+func TestCheckQueryWholeRow(t *testing.T) {
+	schema := testSchema(t)
+	cases := []struct {
+		sql  string
+		want []string
+	}{
+		{"SELECT coalesce(jsonb_agg(to_jsonb(l)), '[]')::text, count(*) FROM ledger l WHERE id = $1", nil},
+		{"SELECT to_jsonb(ledger) FROM ledger WHERE id = $1", nil},
+		{"SELECT L::text, count(l) FROM ledger AS l", nil},
+		{"SELECT a.id, row_to_json(l) FROM accounts a LEFT JOIN ledger l ON l.account_id = a.id WHERE l IS NOT NULL", nil},
+		{"DELETE FROM ledger l WHERE id = $1 RETURNING to_jsonb(l)", nil},
+		// An alias hides the name of its table.
+		{"SELECT to_jsonb(ledger) FROM ledger l", []string{"unknown_column:ledger"}},
+		{"SELECT to_jsonb(g) FROM ledger l", []string{"unknown_column:g"}},
+		{"SELECT reff FROM ledger l", []string{"unknown_column:reff"}},
+		{"SELECT l.l FROM ledger l", []string{"unknown_column:l"}},
+	}
+	for _, c := range cases {
+		problems, ok := schema.CheckQuery(c.sql)
+		require.True(t, ok, c.sql)
+		assert.Equal(t, c.want, problemTexts(problems), c.sql)
+	}
+}
+
 // An INSERT that lists its columns and leaves out a NOT NULL column without a
 // default fails on every run.
 func TestCheckQueryInsertMissingNotNull(t *testing.T) {
