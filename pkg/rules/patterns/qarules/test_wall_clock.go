@@ -3,6 +3,7 @@ package qarules
 import (
 	"go/ast"
 	"path/filepath"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -83,7 +84,7 @@ func (r *TestDependsOnWallClockRule) UseProjectFiles(files []*core.FileContext) 
 		}
 		for _, decl := range ctx.GoAST.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-				d := wallClockDecl{direct: decidesByWallClock(fn.Body)}
+				d := wallClockDecl{direct: decidesByWallClock(ctx, fn)}
 				if len(fn.Body.List) == 1 {
 					d.callees = calledNames(fn.Body)
 				}
@@ -165,68 +166,57 @@ var wallClockViews = map[string]bool{
 
 // decidesByWallClock reports a body comparing or switching on a calendar part
 // of time.Now(), directly or through a local variable.
-func decidesByWallClock(body *ast.BlockStmt) bool {
-	nowVars := make(map[string]bool)
-	unitVars := make(map[string]bool)
-	isNow := func(e ast.Expr) bool {
-		for {
-			e = ast.Unparen(e)
-			if patternkit.IsTimeNowCall(e) {
-				return true
-			}
-			if id, ok := e.(*ast.Ident); ok {
-				return nowVars[id.Name]
-			}
-			call, ok := e.(*ast.CallExpr)
-			if !ok {
-				return false
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !wallClockViews[sel.Sel.Name] {
-				return false
-			}
-			e = sel.X
-		}
+func decidesByWallClock(ctx *core.FileContext, fn *ast.FuncDecl) bool {
+	if !helpers.ContainsNode[*ast.CallExpr](fn.Body, isWallClockUnit) {
+		return false
 	}
-	isUnit := func(e ast.Expr) bool {
-		e = ast.Unparen(e)
-		if id, ok := e.(*ast.Ident); ok {
-			return unitVars[id.Name]
-		}
-		call, ok := e.(*ast.CallExpr)
-		if !ok || len(call.Args) != 0 {
-			return false
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		return ok && wallClockUnits[sel.Sel.Name] && isNow(sel.X)
-	}
-	decides := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
+	isUnit := func(e ast.Expr) bool { return wallClockUnitOfNow(e, vars.Once()) }
+	return helpers.ContainsNode[ast.Node](fn.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.AssignStmt:
-			if len(n.Lhs) != len(n.Rhs) {
-				return true
-			}
-			for i, lhs := range n.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok {
-					continue
-				}
-				nowVars[id.Name] = isNow(n.Rhs[i])
-				unitVars[id.Name] = isUnit(n.Rhs[i])
-			}
 		case *ast.BinaryExpr:
-			if patternkit.IsComparison(n.Op) && (isUnit(n.X) || isUnit(n.Y)) {
-				decides = true
-			}
+			return patternkit.IsComparison(n.Op) && (isUnit(n.X) || isUnit(n.Y))
 		case *ast.SwitchStmt:
-			if n.Tag != nil && isUnit(n.Tag) {
-				decides = true
-			}
+			return n.Tag != nil && isUnit(n.Tag)
 		}
-		return !decides
+		return false
 	})
-	return decides
+}
+
+// isWallClockUnit reports t.Hour() and its like.
+func isWallClockUnit(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && len(call.Args) == 0 && wallClockUnits[sel.Sel.Name]
+}
+
+// wallClockUnitOfNow reports a calendar part of time.Now(), or a variable that
+// may hold one; values gives what a variable may hold.
+func wallClockUnitOfNow(e ast.Expr, values func(*ast.Ident) []ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return slices.ContainsFunc(values(e), func(value ast.Expr) bool { return wallClockUnitOfNow(value, values) })
+	case *ast.CallExpr:
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		return ok && isWallClockUnit(e) && isWallClockNow(sel.X, values)
+	}
+	return false
+}
+
+// isWallClockNow reports time.Now(), the same moment in another form, or a
+// variable that may hold it.
+func isWallClockNow(e ast.Expr, values func(*ast.Ident) []ast.Expr) bool {
+	e = ast.Unparen(e)
+	if patternkit.IsTimeNowCall(e) {
+		return true
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		return slices.ContainsFunc(values(e), func(value ast.Expr) bool { return isWallClockNow(value, values) })
+	case *ast.CallExpr:
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		return ok && wallClockViews[sel.Sel.Name] && isWallClockNow(sel.X, values)
+	}
+	return false
 }
 
 // ResetState drops the functions of the previous root.

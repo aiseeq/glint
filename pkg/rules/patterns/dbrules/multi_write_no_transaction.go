@@ -812,7 +812,7 @@ func (a *writeFlowAnalyzer) SimpleStmt(stmt ast.Stmt, paths []writePath, _ struc
 		return paths, false
 	case *ast.ExprStmt:
 		paths = a.scan(node.X, paths)
-		if patternkit.StmtNoReturn(node, a.info, nil) != patternkit.CallReturns {
+		if patternkit.StmtNoReturn(node, a.info, nil) != helpers.CallReturns {
 			return nil, true
 		}
 	default:
@@ -1804,7 +1804,7 @@ func branchEndsFunction(branch ast.Stmt, info *types.Info) bool {
 	case *ast.ReturnStmt:
 		return true
 	case *ast.ExprStmt:
-		return patternkit.StmtNoReturn(last, info, nil) != patternkit.CallReturns
+		return patternkit.StmtNoReturn(last, info, nil) != helpers.CallReturns
 	}
 	return false
 }

@@ -271,7 +271,7 @@ func (a *unboundedResponseAnalyzer) SimpleStmt(stmt ast.Stmt, state *responseSta
 		a.checkDeclaration(stmt, state)
 	case *ast.ExprStmt:
 		a.checkExpr(stmt.X, state)
-		if patternkit.StmtNoReturn(stmt, a.info, a.ctx.GoAST) != patternkit.CallReturns {
+		if patternkit.StmtNoReturn(stmt, a.info, a.ctx.GoAST) != helpers.CallReturns {
 			return nil, true
 		}
 	case *ast.DeferStmt:

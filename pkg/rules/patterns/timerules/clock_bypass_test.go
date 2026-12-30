@@ -2,6 +2,7 @@ package timerules
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -366,4 +367,23 @@ func Now() time.Time { return time.Now() }
 	violations, err := NewClockBypassRule().AnalyzeGoProject(rulestest.Project(t, files))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"service/other.go:10", "service/other.go:11"}, patterntest.FoundLines(violations))
+}
+
+func TestDateFromLocalClock_ZoneSetInBothBranches(t *testing.T) {
+	const src = `package p
+
+import "time"
+
+func Day(loc *time.Location) string {
+	t := time.Now()
+	if loc == nil {
+		t = t.UTC()
+	} ELSE
+	return t.Format("2006-01-02")
+}
+`
+	for branch, want := range map[string]int{"": 1, "else { t = t.In(loc) }": 0} {
+		files := map[string]string{"p/p.go": strings.Replace(src, "ELSE", branch, 1)}
+		assert.Len(t, rulestest.ProjectRulePlaces(t, NewDateFromLocalClockRule(), files), want, branch)
+	}
 }

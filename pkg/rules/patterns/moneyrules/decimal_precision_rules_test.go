@@ -1,9 +1,12 @@
 package moneyrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
+	"github.com/stretchr/testify/assert"
 )
 
 // Repro from a real project: a partial exit took the share of the position
@@ -192,4 +195,45 @@ func allHalfUp(d Day) Entry {
 	}
 }
 `)
+}
+
+// A constant on one path does not make the other one exact.
+func TestDecimalDividedBeforeMultiplied_ConstantOnOnePath(t *testing.T) {
+	const src = `package ledger
+
+import "github.com/shopspring/decimal"
+
+func F(part, whole, amount decimal.Decimal, pct bool) decimal.Decimal {
+	d := whole
+	if pct {
+		d = decimal.NewFromInt(100)
+	} ELSE
+	return amount.Mul(part.Div(d))
+}
+`
+	for branch, want := range map[string]int{"": 1, "else { d = decimal.NewFromInt(1) }": 0} {
+		files := map[string]string{"ledger/ledger.go": strings.Replace(src, "ELSE", branch, 1)}
+		assert.Len(t, patterntest.TypedFuncFindings(t, NewDecimalDividedBeforeMultipliedRule(), files), want, branch)
+	}
+}
+
+// Variables that hold each other are followed once.
+func TestMoneyIntegerDivisionTruncates_SwappedVariables(t *testing.T) {
+	file := rulestest.GoFile(t, "p/a.go", `package p
+
+import (
+	"math/big"
+
+	"github.com/shopspring/decimal"
+)
+
+func F(x, y *big.Int) decimal.Decimal {
+	for i := 0; i < 2; i++ {
+		x, y = y, x
+	}
+	x.Div(y, big.NewInt(10))
+	return decimal.NewFromBigInt(x, 0)
+}
+`)
+	assert.Empty(t, NewMoneyIntegerDivisionTruncatesRule().AnalyzeFile(file))
 }

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -102,18 +103,21 @@ func (r *TimeDerivedIDRule) analyzeGo(ctx *core.FileContext) []*core.Violation {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		clock := make(map[string]bool)
+		if !helpers.ContainsNode[*ast.CallExpr](fn.Body, func(call *ast.CallExpr) bool { return isClockCall(call) }) {
+			continue
+		}
+		vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
 		check := func(target string, value ast.Expr, at ast.Node) {
 			if disambiguated(value) {
 				return
 			}
 			// Tests name their records after the clock all the time; what
 			// collides there is a clock squeezed into a few values.
-			if isIDName(target) && !ctx.IsTestFile() && clockFormatted(value, clock) {
+			if isIDName(target) && !ctx.IsTestFile() && clockFormatted(value, clockVariables(vars)) {
 				report(at, "The identifier is made from the clock — two calls in the same tick get the same one, and it is guessed from the time",
 					"id_from_clock")
 			}
-			if namesUniqueValue(target) && clockModulo(value, clock) {
+			if namesUniqueValue(target) && clockModulo(value, clockVariables(vars)) {
 				report(at, "The clock modulo a small number picks one of a few values — two runs in the same window get the same one",
 					"clock_modulo")
 			}
@@ -126,9 +130,6 @@ func (r *TimeDerivedIDRule) analyzeGo(ctx *core.FileContext) []*core.Violation {
 				}
 				for i, rhs := range node.Rhs {
 					check(helpers.ExprName(node.Lhs[i]), rhs, node)
-					if ident, ok := node.Lhs[i].(*ast.Ident); ok && clockNumber(rhs, clock) {
-						clock[ident.Name] = true
-					}
 				}
 			case *ast.KeyValueExpr:
 				if key, ok := node.Key.(*ast.Ident); ok {
@@ -145,6 +146,23 @@ func (r *TimeDerivedIDRule) analyzeGo(ctx *core.FileContext) []*core.Violation {
 	return violations
 }
 
+// clockVariables returns the test of a variable that may hold a number computed
+// from the clock, for one search: it answers for each identifier once.
+func clockVariables(vars helpers.VarsOf) func(*ast.Ident) bool {
+	seen := make(map[*ast.Ident]bool)
+	var clock func(*ast.Ident) bool
+	clock = func(ident *ast.Ident) bool {
+		if seen[ident] {
+			return false
+		}
+		seen[ident] = true
+		return slices.ContainsFunc(vars.Of(ident).List, func(def helpers.Definition) bool {
+			return !def.Range && len(def.RHS) == len(def.LHS) && clockNumber(def.Source(), clock)
+		})
+	}
+	return clock
+}
+
 // isClockCall reports t.Unix(), t.UnixNano(), t.UnixMilli(), t.UnixMicro().
 func isClockCall(expr ast.Expr) bool {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
@@ -156,13 +174,13 @@ func isClockCall(expr ast.Expr) bool {
 }
 
 // readsClock reports an expression that reads the clock or a name holding it.
-func readsClock(expr ast.Expr, clock map[string]bool) bool {
+func readsClock(expr ast.Expr, clock func(*ast.Ident) bool) bool {
 	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
 		if e, ok := n.(ast.Expr); ok && isClockCall(e) {
 			found = true
 		}
-		if ident, ok := n.(*ast.Ident); ok && clock[ident.Name] {
+		if ident, ok := n.(*ast.Ident); ok && clock(ident) {
 			found = true
 		}
 		return !found
@@ -173,10 +191,10 @@ func readsClock(expr ast.Expr, clock map[string]bool) bool {
 // clockNumber reports a number computed from the clock: the clock itself, a
 // conversion of it, arithmetic on it. A string formatted from it is the
 // identifier already reported where it is made.
-func clockNumber(expr ast.Expr, clock map[string]bool) bool {
+func clockNumber(expr ast.Expr, clock func(*ast.Ident) bool) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return clock[e.Name]
+		return clock(e)
 	case *ast.UnaryExpr:
 		return clockNumber(e.X, clock)
 	case *ast.BinaryExpr:
@@ -198,10 +216,10 @@ func clockNumber(expr ast.Expr, clock map[string]bool) bool {
 
 // clockFormatted reports a value that is the clock, or the clock formatted
 // into a string: fmt.Sprintf, strconv, a conversion, a concatenation.
-func clockFormatted(expr ast.Expr, clock map[string]bool) bool {
+func clockFormatted(expr ast.Expr, clock func(*ast.Ident) bool) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return clock[e.Name]
+		return clock(e)
 	case *ast.BinaryExpr:
 		return e.Op == token.ADD && (clockFormatted(e.X, clock) || clockFormatted(e.Y, clock))
 	case *ast.CallExpr:
@@ -223,7 +241,7 @@ func clockFormatted(expr ast.Expr, clock map[string]bool) bool {
 
 // clockModulo reports the clock, or a value computed from it, modulo a number
 // written in the code and small enough to leave few values.
-func clockModulo(expr ast.Expr, clock map[string]bool) bool {
+func clockModulo(expr ast.Expr, clock func(*ast.Ident) bool) bool {
 	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
 		bin, ok := n.(*ast.BinaryExpr)

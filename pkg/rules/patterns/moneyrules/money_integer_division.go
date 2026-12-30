@@ -154,8 +154,9 @@ func (d *bigDivisionCheck) packageCall(expr ast.Expr, inBig bool, name string) b
 }
 
 // bigInt reports a *big.Int value; without type information only
-// new(big.Int), big.NewInt(…) and a variable defined with one of them.
-func (d *bigDivisionCheck) bigInt(expr ast.Expr) bool {
+// new(big.Int), big.NewInt(…) and a variable that may hold one of them, read
+// from others or not.
+func (d *bigDivisionCheck) bigInt(expr ast.Expr, values func(*ast.Ident) []ast.Expr) bool {
 	if d.info != nil {
 		return bigIntType(d.info.TypeOf(expr))
 	}
@@ -171,7 +172,7 @@ func (d *bigDivisionCheck) bigInt(expr ast.Expr) bool {
 		}
 		return d.packageCall(e, true, "NewInt")
 	case *ast.Ident:
-		return slices.ContainsFunc(d.values.Of(e).Values(), d.bigInt)
+		return slices.ContainsFunc(values(e), func(value ast.Expr) bool { return d.bigInt(value, values) })
 	}
 	return false
 }
@@ -182,7 +183,7 @@ func (d *bigDivisionCheck) quotient(call *ast.CallExpr) bool {
 	if !ok || (sel.Sel.Name != "Div" && sel.Sel.Name != "Quo") || len(call.Args) != 2 {
 		return false
 	}
-	return d.bigInt(sel.X)
+	return d.bigInt(sel.X, d.values.Once())
 }
 
 func bigIntType(t types.Type) bool {
@@ -219,7 +220,7 @@ func (d *bigDivisionCheck) powerOfTen(expr ast.Expr, depth int) bool {
 			return tenToPower(d.constantOf(e.Args[0]), false)
 		}
 		sel, ok := e.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Exp" || !d.bigInt(sel.X) || !d.packageCall(e.Args[0], true, "NewInt") {
+		if !ok || sel.Sel.Name != "Exp" || !d.bigInt(sel.X, d.values.Once()) || !d.packageCall(e.Args[0], true, "NewInt") {
 			return false
 		}
 		base, ok := ast.Unparen(e.Args[0]).(*ast.CallExpr)
@@ -284,7 +285,8 @@ func (d *bigDivisionCheck) reachesDecimal(division *ast.CallExpr, decimals []*as
 	return false
 }
 
-// quotientHolders returns the variables that hold the quotient of division.
+// quotientHolders returns the variables that hold the quotient of division: Div
+// writes it into its receiver, which is no assignment of a variable.
 func (d *bigDivisionCheck) quotientHolders(division *ast.CallExpr) map[any]bool {
 	holders := make(map[any]bool)
 	if sel, ok := division.Fun.(*ast.SelectorExpr); ok {

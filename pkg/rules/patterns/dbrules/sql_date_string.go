@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -52,9 +53,6 @@ func (r *SQLDateStringParsedAsDateRule) RequiresSSA() bool { return false }
 // ReadsOtherFiles reports that the findings depend on the migrations' columns.
 func (r *SQLDateStringParsedAsDateRule) ReadsOtherFiles() bool { return true }
 
-// maxColumnHops bounds how many local variables a value is followed through.
-const maxColumnHops = 4
-
 // dateColumnTypes are the column types database/sql hands over as time.Time.
 var dateColumnTypes = map[string]bool{"date": true, "timestamp": true, "timestamptz": true}
 
@@ -82,7 +80,7 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 				if !patternkit.DateOnlyLayout(info, call.Args[0]) {
 					return true
 				}
-				column := scannedColumn(info, fn, call.Args[1], maxColumnHops)
+				column := scannedColumn(info, fn, call.Args[1], nil)
 				if column == "" {
 					return true
 				}
@@ -114,22 +112,22 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 // scannedColumn returns the column of the db tag of the string field a value
 // reads: the field itself, through * of a pointer field, or through a local
 // variable that holds it on every path: one cut to its first ten bytes is no
-// longer what the driver gave.
-func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr, depth int) string {
-	if depth == 0 {
-		return ""
-	}
+// longer what the driver gave. seen holds the variables followed to expr.
+func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr, seen []*ast.Ident) string {
 	expr = ast.Unparen(expr)
 	if star, ok := expr.(*ast.StarExpr); ok {
 		expr = ast.Unparen(star.X)
 	}
 	if id, ok := expr.(*ast.Ident); ok {
+		if slices.Contains(seen, id) {
+			return ""
+		}
 		defs := helpers.ReachingDefinitionsOf(info, fn, id)
 		column := ""
 		if !defs.Always(func(def helpers.Definition) bool {
 			read := ""
 			if value := def.Value(); value != nil {
-				read = scannedColumn(info, fn, value, depth-1)
+				read = scannedColumn(info, fn, value, append(seen, id))
 			}
 			same := column == "" || read == column
 			column = read

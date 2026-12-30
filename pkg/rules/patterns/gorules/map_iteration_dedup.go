@@ -154,8 +154,6 @@ type dedupCallee struct {
 	// derived maps a local of the callee to the parameters its value comes
 	// from: line := at.Line carries at.
 	derived map[types.Object]map[types.Object]bool
-	// sources maps a local of the callee to the expressions assigned to it.
-	sources map[types.Object][]ast.Expr
 }
 
 // resolveDedupCallee finds the body of a call to a closure the function binds
@@ -259,7 +257,6 @@ func (c *dedupCallee) bind(fnType *ast.FuncType, recv *ast.FieldList, call *ast.
 // is computed from.
 func (c *dedupCallee) derive(info *types.Info) {
 	c.derived = map[types.Object]map[types.Object]bool{}
-	c.sources = map[types.Object][]ast.Expr{}
 	ast.Inspect(c.body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.AssignStmt:
@@ -300,7 +297,6 @@ func (c *dedupCallee) flowInto(target, source ast.Expr, info *types.Info) {
 	if !c.declares(obj) {
 		return
 	}
-	c.sources[obj] = append(c.sources[obj], source)
 	params := c.paramsIn(source, info)
 	if len(params) == 0 {
 		return
@@ -736,8 +732,8 @@ func (c *dedupCallee) readsBeyond(node ast.Node, entry map[types.Object]bool, sl
 			return
 		}
 		followed[obj] = true
-		for _, source := range c.sources[obj] {
-			if c.readsBeyond(source, entry, slot, info, followed) {
+		for _, def := range helpers.ReachingDefinitionsOf(info, c.body, root).List {
+			if source := def.Source(); source != nil && c.readsBeyond(source, entry, slot, info, followed) {
 				found = true
 				return
 			}

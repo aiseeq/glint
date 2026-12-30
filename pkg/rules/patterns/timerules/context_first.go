@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -94,7 +96,7 @@ func (r *ContextFirstRule) analyze(ctx *core.FileContext, info *types.Info) []*c
 		if accepts, _ := patternkit.ContextParams(ctx.GoAST, info, fn.Type); entryPointFuncs[fn.Name.Name] || accepts {
 			continue
 		}
-		for _, call := range manufacturedContexts(ctx.GoAST, info, fn.Body) {
+		for _, call := range manufacturedContexts(ctx, info, fn) {
 			violations = append(violations, r.report(ctx, fn, call))
 		}
 	}
@@ -119,47 +121,50 @@ func (r *ContextFirstRule) report(ctx *core.FileContext, fn *ast.FuncDecl, call 
 // whose result is handed to another call — that is what makes the function the
 // place where cancellation ends, rather than a place that merely mentions a
 // context.
-func manufacturedContexts(file *ast.File, info *types.Info, body *ast.BlockStmt) []*ast.CallExpr {
+func manufacturedContexts(ctx *core.FileContext, info *types.Info, fn *ast.FuncDecl) []*ast.CallExpr {
+	if !helpers.ContainsNode[*ast.CallExpr](fn.Body, func(call *ast.CallExpr) bool {
+		_, root := rootContextCall(ctx.GoAST, info, call)
+		return root
+	}) {
+		return nil
+	}
 	var created []*ast.CallExpr
-	names := make(map[string]*ast.CallExpr)
-	deferredCancels := deferredCalls(body)
+	add := func(call *ast.CallExpr) {
+		if !slices.Contains(created, call) {
+			created = append(created, call)
+		}
+	}
+	vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
+	deferredCancels := deferredCalls(fn.Body)
 
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.GoStmt:
 			// A goroutine outliving the call has no caller context to inherit.
 			return false
-		case *ast.AssignStmt:
-			for i, rhs := range node.Rhs {
-				call, ok := rootContextCall(file, info, rhs)
-				if !ok || i >= len(node.Lhs) {
-					continue
-				}
-				if outlivesCall(node.Lhs, deferredCancels) {
-					continue
-				}
-				if ident, ok := node.Lhs[i].(*ast.Ident); ok {
-					names[ident.Name] = call
-				}
-			}
 		case *ast.CallExpr:
-			if _, building := rootContextCall(file, info, node); building {
+			if _, building := rootContextCall(ctx.GoAST, info, node); building {
 				// context.WithTimeout(context.Background(), d) still builds the
 				// context; what counts is where the result is handed over.
 				return true
 			}
 			for _, arg := range node.Args {
-				if call, ok := rootContextCall(file, info, arg); ok {
-					created = append(created, call)
+				if call, ok := rootContextCall(ctx.GoAST, info, arg); ok {
+					add(call)
 					continue
 				}
 				ident, ok := arg.(*ast.Ident)
 				if !ok {
 					continue
 				}
-				if call, known := names[ident.Name]; known {
-					created = append(created, call)
-					delete(names, ident.Name)
+				for _, def := range vars.Of(ident).List {
+					source := def.Source()
+					if source == nil || def.Index != 0 || outlivesCall(def.LHS, deferredCancels) {
+						continue
+					}
+					if call, ok := rootContextCall(ctx.GoAST, info, source); ok {
+						add(call)
+					}
 				}
 			}
 		}

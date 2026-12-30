@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
@@ -60,14 +61,14 @@ func TestCallNoReturn(t *testing.T) {
 	}
 	require.Len(t, body, 13)
 
-	typed := []patternkit.NoReturnKind{
-		patternkit.CallUnwinds, patternkit.CallExits, patternkit.CallExits, patternkit.CallUnwinds, patternkit.CallUnwinds, patternkit.CallExits,
-		patternkit.CallUnwinds, patternkit.CallUnwinds, patternkit.CallUnwinds, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns,
+	typed := []helpers.NoReturnKind{
+		helpers.CallUnwinds, helpers.CallExits, helpers.CallExits, helpers.CallUnwinds, helpers.CallUnwinds, helpers.CallExits,
+		helpers.CallUnwinds, helpers.CallUnwinds, helpers.CallUnwinds, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns,
 	}
 	// Without types only the builtin and the imported package functions resolve.
-	untyped := []patternkit.NoReturnKind{
-		patternkit.CallUnwinds, patternkit.CallExits, patternkit.CallExits, patternkit.CallUnwinds, patternkit.CallUnwinds, patternkit.CallReturns,
-		patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns, patternkit.CallReturns,
+	untyped := []helpers.NoReturnKind{
+		helpers.CallUnwinds, helpers.CallExits, helpers.CallExits, helpers.CallUnwinds, helpers.CallUnwinds, helpers.CallReturns,
+		helpers.CallReturns, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns, helpers.CallReturns,
 	}
 	for i, stmt := range body {
 		assert.Equal(t, typed[i], patternkit.StmtNoReturn(stmt, info, file), "typed statement %d", i)

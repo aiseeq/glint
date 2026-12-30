@@ -56,16 +56,19 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		}
 		for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
 			ratio, amount := pair[0], pair[1]
-			div := decimalQuotient(info, defs, ratio, 0)
-			if div == nil || !looksLikeMoney(types.ExprString(amount)) {
+			if !looksLikeMoney(types.ExprString(amount)) || constantDecimal(info, defs, amount, 0) {
 				continue
 			}
-			if constantDecimal(info, defs, amount, 0) || constantDecimal(info, defs, div.Args[0], 0) ||
-				unitScale(info, defs, div.Args[0], 0) || patternkit.HasTokenIn(types.ExprString(div), timeFractionTokens) {
+			quotients := decimalQuotients(info, defs, ratio, 0)
+			rounded := slices.IndexFunc(quotients, func(div *ast.CallExpr) bool {
+				return !constantDecimal(info, defs, div.Args[0], 0) && !unitScale(info, defs, div.Args[0], 0) &&
+					!patternkit.HasTokenIn(types.ExprString(div), timeFractionTokens)
+			})
+			if rounded < 0 {
 				continue
 			}
 			findings = append(findings, patternkit.FuncFinding{Node: call,
-				Message: types.ExprString(amount) + " is multiplied by a ratio Div rounded first (" + types.ExprString(div) + ") — the rounding error stays in the amount as dust past the cents"})
+				Message: types.ExprString(amount) + " is multiplied by a ratio Div rounded first (" + types.ExprString(quotients[rounded]) + ") — the rounding error stays in the amount as dust past the cents"})
 			break
 		}
 		return true
@@ -94,7 +97,10 @@ func unitScale(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) 
 		}
 		return patternkit.HasWordFrom(helpers.CalleeName(e), map[string]bool{"pow": true, "pow10": true})
 	case *ast.Ident:
-		return slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool { return unitScale(info, defs, value, depth+1) })
+		return defs.Of(e).Always(func(def helpers.Definition) bool {
+			value := def.Value()
+			return value != nil && unitScale(info, defs, value, depth+1)
+		})
 	}
 	return false
 }
@@ -113,30 +119,29 @@ func decimalMethodCall(info *types.Info, call *ast.CallExpr, name string) bool {
 	return ok && sig.Recv() != nil && isShopspringDecimalType(sig.Recv().Type())
 }
 
-// decimalQuotient returns the Div call an expression is: the call itself or
-// a local variable that may hold one.
-func decimalQuotient(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) *ast.CallExpr {
+// decimalQuotients returns the Div calls an expression may be: the call itself
+// or those a local variable may hold.
+func decimalQuotients(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) []*ast.CallExpr {
 	if depth > 3 {
 		return nil
 	}
+	var quotients []*ast.CallExpr
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
 		if len(e.Args) == 1 && decimalMethodCall(info, e, "Div") {
-			return e
+			quotients = append(quotients, e)
 		}
 	case *ast.Ident:
 		for _, value := range defs.Of(e).Values() {
-			if quotient := decimalQuotient(info, defs, value, depth+1); quotient != nil {
-				return quotient
-			}
+			quotients = append(quotients, decimalQuotients(info, defs, value, depth+1)...)
 		}
 	}
-	return nil
+	return quotients
 }
 
 // constantDecimal reports a decimal fixed by the code: a constructor of
 // constants (decimal.NewFromInt(100)), a package-level variable
-// (decimalHundred), or a local that may hold one of them. Dividing by a
+// (decimalHundred), or a local that holds one of them on every path. Dividing by a
 // constant scale or multiplying by one is a change of unit, not a ratio.
 func constantDecimal(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 3 {
@@ -162,8 +167,9 @@ func constantDecimal(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth
 		}
 		return true
 	case *ast.Ident:
-		return packageLevelVar(info.ObjectOf(e)) || slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool {
-			return constantDecimal(info, defs, value, depth+1)
+		return packageLevelVar(info.ObjectOf(e)) || defs.Of(e).Always(func(def helpers.Definition) bool {
+			value := def.Value()
+			return value != nil && constantDecimal(info, defs, value, depth+1)
 		})
 	case *ast.SelectorExpr:
 		return packageLevelVar(info.ObjectOf(e.Sel))

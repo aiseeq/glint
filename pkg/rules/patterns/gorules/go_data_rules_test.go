@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -951,4 +952,65 @@ var funcs = template.FuncMap{
 `,
 	})
 	assert.Equal(t, []string{"admin/funcs.go:10"}, found)
+}
+
+// The list a loop walks is the one its variable holds there.
+func TestHostSuffixWithoutDot_ListHeldAtLoop(t *testing.T) {
+	const src = `package p
+
+import "strings"
+
+var shared = []string{"example.com"}
+
+func F(host string, strict bool) bool {
+	BODY
+	for _, domain := range domains {
+		if strings.HasSuffix(host, domain) {
+			return true
+		}
+	}
+	return false
+}
+`
+	const open, dotted = `[]string{"example.com"}`, `[]string{".example.com"}`
+	for body, want := range map[string]int{
+		"domains := " + open + "; domains = " + dotted:                        0,
+		"domains := " + dotted + "; if strict { domains = " + open + " }":     1,
+		"domains := append(" + open + ", \".example.org\")":                   1,
+		"domains := " + dotted + "; { domains := " + open + "; _ = domains }": 0,
+	} {
+		assert.Len(t, rulestest.ProjectRulePlaces(t, NewHostSuffixWithoutDotRule(), map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
+	}
+	assert.Len(t, rulestest.ProjectRulePlaces(t, NewHostSuffixWithoutDotRule(), map[string]string{"p/p.go": strings.NewReplacer("BODY", "", "range domains", "range shared").Replace(src)}), 1)
+}
+
+func TestTestLiteralsMatchedInProd_TableHeldAtLoop(t *testing.T) {
+	const prod = `package words
+
+func isGreeting(s string) bool {
+	switch s {
+	case "hello there", "good morning", "good evening":
+		return true
+	}
+	return false
+}
+`
+	const test = `package words
+
+import "testing"
+
+func TestGreeting(t *testing.T) {
+	cases := []string{"hello there", "good morning", "good evening"}
+	SECOND
+	for _, c := range cases {
+		if !isGreeting(c) {
+			t.Error(c)
+		}
+	}
+}
+`
+	for second, want := range map[string]int{"": 1, `cases = append(cases, "hi")`: 1, `cases = []string{"hi"}`: 0} {
+		files := map[string]string{"words/words.go": prod, "words/words_test.go": strings.Replace(test, "SECOND", second, 1)}
+		assert.Len(t, rulestest.ProjectRulePlaces(t, NewTestLiteralsMatchedInProdRule(), files), want, second)
+	}
 }

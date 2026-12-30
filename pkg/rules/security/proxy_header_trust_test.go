@@ -2,6 +2,7 @@ package security
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -251,4 +252,51 @@ func toCanonical(w http.ResponseWriter, r *http.Request, base string) {
 }
 `
 	assert.Equal(t, []int{10, 15}, ruleLines(t, NewHostHeaderRedirectRule(), code))
+}
+
+func TestProxyHeaderTrust_LeftmostOfAnotherList(t *testing.T) {
+	const src = `package middleware
+
+import (
+	"net/http"
+	"strings"
+)
+
+func first(r *http.Request, list string) string {
+	if r.RemoteAddr != "127.0.0.1:80" { return "" }
+	value := r.Header.Get("X-Forwarded-For")
+	BODY
+	parts := strings.Split(value, ",")
+	return parts[0]
+}
+`
+	hops := func(body string) int {
+		found := 0
+		for _, v := range NewProxyHeaderTrustRule().AnalyzeFile(rulestest.GoFile(t, "p.go", strings.Replace(src, "BODY", body, 1))) {
+			if v.Context["pattern"] == "leftmost_hop" {
+				found++
+			}
+		}
+		return found
+	}
+	assert.Equal(t, 1, hops("value = strings.TrimSpace(value)"))
+	assert.Equal(t, 0, hops("value = list"))
+}
+
+func TestRemoteAddrMisuse_VariableReplaced(t *testing.T) {
+	const src = `package middleware
+
+import (
+	"net/http"
+	"strings"
+)
+
+func host(r *http.Request, given string) string {
+	addr := r.RemoteAddr
+	BODY
+	return strings.Split(addr, ":")[0]
+}
+`
+	assert.Equal(t, []int{11}, ruleLines(t, NewRemoteAddrMisuseRule(), strings.Replace(src, "BODY", "", 1)))
+	assert.Empty(t, ruleLines(t, NewRemoteAddrMisuseRule(), strings.Replace(src, "BODY", "addr = given", 1)))
 }

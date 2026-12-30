@@ -2,6 +2,7 @@ package errrules
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -313,5 +314,31 @@ func Load(path string, remove bool) error {
 `},
 	})
 	assert.Equal(t, []string{"app/app.go:11"}, rulestest.ViolationPlaces(found["own call after a branch that returns"]))
-	assert.Empty(t, found["foreign call on one of the paths"], "the nearest call is the own one")
+	assert.Equal(t, []string{"app/app.go:15"}, rulestest.ViolationPlaces(found["foreign call on one of the paths"]))
+}
+
+// Every call the error may come from counts; one nothing runs does not.
+func TestErrorWrap_EachOrigin(t *testing.T) {
+	const src = `package p
+
+import "os"
+
+func own() error { return nil }
+
+func F(b bool) error {
+	BODY
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`
+	for body, want := range map[string]int{
+		`err := os.Remove("x"); if b { err = own() }`:                      1,
+		`err := os.Remove("x"); if b { err = own() } else { err = own() }`: 0,
+		`err := own(); _ = func() { err = os.Remove("x") }`:                0,
+		`err := os.Remove("x"); _ = func() { err = own() }`:                1,
+	} {
+		assert.Len(t, errorWrapFindings(t, map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
+	}
 }

@@ -11,7 +11,9 @@ import (
 // memberLookups tells which values in the body of a loop over a map are
 // looked up by a member of the element: items[id] for id in table[key]. Such
 // a value belongs to the member, whatever the key is. A value whose origin is
-// not plain to see is never taken for one.
+// not plain to see is never taken for one. It asks of all that is put into a
+// variable within the loop, its fields and elements too, and so is not
+// helpers.ReachingDefinitions, which tells the assignments that reach a place.
 type memberLookups struct {
 	info    *types.Info
 	members map[types.Object]bool       // id

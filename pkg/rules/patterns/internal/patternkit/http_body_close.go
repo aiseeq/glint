@@ -3,6 +3,8 @@ package patternkit
 import (
 	"go/ast"
 	"go/types"
+
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // httpBodyReachRule adapts the shared flow walker into a plain reachability
@@ -52,7 +54,7 @@ func (r *httpBodyReachRule) SimpleStmt(stmt ast.Stmt, state bool, _ struct{}) (b
 	if _, isReturn := stmt.(*ast.ReturnStmt); isReturn {
 		return false, true
 	}
-	return state, StmtNoReturn(stmt, r.info, r.file) != CallReturns
+	return state, StmtNoReturn(stmt, r.info, r.file) != helpers.CallReturns
 }
 
 func (r *httpBodyReachRule) IfCondition(stmt *ast.IfStmt, state bool, _ struct{}) (bool, bool) {

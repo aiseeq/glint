@@ -269,24 +269,26 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	}
 	// Без вызова это не наш случай: переменная могла прийти аргументом и
 	// проверяться осмысленно.
-	sourceCall := errSourceExpr(ctx, fn.Body, stmt, errName)
-	if sourceCall == nil {
-		return nil
-	}
-	if !guardBodyOnlyAssigns(stmt.Body) {
+	origins := errOrigins(ctx, fn.Body, stmt, errName)
+	if len(origins) == 0 || !guardBodyOnlyAssigns(stmt.Body) {
 		return nil
 	}
 	// Уточнение готового значения прощается, пока разбирается не запрос
 	// клиента: неразобранный параметр запроса — ошибка клиента, и ответ с
 	// подставленным значением её прячет.
-	fromRequest := parsesRequestInput(helpers.VarInfo(ctx), fn.Body, sourceCall)
-	if guardOnlyRefinesReadyValues(fn, stmt) && !fromRequest &&
-		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(ctx, fn, stmt, sourceCall) {
-		return nil
-	}
-	// err == nil && v > 0 on a parse is a test of the input's shape: a value
-	// that does not parse simply is not the one looked for.
-	if len(patternkit.FlattenAnd(stmt.Cond)) > 1 && isParseCall(sourceCall) && !fromRequest {
+	refines := guardOnlyRefinesReadyValues(helpers.VarInfo(ctx), fn, stmt) && !setsFilterParam(fn, stmt)
+	lost := slices.IndexFunc(origins, func(origin errOrigin) bool {
+		if parsesRequestInput(helpers.VarInfo(ctx), fn.Body, origin.call) {
+			return true
+		}
+		if refines && !keepsDomainPresetOnRead(ctx, fn, stmt, origin.call) {
+			return false
+		}
+		// err == nil && v > 0 on a parse is a test of the input's shape: a value
+		// that does not parse simply is not the one looked for.
+		return len(patternkit.FlattenAnd(stmt.Cond)) == 1 || !isParseCall(origin.call)
+	})
+	if lost < 0 {
 		return nil
 	}
 	if errUsedElsewhere(fn, stmt, errName, assigned) {
@@ -295,7 +297,7 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 
 	pos := ctx.PositionFor(stmt)
 	v := r.CreateViolation(ctx.RelPath, pos.Line,
-		"Result of "+core.ExtractFullFunctionName(sourceCall)+" is used only on success: the error is dropped and the caller cannot tell failure from empty data")
+		"Result of "+core.ExtractFullFunctionName(origins[lost].call)+" is used only on success: the error is dropped and the caller cannot tell failure from empty data")
 	v.WithCode(ctx.GetLine(pos.Line))
 	v.WithSuggestion("Return the error from this function, or handle the failure branch explicitly")
 	v.WithContext("pattern", "success_only_guard")
@@ -307,7 +309,7 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 // «оставить как было» — значение по умолчанию видно в коде рядом. Потеря данных
 // начинается там, где цель пуста (var x T) или накапливается через append: тогда
 // сбой неотличим от «данных не было».
-func guardOnlyRefinesReadyValues(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
+func guardOnlyRefinesReadyValues(info *types.Info, fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
 	targets := guardAssignTargets(stmt.Body)
 	if len(targets) == 0 {
 		return false
@@ -316,7 +318,7 @@ func guardOnlyRefinesReadyValues(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
 		if accumulates {
 			return false
 		}
-		if hasValueBefore(fn, stmt, name) || zeroStateHandledAfter(fn, stmt, name) {
+		if hasValueBefore(info, fn, stmt, name) || zeroStateHandledAfter(fn, stmt, name) {
 			continue
 		}
 		return false
@@ -490,42 +492,42 @@ func isAppendExprTo(expr ast.Expr, name string) bool {
 	return rootIdentName(call.Args[0]) == name
 }
 
-// hasValueBefore проверяет, получила ли переменная значение до guard'а: параметр
-// или receiver (значение приходит от вызывающего), присваивание или var с
-// инициализатором. Голое `var x T` значением не считается.
-func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
-	// Параметры и receiver лежат в fn.Type.Params и fn.Recv — ast.Inspect по
-	// телу функции их не видит, проверяем явно.
-	if patternkit.FieldListsContainName(name, fn.Recv, fn.Type.Params) {
+// hasValueBefore проверяет, может ли переменная прийти к guard'у со значением:
+// параметр или receiver (значение приходит от вызывающего), присваивание или var
+// с инициализатором, запись её поля или элемента. Голое `var x T` значением не
+// считается.
+func hasValueBefore(info *types.Info, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
+	target, ok := info.ObjectOf(identNamed(stmt.Body, name)).(*types.Var)
+	if !ok {
+		return false
+	}
+	defs := helpers.ReachingDefinitions(info, fn, target, stmt)
+	if defs.Entry && !listDeclares(info, fn.Type.Results, target) {
 		return true
 	}
-
-	found := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if n == nil || n.Pos() >= stmt.Pos() {
-			return true
+	if slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+		if _, declared := def.Node.(*ast.ValueSpec); declared {
+			return len(def.RHS) > 0
 		}
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				// x := decimal.Zero is the zero the failure leaves, not a value.
-				if rootIdentName(lhs) == name && (len(node.Rhs) != len(node.Lhs) || !isZeroInit(node.Rhs[i])) {
-					found = true
-				}
-			}
-		case *ast.ValueSpec:
-			if len(node.Values) == 0 {
-				return true
-			}
-			for _, ident := range node.Names {
-				if ident.Name == name {
-					found = true
-				}
-			}
-		}
+		// x := decimal.Zero is the zero the failure leaves, not a value.
+		value := def.Value()
+		return value == nil && len(def.RHS) > 0 || value != nil && !isZeroInit(value)
+	}) {
 		return true
+	}
+	return helpers.ContainsNode[*ast.AssignStmt](fn.Body, func(assign *ast.AssignStmt) bool {
+		return assign.Pos() < stmt.Pos() && slices.ContainsFunc(assign.Lhs, func(lhs ast.Expr) bool {
+			_, whole := ast.Unparen(lhs).(*ast.Ident)
+			return !whole && rootIdentName(lhs) == name && info.ObjectOf(identNamed(lhs, name)) == target
+		})
 	})
-	return found
+}
+
+// listDeclares reports a variable of a list of parameters or results.
+func listDeclares(info *types.Info, list *ast.FieldList, v *types.Var) bool {
+	return list != nil && slices.ContainsFunc(list.List, func(field *ast.Field) bool {
+		return slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return info.Defs[name] == v })
+	})
 }
 
 // isZeroInit reports a zero value used as an initializer: "", 0, nil, T{},
@@ -674,29 +676,39 @@ func definingBlock(body *ast.BlockStmt, stmt *ast.IfStmt, name string) *ast.Bloc
 	return block
 }
 
-// errSourceExpr returns the call the error an if checks comes from.
-func errSourceExpr(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) *ast.CallExpr {
-	call, _ := errSource(ctx, body, stmt, errName)
-	return call
+// errOrigin is a call the error an if checks may come from, with the variables
+// its results are assigned to.
+type errOrigin struct {
+	call    *ast.CallExpr
+	targets []ast.Expr
 }
 
-// errSource returns the call the error an if checks comes from, with the
-// variables its results are assigned to: of the assignments that may reach the
-// condition, the nearest that stores a call.
-func errSource(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) (*ast.CallExpr, []ast.Expr) {
+// errOrigins returns the calls the error an if checks may come from, one for
+// each assignment that may reach the condition: the nearest before it first,
+// those a loop brings from below last.
+func errOrigins(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) []errOrigin {
 	checked := identNamed(stmt.Cond, errName)
 	if checked == nil {
-		return nil, nil
+		return nil
 	}
-	for _, def := range helpers.ReachingDefinitionsOf(helpers.VarInfo(ctx), body, checked).Before(checked) {
+	defs := helpers.ReachingDefinitionsOf(helpers.VarInfo(ctx), body, checked)
+	before := defs.Before(checked)
+	var origins []errOrigin
+	for _, def := range append(before, defs.List[len(before):]...) {
 		if def.Range {
 			continue
 		}
 		if call, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok {
-			return call, def.LHS
+			origins = append(origins, errOrigin{call: call, targets: def.LHS})
 		}
 	}
-	return nil, nil
+	return origins
+}
+
+// everyOrigin reports an error that comes from calls match accepts, whichever
+// path is taken.
+func everyOrigin(origins []errOrigin, match func(*ast.CallExpr) bool) bool {
+	return len(origins) > 0 && !slices.ContainsFunc(origins, func(origin errOrigin) bool { return !match(origin.call) })
 }
 
 // identNamed returns the first identifier of the name under root.

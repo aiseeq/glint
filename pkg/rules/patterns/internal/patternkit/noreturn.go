@@ -3,57 +3,9 @@ package patternkit
 import (
 	"go/ast"
 	"go/types"
+
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
-
-// NoReturnKind says whether a call returns to its caller and, if not, whether
-// the deferred calls of the goroutine still run.
-type NoReturnKind int
-
-const (
-	// CallReturns: an ordinary call, or one the helper cannot resolve.
-	CallReturns NoReturnKind = iota
-	// CallUnwinds: the call never returns but unwinds the goroutine, so its
-	// deferred calls run — panic, runtime.Goexit, log.Panic*, and the
-	// testing Fatal*/FailNow/Skip* methods (they call runtime.Goexit).
-	CallUnwinds
-	// CallExits: the call ends the process without running deferred calls —
-	// os.Exit and log.Fatal*.
-	CallExits
-)
-
-// noReturnPackageFuncs lists the package-level functions that never return,
-// by import path and name.
-var noReturnPackageFuncs = map[string]map[string]NoReturnKind{
-	"os":      {"Exit": CallExits},
-	"runtime": {"Goexit": CallUnwinds},
-	"log": {
-		"Fatal": CallExits, "Fatalf": CallExits, "Fatalln": CallExits,
-		"Panic": CallUnwinds, "Panicf": CallUnwinds, "Panicln": CallUnwinds,
-	},
-}
-
-// noReturnTestingMethods lists the testing methods that stop the test
-// goroutine through runtime.Goexit.
-var noReturnTestingMethods = map[string]bool{
-	"Fatal": true, "Fatalf": true, "FailNow": true,
-	"Skip": true, "Skipf": true, "SkipNow": true,
-}
-
-// TestingMethodNoReturn reports a method of a test handle that stops the
-// test goroutine: Fatal, FailNow, Skip and their forms.
-func TestingMethodNoReturn(name string) bool {
-	return noReturnTestingMethods[name]
-}
-
-// TestingHandleType reports the name of a type of the testing package a
-// test, benchmark or fuzz target gets as its handle: T, B, F or TB.
-func TestingHandleType(name string) bool {
-	switch name {
-	case "T", "B", "F", "TB":
-		return true
-	}
-	return false
-}
 
 // callNoReturn classifies a call that never returns to its caller.
 //
@@ -63,90 +15,44 @@ func TestingHandleType(name string) bool {
 // is nil) only what the file itself resolves is recognised: the builtin panic
 // by name and the package functions through the file's imports; methods are
 // left unknown and reported as returning.
-func callNoReturn(call *ast.CallExpr, info *types.Info, file *ast.File) NoReturnKind {
+func callNoReturn(call *ast.CallExpr, info *types.Info, file *ast.File) helpers.NoReturnKind {
 	if call == nil {
-		return CallReturns
+		return helpers.CallReturns
 	}
 	fun := ast.Unparen(call.Fun)
 	if info != nil {
-		return typedCallNoReturn(fun, info)
+		return helpers.CallNoReturn(info, call)
 	}
 	switch node := fun.(type) {
 	case *ast.Ident:
 		if node.Name == "panic" {
-			return CallUnwinds
+			return helpers.CallUnwinds
 		}
 	case *ast.SelectorExpr:
 		qualifier, ok := node.X.(*ast.Ident)
 		if !ok {
-			return CallReturns
+			return helpers.CallReturns
 		}
 		importPath, ok := FileImportPath(file, qualifier.Name)
 		if !ok {
-			return CallReturns
+			return helpers.CallReturns
 		}
-		return noReturnPackageFuncs[importPath][node.Sel.Name]
+		return helpers.NoReturnPackageFunc(importPath, node.Sel.Name)
 	}
-	return CallReturns
+	return helpers.CallReturns
 }
 
 // StmtNoReturn classifies an expression statement whose call never returns.
-func StmtNoReturn(stmt ast.Stmt, info *types.Info, file *ast.File) NoReturnKind {
+func StmtNoReturn(stmt ast.Stmt, info *types.Info, file *ast.File) helpers.NoReturnKind {
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
-		return CallReturns
+		return helpers.CallReturns
 	}
 	call, ok := ast.Unparen(expr.X).(*ast.CallExpr)
 	if !ok {
-		return CallReturns
+		return helpers.CallReturns
 	}
 	return callNoReturn(call, info, file)
-}
-
-func typedCallNoReturn(fun ast.Expr, info *types.Info) NoReturnKind {
-	var ident *ast.Ident
-	switch node := fun.(type) {
-	case *ast.Ident:
-		ident = node
-	case *ast.SelectorExpr:
-		ident = node.Sel
-	default:
-		return CallReturns
-	}
-	switch obj := info.Uses[ident].(type) {
-	case *types.Builtin:
-		if obj.Name() == "panic" {
-			return CallUnwinds
-		}
-	case *types.Func:
-		return funcNoReturn(obj)
-	}
-	return CallReturns
-}
-
-func funcNoReturn(fn *types.Func) NoReturnKind {
-	if fn.Pkg() == nil {
-		return CallReturns
-	}
-	pkgPath := fn.Pkg().Path()
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok {
-		return CallReturns
-	}
-	if sig.Recv() == nil {
-		return noReturnPackageFuncs[pkgPath][fn.Name()]
-	}
-	switch pkgPath {
-	case "log":
-		// (*log.Logger).Fatal* and Panic* behave like the package functions.
-		return noReturnPackageFuncs["log"][fn.Name()]
-	case "testing":
-		// Methods of T, B, F, the TB interface and the embedded common type.
-		if noReturnTestingMethods[fn.Name()] {
-			return CallUnwinds
-		}
-	}
-	return CallReturns
 }
 
 // FileImportPath resolves a package qualifier through the file's imports.

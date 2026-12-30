@@ -754,7 +754,7 @@ func liveClientURLParameterIndexes(fn *ast.FuncDecl, decls map[string]*ast.FuncD
 		if method == nil || !nodeSendsHTTPRequest(method.Body, info) {
 			continue
 		}
-		for field := range httpURLFieldsIn(method.Body, info) {
+		for field := range httpURLFieldsIn(method, info) {
 			fields[field] = true
 		}
 	}
@@ -806,62 +806,9 @@ func liveClientURLParameterIndexes(fn *ast.FuncDecl, decls map[string]*ast.FuncD
 	return indexes
 }
 
-func httpURLFieldsIn(body *ast.BlockStmt, info *types.Info) map[types.Object]bool {
-	fields := map[types.Object]bool{}
-	requestFields := map[types.Object]map[types.Object]bool{}
-	requestNames := map[string]map[types.Object]bool{}
-	addFields := func(dst map[types.Object]bool, expr ast.Expr) {
-		ast.Inspect(expr, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if selection := info.Selections[sel]; selection != nil {
-				if _, ok := selection.Obj().(*types.Var); ok {
-					dst[selection.Obj()] = true
-				}
-			}
-			return true
-		})
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		index, request := netHTTPRequestURLIndex(call, info)
-		if !request || index >= len(call.Args) {
-			return true
-		}
-		sources := map[types.Object]bool{}
-		addFields(sources, call.Args[index])
-		if len(sources) == 0 {
-			return true
-		}
-		ast.Inspect(body, func(child ast.Node) bool {
-			assign, ok := child.(*ast.AssignStmt)
-			if !ok || len(assign.Rhs) != 1 || assign.Rhs[0] != ast.Expr(call) {
-				return true
-			}
-			for _, lhs := range assign.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok {
-					continue
-				}
-				obj := info.Defs[id]
-				if obj == nil {
-					obj = info.Uses[id]
-				}
-				if obj != nil {
-					requestFields[obj] = sources
-				}
-				requestNames[id.Name] = sources
-			}
-			return true
-		})
-		return true
-	})
-	ast.Inspect(body, func(n ast.Node) bool {
+func httpURLFieldsIn(fn *ast.FuncDecl, info *types.Info) map[types.Object]bool {
+	u := &httpURLFields{vars: helpers.VarsOf{Info: info, Fn: fn}, fields: map[types.Object]bool{}}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -872,7 +819,7 @@ func httpURLFieldsIn(body *ast.BlockStmt, info *types.Info) map[types.Object]boo
 		}
 		if isNetHTTPPackageFunc(sel, info, helpers.NetHTTPSendFuncs) {
 			if len(call.Args) > 0 {
-				addFields(fields, call.Args[0])
+				u.addURL(call.Args[0])
 			}
 			return true
 		}
@@ -880,21 +827,56 @@ func httpURLFieldsIn(body *ast.BlockStmt, info *types.Info) map[types.Object]boo
 			return true
 		}
 		if helpers.NetHTTPSendFuncs[sel.Sel.Name] && len(call.Args) > 0 {
-			addFields(fields, call.Args[0])
+			u.addURL(call.Args[0])
 		} else if sel.Sel.Name == "Do" && len(call.Args) > 0 {
-			if id, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok {
-				obj := info.Uses[id]
-				for field := range requestFields[obj] {
-					fields[field] = true
-				}
-				for field := range requestNames[id.Name] {
-					fields[field] = true
-				}
+			u.addRequest(call.Args[0], map[*ast.Ident]bool{})
+		}
+		return true
+	})
+	return u.fields
+}
+
+// httpURLFields collects the fields the URLs of the requests of a function are
+// made from.
+type httpURLFields struct {
+	vars   helpers.VarsOf
+	fields map[types.Object]bool
+}
+
+func (u *httpURLFields) addURL(expr ast.Expr) {
+	ast.Inspect(expr, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if selection := u.vars.Info.Selections[sel]; selection != nil {
+			if _, ok := selection.Obj().(*types.Var); ok {
+				u.fields[selection.Obj()] = true
 			}
 		}
 		return true
 	})
-	return fields
+}
+
+// addRequest adds the fields of the URL a request is made with, whichever
+// variables hold the request on the way.
+func (u *httpURLFields) addRequest(expr ast.Expr, seen map[*ast.Ident]bool) {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if seen[e] {
+			return
+		}
+		seen[e] = true
+		for _, origin := range u.vars.Of(e).Origins() {
+			u.addRequest(origin, seen)
+		}
+	case *ast.CallExpr:
+		if index, request := netHTTPRequestURLIndex(e, u.vars.Info); request && index < len(e.Args) {
+			u.addURL(e.Args[index])
+		} else if sel, ok := e.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "WithContext" || sel.Sel.Name == "Clone") {
+			u.addRequest(sel.X, seen)
+		}
+	}
 }
 
 // returnedLiveMethods returns the methods reaching the network ("Type.Method", sorted) of the

@@ -192,7 +192,10 @@ func NewPublishedValueRoundedAfterUseRule() *patternkit.TypedFuncRule {
 					continue
 				}
 				obj := scope.Info.ObjectOf(value)
-				if slices.ContainsFunc(defs.Of(value).Values(), isRoundCall) {
+				if defs.Of(value).Always(func(def helpers.Definition) bool {
+					// A constant rounds to itself.
+					return isRoundCall(def.Value()) || def.Value() != nil && constantDecimal(scope.Info, defs, def.Value(), 0)
+				}) {
 					continue
 				}
 				if other := siblingFromProduct(scope.Info, defs, lit, kv, obj); other != "" {

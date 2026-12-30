@@ -149,17 +149,7 @@ func (r *SensitiveQueryParameterRule) valuesIntoRedirects(ctx *core.FileContext)
 		if !ok || fn.Body == nil {
 			continue
 		}
-		assigned := make(map[string][]ast.Expr)
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
-				for i, lhs := range as.Lhs {
-					if ident, ok := lhs.(*ast.Ident); ok {
-						assigned[ident.Name] = append(assigned[ident.Name], as.Rhs[i])
-					}
-				}
-			}
-			return true
-		})
+		vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || !strings.Contains(strings.ToLower(helpers.CalleeName(call)), "redirect") {
@@ -168,7 +158,7 @@ func (r *SensitiveQueryParameterRule) valuesIntoRedirects(ctx *core.FileContext)
 			for _, arg := range call.Args {
 				exprs := []ast.Expr{arg}
 				if ident, ok := ast.Unparen(arg).(*ast.Ident); ok {
-					exprs = append(exprs, assigned[ident.Name]...)
+					exprs = append(exprs, vars.Of(ident).Values()...)
 				}
 				for _, expr := range exprs {
 					r.queryValuesKeys(expr, func(key ast.Expr) { lines[ctx.LineFor(key)] = true })

@@ -297,7 +297,7 @@ func leavesLoopBy(info *types.Info, parents map[ast.Node]ast.Node, loop, stmt as
 	case *ast.BranchStmt:
 		return s.Tok == token.BREAK && s.Label == nil && branchTarget(parents, s) == loop
 	}
-	return patternkit.StmtNoReturn(stmt, info, nil) != patternkit.CallReturns
+	return patternkit.StmtNoReturn(stmt, info, nil) != helpers.CallReturns
 }
 
 // branchTarget returns the statement an unlabeled break or continue applies

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -513,7 +514,7 @@ func (e *selfExecEval) answers(b *selfExecBody, list []ast.Stmt, m string) (answ
 		if _, ok := stmt.(*ast.ReturnStmt); ok {
 			return !e.init, true
 		}
-		if patternkit.StmtNoReturn(stmt, b.info, b.file) != patternkit.CallReturns || e.a.neverReturns(b, stmt) {
+		if patternkit.StmtNoReturn(stmt, b.info, b.file) != helpers.CallReturns || e.a.neverReturns(b, stmt) {
 			return true, true
 		}
 		if rng, ok := stmt.(*ast.RangeStmt); ok {
@@ -645,7 +646,7 @@ func selfExecTerminates(b *selfExecBody, node ast.Node) bool {
 	case *ast.IfStmt:
 		return last.Else != nil && selfExecTerminates(b, last.Body) && selfExecTerminates(b, last.Else)
 	case *ast.ExprStmt:
-		return patternkit.StmtNoReturn(last, b.info, b.file) != patternkit.CallReturns || selfExecEndsTest(b, last.X)
+		return patternkit.StmtNoReturn(last, b.info, b.file) != helpers.CallReturns || selfExecEndsTest(b, last.X)
 	case *ast.SelectStmt:
 		// An empty select blocks for ever.
 		return len(last.Body.List) == 0
@@ -697,7 +698,7 @@ func selfExecEndsTest(b *selfExecBody, expr ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	return patternkit.TestingMethodNoReturn(sel.Sel.Name) && selfExecTestingValue(b, sel.X)
+	return helpers.TestingMethodNoReturn(sel.Sel.Name) && selfExecTestingValue(b, sel.X)
 }
 
 // modeSpans returns the spans of a test file body a run does not take: the
@@ -1228,7 +1229,7 @@ func (e *selfExecEval) returns(b *selfExecBody, list []ast.Stmt) (rets []*ast.Re
 				return rets, false, ok
 			}
 		case *ast.ExprStmt:
-			if patternkit.StmtNoReturn(node, b.info, b.file) != patternkit.CallReturns {
+			if patternkit.StmtNoReturn(node, b.info, b.file) != helpers.CallReturns {
 				return rets, false, true
 			}
 		case *ast.IfStmt, *ast.SwitchStmt:

@@ -1,6 +1,7 @@
 package httprules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -389,4 +390,37 @@ func hasRole(u *User) bool {
 func tagged(u *User) bool { return len(u.TagIDs) > 0 }
 `,
 	}))
+}
+
+func TestNilSliceAsUnrestrictedScope_LoadedWhenStored(t *testing.T) {
+	const src = `package p
+
+type U struct{ IDs []int }
+
+func (u U) All() bool { return u.IDs == nil }
+
+func load(rows []int) []int {
+	var ids []int
+	for _, n := range rows {
+		ids = append(ids, n)
+	}
+	return ids
+}
+
+func empty() []int { return []int{} }
+
+func F(u *U, rows []int) {
+	ids := FIRST
+	u.IDs = ids
+	ids = SECOND
+	_ = ids
+}
+`
+	for _, c := range []struct {
+		first, second string
+		want          int
+	}{{"load(rows)", "empty()", 1}, {"empty()", "load(rows)", 0}} {
+		files := map[string]string{"p/p.go": strings.NewReplacer("FIRST", c.first, "SECOND", c.second).Replace(src)}
+		assert.Len(t, rulestest.ProjectRulePlaces(t, NewNilSliceAsUnrestrictedScopeRule(), files), c.want, c.first)
+	}
 }

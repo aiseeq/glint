@@ -1,6 +1,8 @@
 package qarules
 
 import (
+	"go/ast"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -210,4 +212,22 @@ func TestGreetingExported(t *testing.T) {
 }
 `,
 	}))
+}
+
+// The hour of the clock decides where the variable may still hold it.
+func TestTestDependsOnWallClock_VariableReplaced(t *testing.T) {
+	const src = `package bot
+
+import "time"
+
+func Night(asked int, fixed bool) bool {
+	hour := time.Now().Hour()
+	BODY
+	return hour < 6
+}
+`
+	for body, want := range map[string]bool{"": true, "hour = asked": false, "if fixed { hour = asked }": true} {
+		file := rulestest.GoFile(t, "bot/bot.go", strings.Replace(src, "BODY", body, 1))
+		assert.Equal(t, want, decidesByWallClock(file, file.GoAST.Decls[1].(*ast.FuncDecl)), body)
+	}
 }

@@ -100,3 +100,30 @@ func list(ids []int, active, byName bool) {
 `)
 	assert.Equal(t, patterntest.WantedLines(files, "sqlx-in-bindvar-count"), patterntest.FoundLines(violations))
 }
+
+// The query is the one the variable holds at the call: that of the last
+// iteration, or one passed on through any number of variables.
+func TestSQLXInBindvarCount_ByControlFlow(t *testing.T) {
+	violations, _ := sqlxInBindvarViolations(t, `package storage
+
+import "github.com/jmoiron/sqlx"
+
+func Loop(ids []int) {
+	q := "SELECT * FROM things WHERE id IN (?) AND a = ?"
+	for i := 0; i < 2; i++ {
+		if i == 0 {
+			q = "SELECT * FROM things WHERE id IN (?)"
+		} else {
+			_, _, _ = sqlx.In(q, ids)
+		}
+	}
+}
+
+func Many(ids []int) {
+	a := "SELECT * FROM things WHERE id IN (?) AND a = ?"
+	b := a; c := b; d := c; e := d; f := e; g := f; h := g; i := h; j := i
+	_, _, _ = sqlx.In(j, ids)
+}
+`)
+	assert.Equal(t, []int{19}, rulestest.ViolationLines(violations))
+}

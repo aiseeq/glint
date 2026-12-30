@@ -86,7 +86,7 @@ func (r *TestLiteralsMatchedInProdRule) AnalyzeGoProject(project *core.GoProject
 				functionInputs = make(map[string]map[string]bool)
 				tests[key] = functionInputs
 			}
-			for name, values := range testClassifierInputs(file.GoAST) {
+			for name, values := range testClassifierInputs(file) {
 				if functionInputs[name] == nil {
 					functionInputs[name] = make(map[string]bool)
 				}
@@ -150,12 +150,12 @@ func (r *TestLiteralsMatchedInProdRule) AnalyzeGoProject(project *core.GoProject
 
 // testClassifierInputs records string values passed to a classifier directly
 // from a test, including values ranged from a literal slice or test table.
-func testClassifierInputs(file *ast.File) map[string]map[string]bool {
+func testClassifierInputs(file *core.FileContext) map[string]map[string]bool {
 	inputs := make(map[string]map[string]bool)
-	for _, decl := range file.Decls {
+	for _, decl := range file.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if ok && fn.Body != nil && isTestFunction(fn.Name.Name) {
-			collectTestFunctionInputs(fn, inputs)
+			collectTestFunctionInputs(helpers.VarsOf{Info: helpers.VarInfo(file), Fn: fn}, fn, inputs)
 		}
 	}
 	return inputs
@@ -164,12 +164,11 @@ func testClassifierInputs(file *ast.File) map[string]map[string]bool {
 type testRangeSource struct {
 	variable *ast.Ident
 	body     *ast.BlockStmt
-	source   *ast.CompositeLit
+	sources  []*ast.CompositeLit // the literals the loop may walk
 }
 
-func collectTestFunctionInputs(fn *ast.FuncDecl, inputs map[string]map[string]bool) {
-	sources := testCompositeSources(fn.Body)
-	ranges := testRangeSources(fn.Body, sources)
+func collectTestFunctionInputs(vars helpers.VarsOf, fn *ast.FuncDecl, inputs map[string]map[string]bool) {
+	ranges := testRangeSources(vars, fn.Body)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
@@ -180,55 +179,28 @@ func collectTestFunctionInputs(fn *ast.FuncDecl, inputs map[string]map[string]bo
 			return true
 		}
 		for _, arg := range call.Args {
-			values := testArgumentLiterals(arg, sourceForTestArgument(arg, ranges))
-			addTestInputValues(inputs, name, values)
-		}
-		return true
-	})
-}
-
-func testCompositeSources(body *ast.BlockStmt) map[string]*ast.CompositeLit {
-	sources := make(map[string]*ast.CompositeLit)
-	ast.Inspect(body, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.ValueSpec:
-			for i, value := range n.Values {
-				if i < len(n.Names) {
-					addCompositeSource(sources, n.Names[i].Name, value)
-				}
+			sources := sourcesForTestArgument(arg, ranges)
+			if len(sources) == 0 {
+				addTestInputValues(inputs, name, testArgumentLiterals(arg, nil))
 			}
-		case *ast.AssignStmt:
-			for i, value := range n.Rhs {
-				if i < len(n.Lhs) {
-					id, ok := ast.Unparen(n.Lhs[i]).(*ast.Ident)
-					if ok {
-						addCompositeSource(sources, id.Name, value)
-					}
-				}
+			for _, source := range sources {
+				addTestInputValues(inputs, name, testArgumentLiterals(arg, map[string]*ast.CompositeLit{testArgumentRangeVariable(arg).Name: source}))
 			}
 		}
 		return true
 	})
-	return sources
 }
 
-func addCompositeSource(sources map[string]*ast.CompositeLit, name string, value ast.Expr) {
-	if lit, ok := ast.Unparen(value).(*ast.CompositeLit); ok {
-		sources[name] = lit
-	}
-}
-
-func testRangeSources(body *ast.BlockStmt, sources map[string]*ast.CompositeLit) []testRangeSource {
+func testRangeSources(vars helpers.VarsOf, body *ast.BlockStmt) []testRangeSource {
 	var ranges []testRangeSource
 	ast.Inspect(body, func(node ast.Node) bool {
 		rangeStmt, ok := node.(*ast.RangeStmt)
 		if !ok {
 			return true
 		}
-		if source := rangeCompositeSource(rangeStmt, sources); source != nil {
-			variable := rangeIterationVariable(rangeStmt)
-			if variable != nil {
-				ranges = append(ranges, testRangeSource{variable: variable, body: rangeStmt.Body, source: source})
+		if variable := rangeIterationVariable(rangeStmt); variable != nil {
+			if literals := patternkit.HeldLiterals(vars, rangeStmt.X); len(literals) > 0 {
+				ranges = append(ranges, testRangeSource{variable: variable, body: rangeStmt.Body, sources: literals})
 			}
 		}
 		return true
@@ -244,18 +216,9 @@ func rangeIterationVariable(rangeStmt *ast.RangeStmt) *ast.Ident {
 	return variable
 }
 
-func rangeCompositeSource(rangeStmt *ast.RangeStmt, sources map[string]*ast.CompositeLit) *ast.CompositeLit {
-	if source, ok := ast.Unparen(rangeStmt.X).(*ast.CompositeLit); ok {
-		return source
-	}
-	id, ok := ast.Unparen(rangeStmt.X).(*ast.Ident)
-	if !ok {
-		return nil
-	}
-	return sources[id.Name]
-}
-
-func sourceForTestArgument(arg ast.Expr, ranges []testRangeSource) map[string]*ast.CompositeLit {
+// sourcesForTestArgument returns the literals the innermost loop around an
+// argument takes it from.
+func sourcesForTestArgument(arg ast.Expr, ranges []testRangeSource) []*ast.CompositeLit {
 	variable := testArgumentRangeVariable(arg)
 	if variable == nil {
 		return nil
@@ -264,7 +227,7 @@ func sourceForTestArgument(arg ast.Expr, ranges []testRangeSource) map[string]*a
 	if selected == nil {
 		return nil
 	}
-	return map[string]*ast.CompositeLit{variable.Name: selected.source}
+	return selected.sources
 }
 
 func testArgumentRangeVariable(arg ast.Expr) *ast.Ident {
@@ -1261,7 +1224,7 @@ func (r *HostSuffixWithoutDotRule) analyze(ctx *core.FileContext, info *types.In
 	if !patternkit.ProductionGoFile(ctx) {
 		return nil
 	}
-	lists := rangedLists(ctx.GoAST, info)
+	lists := rangedLists(ctx, info)
 	var violations []*core.Violation
 	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -1295,61 +1258,65 @@ type rangedList struct {
 }
 
 // rangedLists returns the range loops of the file whose value variable walks
-// a list literal of string constants, written in place or held in a variable
-// of the file.
-func rangedLists(file *ast.File, info *types.Info) []rangedList {
-	literals := make(map[string]*ast.CompositeLit)
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if i < len(node.Values) {
-					if lit, ok := ast.Unparen(node.Values[i]).(*ast.CompositeLit); ok {
-						literals[name.Name] = lit
-					}
-				}
-			}
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if ok && i < len(node.Rhs) {
-					if lit, ok := ast.Unparen(node.Rhs[i]).(*ast.CompositeLit); ok {
-						literals[id.Name] = lit
-					}
+// a list literal of string constants, written in place or held in a variable:
+// a local where the loop reads it, or one the package declares in this file.
+func rangedLists(ctx *core.FileContext, info *types.Info) []rangedList {
+	file, scopes := ctx.GoAST, helpers.VarInfo(ctx)
+	declared := make(map[types.Object]ast.Expr)
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Names) == len(vs.Values) {
+				for i, name := range vs.Names {
+					declared[scopes.Defs[name]] = vs.Values[i]
 				}
 			}
 		}
-		return true
-	})
+	}
 	var lists []rangedList
-	ast.Inspect(file, func(n ast.Node) bool {
-		loop, ok := n.(*ast.RangeStmt)
-		if !ok {
-			return true
-		}
-		value, ok := loop.Value.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		lit, ok := ast.Unparen(loop.X).(*ast.CompositeLit)
-		if id, isIdent := ast.Unparen(loop.X).(*ast.Ident); isIdent {
-			lit, ok = literals[id.Name]
-		}
-		if !ok {
-			return true
-		}
-		list := rangedList{name: value.Name, start: loop.Body.Pos(), end: loop.Body.End()}
-		for _, elt := range lit.Elts {
-			text, ok := patternkit.GoConstantString(elt, info)
+	for _, decl := range file.Decls {
+		vars := helpers.VarsOf{Info: scopes, Fn: decl}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			loop, ok := n.(*ast.RangeStmt)
 			if !ok {
 				return true
 			}
-			list.values = append(list.values, text)
-		}
-		lists = append(lists, list)
-		return true
-	})
+			value, ok := loop.Value.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			walked := loop.X
+			if id, ok := ast.Unparen(walked).(*ast.Ident); ok && declared[scopes.Uses[id]] != nil {
+				walked = declared[scopes.Uses[id]]
+			}
+			list := rangedList{name: value.Name, start: loop.Body.Pos(), end: loop.Body.End()}
+			for _, lit := range patternkit.HeldLiterals(vars, walked) {
+				list.values = append(list.values, constantStrings(lit, info)...)
+			}
+			if len(list.values) > 0 {
+				lists = append(lists, list)
+			}
+			return true
+		})
+	}
 	return lists
+}
+
+// constantStrings returns the elements of a list of string constants, nil of
+// any other list.
+func constantStrings(lit *ast.CompositeLit, info *types.Info) []string {
+	var values []string
+	for _, elt := range lit.Elts {
+		text, ok := patternkit.GoConstantString(elt, info)
+		if !ok {
+			return nil
+		}
+		values = append(values, text)
+	}
+	return values
 }
 
 // missingDot reports a suffix that is a domain and does not start at a dot.

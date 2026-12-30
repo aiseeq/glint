@@ -1,6 +1,7 @@
 package frontendrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -68,4 +69,29 @@ func export(w *csv.Writer, l Line) error {
 `)
 	assert.Equal(t, []string{"report/export.go:15", "report/export.go:20"},
 		patterntest.FoundLines(NewCSVFormulaInjectionRule().AnalyzeFile(file)))
+}
+
+// A row counts by what its variable holds at the write.
+func TestCSVFormulaInjectionGo_RowHeldAtWrite(t *testing.T) {
+	const src = `package report
+
+import "encoding/csv"
+
+type Line struct{ AccountName string }
+
+func cell(v string) string { return v }
+
+func export(w *csv.Writer, l Line) error {
+	row := []string{l.AccountName}
+	BODY
+	return w.Write(row)
+}
+`
+	for body, want := range map[string][]int{
+		"":                                    {10},
+		`row = append(row, "x")`:              {10},
+		"row = []string{cell(l.AccountName)}": nil,
+	} {
+		assert.Equal(t, want, rulestest.SourceFileRuleLines(t, NewCSVFormulaInjectionRule(), "report/export.go", strings.Replace(src, "BODY", body, 1)), body)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -189,4 +190,26 @@ func (r *Repo) Expire(ctx context.Context, id int64) error {
 `,
 	})
 	assert.Equal(t, []string{"store/repo.go:13"}, got)
+}
+
+func TestSQLColumnWidth_QueryBothBranchesReplace(t *testing.T) {
+	const src = `package store
+
+import (
+	"context"
+
+	"example.com/rulestest/db"
+)
+
+func F(pool *db.Pool, ctx context.Context, first bool) {
+	q := "UPDATE orders SET error_code = $1"
+	if first {
+		q = "UPDATE orders SET error_message = $1"
+	} ELSE
+	pool.Exec(ctx, q, "expired before delivery window")
+}
+`
+	replaced := strings.Replace(src, "ELSE", `else { q = "UPDATE orders SET error_message = $1 WHERE id = 1" }`, 1)
+	assert.Empty(t, columnWidthFindings(t, map[string]string{"store/repo.go": replaced}))
+	assert.Len(t, columnWidthFindings(t, map[string]string{"store/repo.go": strings.Replace(src, " ELSE", "", 1)}), 1)
 }

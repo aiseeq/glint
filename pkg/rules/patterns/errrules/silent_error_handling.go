@@ -643,13 +643,12 @@ func debugOnlyLostValue(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.
 		return false
 	}
 	errName := patternkit.ErrNilCheckName(ifStmt.Cond)
-	_, targets := errSource(ctx, body, ifStmt, errName)
-	for _, lhs := range targets {
-		if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" && id.Name != errName {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(errOrigins(ctx, body, ifStmt, errName), func(origin errOrigin) bool {
+		return slices.ContainsFunc(origin.targets, func(lhs ast.Expr) bool {
+			id, ok := lhs.(*ast.Ident)
+			return ok && id.Name != "_" && id.Name != errName
+		})
+	})
 }
 
 // errorTextResult returns the index of a string result named as an error
@@ -703,8 +702,12 @@ func numericNameFilter(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.I
 	if branch, ok := ifStmt.Body.List[0].(*ast.BranchStmt); !ok || branch.Tok != token.CONTINUE || branch.Label != nil {
 		return false
 	}
-	call := errSourceExpr(ctx, body, ifStmt, patternkit.ErrNilCheckName(ifStmt.Cond))
-	if call == nil || len(call.Args) == 0 {
+	return everyOrigin(errOrigins(ctx, body, ifStmt, patternkit.ErrNilCheckName(ifStmt.Cond)), parsesEntryName)
+}
+
+// parsesEntryName reports strconv.Atoi(d.Name()) and its like.
+func parsesEntryName(call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
 		return false
 	}
 	if !patternkit.IsSelectorCall(call, "strconv", "Atoi") && !patternkit.IsSelectorCall(call, "strconv", "ParseInt") && !patternkit.IsSelectorCall(call, "strconv", "ParseUint") {

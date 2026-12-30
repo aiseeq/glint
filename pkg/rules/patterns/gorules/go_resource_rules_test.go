@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -511,4 +512,45 @@ func SaveDeclared(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 `)
+}
+
+// One temp file is one name, whichever variable or statement gives it.
+func TestFixedTempNameRenamed_ByName(t *testing.T) {
+	const src = `package p
+
+import "os"
+
+func F(dst string, data []byte) error {
+	BODY
+}
+`
+	for body, want := range map[string]int{
+		`a, b := dst+".tmp", dst+".part"; os.WriteFile(a, data, 0o600); return os.Rename(b, dst)`:     0,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); a = dst + ".tmp"; return os.Rename(a, dst)`: 1,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); return os.Rename(dst+".tmp", dst)`:          1,
+	} {
+		assert.Len(t, rulestest.ProjectRulePlaces(t, NewFixedTempNameRenamedRule(), map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
+	}
+}
+
+func TestStringTruncationSplitsRune_CleanedInBothBranches(t *testing.T) {
+	const src = `package p
+
+import "regexp"
+
+var filter = regexp.MustCompile("[^a-z]+")
+
+func Title(s string, strict bool) string {
+	title := s
+	if strict {
+		title = filter.ReplaceAllString(s, "")
+	} ELSE
+	if len(title) > 50 {
+		return title[:50]
+	}
+	return title
+}
+`
+	assert.Empty(t, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "ELSE", `else { title = filter.ReplaceAllString(s, "-") }`, 1)))
+	assert.Equal(t, []int{13}, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "ELSE", "", 1)))
 }

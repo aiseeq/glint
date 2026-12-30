@@ -1,6 +1,7 @@
 package security
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,4 +99,20 @@ func fixed(w http.ResponseWriter, site string) {
 }
 `
 	assert.Equal(t, []int{10}, ruleLines(t, NewCORSCredentialsRule(), code))
+}
+
+func TestCORSCredentials_OriginReplaced(t *testing.T) {
+	const src = `package middleware
+
+import "net/http"
+
+func handle(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	BODY
+	w.Header().Set("Access-Control-Allow-Credentials", "true")
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+}
+`
+	assert.Equal(t, []int{9}, ruleLines(t, NewCORSCredentialsRule(), strings.Replace(src, "BODY", "", 1)))
+	assert.Empty(t, ruleLines(t, NewCORSCredentialsRule(), strings.Replace(src, "BODY", `origin = "https://app.example.com"`, 1)))
 }

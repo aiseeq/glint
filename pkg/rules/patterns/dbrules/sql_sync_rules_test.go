@@ -3,6 +3,7 @@ package dbrules
 import (
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -686,4 +687,28 @@ func (r *Repo) ListRecent(ctx context.Context, limit int) error {
 }
 `)
 	assert.Equal(t, []int{16}, sqlRuleLines(t, NewPendingPageSkipsStayAtHeadRule(), ctx))
+}
+
+// The loop skips what its variable holds there.
+func TestPendingPageSkipsStayAtHead_ItemsReplaced(t *testing.T) {
+	const src = `package work
+
+type Repo interface{ GetUnmatched(limit int) ([]string, error) }
+
+func Link(repo Repo, given []string, link func(string) bool) int {
+	items, _ := repo.GetUnmatched(10)
+	BODY
+	skipped := 0
+	for _, item := range items {
+		if !link(item) {
+			skipped++
+		}
+	}
+	return skipped
+}
+`
+	for body, want := range map[string][]int{"": {6}, "items = given": nil, "if len(given) > 0 { items = given }": {6}} {
+		file := rulestest.GoFile(t, "work/link.go", strings.Replace(src, "BODY", body, 1))
+		assert.Equal(t, want, sqlRuleLines(t, NewPendingPageSkipsStayAtHeadRule(), file), body)
+	}
 }

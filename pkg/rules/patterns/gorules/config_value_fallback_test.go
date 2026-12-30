@@ -2,6 +2,7 @@ package gorules
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -336,4 +337,24 @@ func (t *Task) SummaryText() string {
 
 	require.Len(t, violations, 1)
 	assert.Contains(t, violations[0].Message, "t.Summary falls back to")
+}
+
+// A variable stands for the field it holds at the test.
+func TestConfigValueFallback_VariableReplaced(t *testing.T) {
+	const src = `package service
+
+import "example.com/rulestest/config"
+
+func Days(cfg *config.Config, asked int) int {
+	days := cfg.Report.WindowDays
+	BODY
+	if days == 0 {
+		days = 14
+	}
+	return days
+}
+`
+	for body, want := range map[string]int{"": 1, "days = asked": 0, "if asked > 0 { days = asked }": 1} {
+		assert.Len(t, runConfigValueFallbackRule(t, strings.Replace(src, "BODY", body, 1)), want, body)
+	}
 }

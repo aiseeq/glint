@@ -3,6 +3,7 @@ package concurrencyrules
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -125,9 +126,34 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 	if !ok || variable.Pkg() == nil || variable.Parent() == variable.Pkg().Scope() {
 		return false
 	}
-	return helpers.ReachingDefinitionsOf(info, fnBody, ident).Always(func(def helpers.Definition) bool {
+	return !filledInLoop(info, fnBody, variable) && helpers.ReachingDefinitionsOf(info, fnBody, ident).Always(func(def helpers.Definition) bool {
 		_, literal := ast.Unparen(def.Value()).(*ast.CompositeLit)
 		return literal
+	})
+}
+
+// filledInLoop reports a map a loop adds entries to: how many there are is up
+// to the loop, not to the literal the map began as.
+func filledInLoop(info *types.Info, fnBody *ast.BlockStmt, variable *types.Var) bool {
+	if _, ok := variable.Type().Underlying().(*types.Map); !ok {
+		return false
+	}
+	fills := func(body *ast.BlockStmt) bool {
+		return helpers.ContainsNode[*ast.AssignStmt](body, func(assign *ast.AssignStmt) bool {
+			return slices.ContainsFunc(assign.Lhs, func(lhs ast.Expr) bool {
+				entry, ok := ast.Unparen(lhs).(*ast.IndexExpr)
+				return ok && patternkit.IsIdentOf(info, entry.X, variable)
+			})
+		})
+	}
+	return helpers.ContainsNode[ast.Node](fnBody, func(n ast.Node) bool {
+		switch loop := n.(type) {
+		case *ast.ForStmt:
+			return fills(loop.Body)
+		case *ast.RangeStmt:
+			return fills(loop.Body)
+		}
+		return false
 	})
 }
 

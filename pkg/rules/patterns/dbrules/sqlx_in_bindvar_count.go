@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,7 +58,7 @@ func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			if !ok || fn.Name() != "In" || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.SqlxPath {
 				return true
 			}
-			text, ok := query.text(call.Args[0], 0)
+			text, ok := query.text(call.Args[0], nil)
 			if !ok {
 				return true
 			}
@@ -87,12 +88,10 @@ type staticQuery struct {
 	decl ast.Decl // the declaration the query is read in
 }
 
-// maxQueryHops bounds how many variables a query is followed through.
-const maxQueryHops = 8
-
 // text returns the text of a string made of literals, constants and variables
-// that can hold only one such string where they are read.
-func (q staticQuery) text(expr ast.Expr, hops int) (string, bool) {
+// that can hold only one such string where they are read. seen holds the
+// variables followed to expr.
+func (q staticQuery) text(expr ast.Expr, seen []*ast.Ident) (string, bool) {
 	expr = ast.Unparen(expr)
 	if tv, ok := q.info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 		return constant.StringVal(tv.Value), true
@@ -100,13 +99,13 @@ func (q staticQuery) text(expr ast.Expr, hops int) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BinaryExpr:
 		if e.Op == token.ADD {
-			left, lok := q.text(e.X, hops)
-			right, rok := q.text(e.Y, hops)
+			left, lok := q.text(e.X, seen)
+			right, rok := q.text(e.Y, seen)
 			return left + right, lok && rok
 		}
 	case *ast.Ident:
 		v, ok := q.info.Uses[e].(*types.Var)
-		if !ok || !isStringType(v.Type()) || hops == maxQueryHops {
+		if !ok || !isStringType(v.Type()) || slices.Contains(seen, e) {
 			return "", false
 		}
 		value := helpers.ReachingDefinitionsOf(q.info, q.decl, e).Sole()
@@ -114,7 +113,7 @@ func (q staticQuery) text(expr ast.Expr, hops int) (string, bool) {
 			value = q.packageValue(v)
 		}
 		if value != nil {
-			return q.text(value, hops+1)
+			return q.text(value, append(seen, e))
 		}
 	}
 	return "", false

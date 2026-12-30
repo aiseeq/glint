@@ -201,3 +201,24 @@ func clamped(f Filter) int {
 `
 	assert.Equal(t, []int{12, 20}, ruleLines(t, NewPaginationLimitUncappedRule(), code))
 }
+
+// A value is told by the way the code runs: a write of the last iteration in
+// another branch reaches the read, one both branches replace does not.
+func TestPaginationLimitUncapped_ByControlFlow(t *testing.T) {
+	const head = "package p\nimport (\"net/http\"; \"strconv\")\nfunc page(req *http.Request) int {\n"
+	assert.Empty(t, ruleLines(t, NewPaginationLimitUncappedRule(), head+`raw := req.FormValue("limit")
+if raw == "" { raw = "20" } else { raw = "50" }
+limit, _ := strconv.Atoi(raw)
+return limit
+}`))
+	assert.Equal(t, []int{8}, ruleLines(t, NewPaginationLimitUncappedRule(), head+`raw := "20"
+for i := 0; i < 2; i++ {
+	if i == 0 { raw = req.FormValue("limit")
+	} else {
+		limit, _ := strconv.Atoi(raw)
+		return limit
+	}
+}
+return 0
+}`))
+}

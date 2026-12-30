@@ -1472,10 +1472,8 @@ func goSettingKeyValue(expr *ast.KeyValueExpr, line int, out map[int]string) {
 	case *ast.Ident:
 		key = value.Name
 	case *ast.BasicLit:
-		if value.Kind == token.STRING {
-			if unquoted, err := strconv.Unquote(value.Value); err == nil {
-				key = unquoted
-			}
+		if unquoted, ok := helpers.StringLiteral(value); ok {
+			key = unquoted
 		}
 	}
 	if strings.Contains(strings.ToLower(key), "effort") {

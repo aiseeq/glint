@@ -61,7 +61,9 @@ var keySetWord = regexp.MustCompile(`(?i)^kid$|jwks|keyset`)
 type jwtParse struct {
 	call    *ast.CallExpr
 	keyfunc ast.Expr
-	options []ast.Expr
+	// options holds what the parse and its parser are given, one list for each
+	// parser the variable may hold.
+	options [][]ast.Expr
 }
 
 // AnalyzeFile reports the JWT parses of a Go file that leave a check out.
@@ -85,7 +87,7 @@ func (r *JWTParseValidationRule) AnalyzeFile(ctx *core.FileContext) []*core.Viol
 	lr := newLineReporter(ctx, r.BaseRule)
 	report := lr.report
 	for _, fn := range funcs {
-		for _, parse := range jwtParses(fn.Body, pkg) {
+		for _, parse := range jwtParses(helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}, fn.Body, pkg) {
 			if !hasOption(parse.options, "WithValidMethods", "ValidMethods") && !keyfuncChecksMethod(parse.keyfunc, funcs) {
 				report(parse.call, "The key function returns the key without checking the algorithm — the token chooses how it is verified",
 					"Pass jwt.WithValidMethods([]string{...}) or check token.Method in the key function",
@@ -125,9 +127,8 @@ func jwtPackageName(file *ast.File) string {
 // jwtParses returns the Parse and ParseWithClaims calls of a body, of the
 // package or of a parser the body builds, with the options they carry. A
 // parser the body did not build carries options the rule cannot see.
-func jwtParses(body *ast.BlockStmt, pkg string) []jwtParse {
-	parsers := make(map[string][]ast.Expr)
-	parserOptions := func(expr ast.Expr) ([]ast.Expr, bool) {
+func jwtParses(vars helpers.VarsOf, body *ast.BlockStmt, pkg string) []jwtParse {
+	builtOptions := func(expr ast.Expr) ([]ast.Expr, bool) {
 		switch e := ast.Unparen(expr).(type) {
 		case *ast.CallExpr:
 			switch helpers.ExprText(e.Fun) {
@@ -140,17 +141,22 @@ func jwtParses(body *ast.BlockStmt, pkg string) []jwtParse {
 			if lit, ok := e.X.(*ast.CompositeLit); ok && e.Op == token.AND && helpers.ExprText(lit.Type) == pkg+".Parser" {
 				return lit.Elts, true
 			}
-		case *ast.Ident:
-			options, ok := parsers[e.Name]
-			return options, ok
 		}
 		return nil, false
 	}
-	assignedValues(body, func(name *ast.Ident, value ast.Expr) {
-		if options, ok := parserOptions(value); ok {
-			parsers[name.Name] = options
+	parserOptions := func(expr ast.Expr) [][]ast.Expr {
+		parsers := []ast.Expr{expr}
+		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			parsers = vars.Of(ident).Values()
 		}
-	})
+		var lists [][]ast.Expr
+		for _, parser := range parsers {
+			if options, ok := builtOptions(parser); ok {
+				lists = append(lists, options)
+			}
+		}
+		return lists
+	}
 	var parses []jwtParse
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -165,13 +171,14 @@ func jwtParses(body *ast.BlockStmt, pkg string) []jwtParse {
 		if index == 0 || len(call.Args) <= index {
 			return true
 		}
-		options := call.Args[index+1:]
+		options := [][]ast.Expr{nil}
 		if ident, ok := sel.X.(*ast.Ident); !ok || ident.Name != pkg {
-			parserOpts, ok := parserOptions(sel.X)
-			if !ok {
+			if options = parserOptions(sel.X); len(options) == 0 {
 				return true
 			}
-			options = append(slices.Clone(parserOpts), options...)
+		}
+		for i := range options {
+			options[i] = slices.Concat(options[i], call.Args[index+1:])
 		}
 		parses = append(parses, jwtParse{call: call, keyfunc: call.Args[index], options: options})
 		return true
@@ -180,8 +187,12 @@ func jwtParses(body *ast.BlockStmt, pkg string) []jwtParse {
 }
 
 // hasOption reports an option call (jwt.WithValidMethods(...)) or a parser
-// field (ValidMethods: ...) among the options.
-func hasOption(options []ast.Expr, names ...string) bool {
+// field (ValidMethods: ...) among the options of every parser the parse may use.
+func hasOption(lists [][]ast.Expr, names ...string) bool {
+	return !slices.ContainsFunc(lists, func(options []ast.Expr) bool { return !listsOption(options, names) })
+}
+
+func listsOption(options []ast.Expr, names []string) bool {
 	for _, option := range options {
 		var name string
 		switch o := ast.Unparen(option).(type) {

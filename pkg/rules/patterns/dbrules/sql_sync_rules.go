@@ -637,7 +637,7 @@ func (r *PendingPageSkipsStayAtHeadRule) AnalyzeFile(ctx *core.FileContext) []*c
 		if !ok || fn.Body == nil {
 			continue
 		}
-		for _, read := range skippedPendingReads(fn.Body, funcs) {
+		for _, read := range skippedPendingReads(ctx, fn, funcs) {
 			line := ctx.LineFor(read.call)
 			if ctx.IsSuppressed(line, r.Name()) {
 				continue
@@ -747,35 +747,22 @@ const (
 // limit and with no page position, whose items a range loop counts as
 // skipped or stops at on a failure - in body, or in a function of the file
 // the items are handed to.
-func skippedPendingReads(body *ast.BlockStmt, funcs map[string]*ast.FuncDecl) []pendingRead {
-	reads := make(map[string]*ast.CallExpr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-			return true
-		}
-		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || !pendingQueueRead.MatchString(sel.Sel.Name) || movesPastSeen(call) {
-			return true
-		}
-		if id, ok := assign.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
-			reads[id.Name] = call
-		}
-		return true
-	})
+func skippedPendingReads(ctx *core.FileContext, fn *ast.FuncDecl, funcs map[string]*ast.FuncDecl) []pendingRead {
+	if !helpers.ContainsNode[*ast.CallExpr](fn.Body, pendingQueueCall) {
+		return nil
+	}
+	vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
 	var found []pendingRead
 	seen := make(map[*ast.CallExpr]bool)
-	report := func(items string, outcome failedItemOutcome) {
-		if read := reads[items]; read != nil && !seen[read] {
-			seen[read] = true
-			found = append(found, pendingRead{call: read, outcome: outcome})
+	report := func(items *ast.Ident, outcome failedItemOutcome) {
+		for _, origin := range vars.Of(items).Origins() {
+			if read, ok := ast.Unparen(origin).(*ast.CallExpr); ok && pendingQueueCall(read) && !seen[read] {
+				seen[read] = true
+				found = append(found, pendingRead{call: read, outcome: outcome})
+			}
 		}
 	}
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.RangeStmt:
 			id, ok := ast.Unparen(node.X).(*ast.Ident)
@@ -783,9 +770,9 @@ func skippedPendingReads(body *ast.BlockStmt, funcs map[string]*ast.FuncDecl) []
 				break
 			}
 			if countsSkipped(node.Body) {
-				report(id.Name, itemSkipped)
+				report(id, itemSkipped)
 			} else if outcome, ok := leavesFailedItem(node); ok {
-				report(id.Name, outcome)
+				report(id, outcome)
 			}
 		case *ast.CallExpr:
 			callee, ok := node.Fun.(*ast.Ident)
@@ -793,8 +780,8 @@ func skippedPendingReads(body *ast.BlockStmt, funcs map[string]*ast.FuncDecl) []
 				return true
 			}
 			for i, arg := range node.Args {
-				if id, ok := ast.Unparen(arg).(*ast.Ident); ok && reads[id.Name] != nil && skipsParam(funcs[callee.Name], i) {
-					report(id.Name, itemSkipped)
+				if id, ok := ast.Unparen(arg).(*ast.Ident); ok && skipsParam(funcs[callee.Name], i) {
+					report(id, itemSkipped)
 				}
 			}
 		}
@@ -802,6 +789,12 @@ func skippedPendingReads(body *ast.BlockStmt, funcs map[string]*ast.FuncDecl) []
 	})
 	sort.Slice(found, func(i, j int) bool { return found[i].call.Pos() < found[j].call.Pos() })
 	return found
+}
+
+// pendingQueueCall reports a read of a pending queue with no page position.
+func pendingQueueCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && pendingQueueRead.MatchString(sel.Sel.Name) && !movesPastSeen(call)
 }
 
 // leavesFailedItem reports a loop that, on the failure of a call handed its

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -40,7 +41,7 @@ func (r *CSVFormulaInjectionRule) analyzeGo(ctx *core.FileContext) []*core.Viola
 		if !ok || fn.Body == nil {
 			continue
 		}
-		for _, lit := range patternkit.RawRows(fn, sources[fn.Name.Name]) {
+		for _, lit := range patternkit.RawRows(helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}, fn.Body, sources[fn.Name.Name]) {
 			for _, row := range patternkit.CsvRows(lit) {
 				report(row)
 			}

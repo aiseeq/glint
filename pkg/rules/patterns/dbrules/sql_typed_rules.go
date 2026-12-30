@@ -183,12 +183,10 @@ func NewUpsertAffectedCountedAsInsertedRule() *patternkit.TypedFuncRule {
 			if !ok {
 				return true
 			}
-			exec := execOf(scope.Info, fn, result)
-			if exec == nil {
-				return true
-			}
-			query := queryArgument(scope.Info, exec)
-			if query == nil || !upsertAny(queryTexts(scope, fn, query)) {
+			if !slices.ContainsFunc(execsOf(scope.Info, fn, result), func(exec *ast.CallExpr) bool {
+				query := queryArgument(scope.Info, exec)
+				return query != nil && upsertAny(queryTexts(scope, fn, query))
+			}) {
 				return true
 			}
 			count, ok := assign.Lhs[0].(*ast.Ident)
@@ -205,19 +203,20 @@ func NewUpsertAffectedCountedAsInsertedRule() *patternkit.TypedFuncRule {
 	return r
 }
 
-// execOf returns the Exec call (Exec, ExecContext, NamedExec,
+// execsOf returns the Exec calls (Exec, ExecContext, NamedExec,
 // NamedExecContext) whose result the variable may hold.
-func execOf(info *types.Info, fn *ast.FuncDecl, result *ast.Ident) *ast.CallExpr {
+func execsOf(info *types.Info, fn *ast.FuncDecl, result *ast.Ident) []*ast.CallExpr {
+	var execs []*ast.CallExpr
 	for _, origin := range helpers.ReachingDefinitionsOf(info, fn, result).Origins() {
 		call, ok := ast.Unparen(origin).(*ast.CallExpr)
 		if !ok {
 			continue
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && strings.Contains(sel.Sel.Name, "Exec") {
-			return call
+			execs = append(execs, call)
 		}
 	}
-	return nil
+	return execs
 }
 
 // countedAsInserted reports the affected count added to a counter of

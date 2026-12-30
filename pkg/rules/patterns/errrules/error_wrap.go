@@ -94,24 +94,8 @@ func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info
 		return nil
 	}
 
-	// Delegating to the same method on an embedded type is a pass
-	// through, not a lost context: the caller of this method adds the
-	// context, and wrapping here would duplicate it.
-	call := errSourceExpr(ctx, fn.Body, ifStmt, errName)
-	if callee := helpers.CalleeName(call); callee != "" && callee == fn.Name.Name {
-		return nil
-	}
-	// Closure-runners (RunInTx-style calls taking a func literal) and
-	// caller-supplied callback parameters are transparent pass-throughs:
-	// context is added inside the closure/callback, and wrapping outside
-	// would prefix every propagated error and obscure sentinel errors.
-	if isClosureRunnerCall(call) || callsCallbackParam(call, fn, info) {
-		return nil
-	}
-	// Only an error from foreign code lacks context: a function of the
-	// project is checked by this rule where its own errors arise.
-	origin, crosses := errorFromForeignCode(ctx, info, own, call)
-	if !crosses || returnsToCallingPackage(info, fn, call) {
+	origin := foreignOrigin(info, own, fn, ctx, errOrigins(ctx, fn.Body, ifStmt, errName))
+	if origin == "" {
 		return nil
 	}
 
@@ -134,6 +118,33 @@ func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info
 		violations = append(violations, v)
 	}
 	return violations
+}
+
+// foreignOrigin returns the name of the first call that gives the error with no
+// context of its own, "" where there is none.
+func foreignOrigin(info *types.Info, own projectCode, fn *ast.FuncDecl, ctx *core.FileContext, origins []errOrigin) string {
+	for _, from := range origins {
+		call := from.call
+		// Delegating to the same method on an embedded type is a pass
+		// through, not a lost context: the caller of this method adds the
+		// context, and wrapping here would duplicate it.
+		if helpers.CalleeName(call) == fn.Name.Name {
+			continue
+		}
+		// Closure-runners (RunInTx-style calls taking a func literal) and
+		// caller-supplied callback parameters are transparent pass-throughs:
+		// context is added inside the closure/callback, and wrapping outside
+		// would prefix every propagated error and obscure sentinel errors.
+		if isClosureRunnerCall(call) || callsCallbackParam(call, fn, info) {
+			continue
+		}
+		// Only an error from foreign code lacks context: a function of the
+		// project is checked by this rule where its own errors arise.
+		if origin, crosses := errorFromForeignCode(ctx, info, own, call); crosses && !returnsToCallingPackage(info, fn, call) {
+			return origin
+		}
+	}
+	return ""
 }
 
 // reassignsName reports whether any of the statements, nested blocks included

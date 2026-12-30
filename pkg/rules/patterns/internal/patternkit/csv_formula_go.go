@@ -3,6 +3,9 @@ package patternkit
 import (
 	"go/ast"
 	"regexp"
+	"slices"
+
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // CsvTextField names a field that holds free text someone typed: a name, a
@@ -42,15 +45,11 @@ func csvWriteArg(n ast.Node) ast.Expr {
 // RawRows returns the row literals of a function that reach a csv write as
 // they are: passed to it, through a variable passed to it, or returned by a
 // function whose result is written.
-func RawRows(fn *ast.FuncDecl, source bool) []*ast.CompositeLit {
-	written := make(map[string]bool)
+func RawRows(vars helpers.VarsOf, body *ast.BlockStmt, source bool) []*ast.CompositeLit {
 	var rows []*ast.CompositeLit
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		switch arg := csvWriteArg(n).(type) {
-		case *ast.Ident:
-			written[arg.Name] = true
-		case *ast.CompositeLit:
-			rows = append(rows, arg)
+	ast.Inspect(body, func(n ast.Node) bool {
+		if arg := csvWriteArg(n); arg != nil {
+			rows = append(rows, HeldLiterals(vars, arg)...)
 		}
 		if ret, ok := n.(*ast.ReturnStmt); ok && source {
 			for _, result := range ret.Results {
@@ -61,21 +60,34 @@ func RawRows(fn *ast.FuncDecl, source bool) []*ast.CompositeLit {
 		}
 		return true
 	})
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != len(assign.Rhs) {
-			return true
-		}
-		for i, lhs := range assign.Lhs {
-			id, isIdent := lhs.(*ast.Ident)
-			lit, isLit := ast.Unparen(assign.Rhs[i]).(*ast.CompositeLit)
-			if isIdent && isLit && written[id.Name] {
-				rows = append(rows, lit)
+	return rows
+}
+
+// HeldLiterals returns the composite literals an expression may be, or be made
+// from by appending: the literal itself, or those a variable may hold where it
+// is read.
+func HeldLiterals(vars helpers.VarsOf, expr ast.Expr) []*ast.CompositeLit {
+	var literals []*ast.CompositeLit
+	values := vars.Once()
+	var add func(ast.Expr)
+	add = func(expr ast.Expr) {
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.CompositeLit:
+			if !slices.Contains(literals, e) {
+				literals = append(literals, e)
+			}
+		case *ast.Ident:
+			for _, value := range values(e) {
+				add(value)
+			}
+		case *ast.CallExpr:
+			if helpers.IsIdentNamed(e.Fun, "append") && len(e.Args) > 0 {
+				add(e.Args[0])
 			}
 		}
-		return true
-	})
-	return rows
+	}
+	add(expr)
+	return literals
 }
 
 // CsvRows returns the rows of a []string or [][]string literal.

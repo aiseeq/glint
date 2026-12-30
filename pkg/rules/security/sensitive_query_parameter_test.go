@@ -159,3 +159,14 @@ func TestSensitiveQueryParameterSearchParamsVariable(t *testing.T) {
 	}
 	assert.Equal(t, []int{4}, lines)
 }
+
+func TestSensitiveQueryParameter_ValueWrittenAfterRedirect(t *testing.T) {
+	const head = "package p\nimport (\"net/http\"; \"net/url\")\nfunc f(w http.ResponseWriter, r *http.Request) {\ndst := \"/home\"\n"
+	assert.Empty(t, ruleLines(t, NewSensitiveQueryParameterRule(), head+`http.Redirect(w, r, dst, 302)
+dst = url.Values{"token": {"demo"}}.Encode()
+_ = dst
+}`))
+	assert.Equal(t, []int{5}, ruleLines(t, NewSensitiveQueryParameterRule(), head+`dst = url.Values{"token": {"demo"}}.Encode()
+http.Redirect(w, r, dst, 302)
+}`))
+}

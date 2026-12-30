@@ -288,6 +288,9 @@ func (a *deepEqualFlow) inspectValueSpec(value *ast.ValueSpec, paths []deepEqual
 	a.assign(lhs, value.Values, paths)
 }
 
+// copyAssignedClosure gives a variable the closure another one holds, as the
+// walk over the paths comes to the assignment. The walk keeps each path with its
+// conditions and copies, which helpers.ReachingDefinitions does not tell.
 func (a *deepEqualFlow) copyAssignedClosure(target types.Object, expr ast.Expr) {
 	source, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {

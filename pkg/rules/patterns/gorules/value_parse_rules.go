@@ -125,7 +125,7 @@ func NewDecimalInputSeparatorNormalizedByReplaceRule() *patternkit.TypedFuncRule
 				return ok && removesSeparator(scope.Info, call)
 			})
 			replace, ok := hit.(*ast.CallExpr)
-			if !ok || reported[hit] || scrapedText(scope.Info, assigned, replace.Args[0]) {
+			if !ok || reported[hit] || scrapedText(scope.Info, assigned, replace.Args[0], 2) {
 				continue
 			}
 			reported[hit] = true
@@ -153,17 +153,23 @@ func removesSeparator(info *types.Info, call *ast.CallExpr) bool {
 	return ok && replacement == ""
 }
 
-// scrapedText reports text taken out of a page by a regular expression: a
-// machine-rendered number in the one notation of its source, not typed input.
-func scrapedText(info *types.Info, assigned helpers.VarsOf, expr ast.Expr) bool {
-	return findInFlow(assigned, expr, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return false
+// scrapedText reports text taken out of a page by a regular expression,
+// whichever path is taken: a machine-rendered number in the one notation of its
+// source, not typed input.
+func scrapedText(info *types.Info, assigned helpers.VarsOf, expr ast.Expr, depth int) bool {
+	return helpers.ContainsNode[ast.Expr](expr, func(part ast.Expr) bool {
+		switch node := part.(type) {
+		case *ast.CallExpr:
+			fn := patternkit.StaticFunc(info, node)
+			return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "regexp" && strings.HasPrefix(fn.Name(), "Find")
+		case *ast.Ident:
+			return depth > 0 && assigned.Of(node).Always(func(def helpers.Definition) bool {
+				source := def.Source()
+				return source != nil && scrapedText(info, assigned, source, depth-1)
+			})
 		}
-		fn := patternkit.StaticFunc(info, call)
-		return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "regexp" && strings.HasPrefix(fn.Name(), "Find")
-	}) != nil
+		return false
+	})
 }
 
 // NewParseTruncatesInputAtSeparatorRule creates

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -75,27 +76,22 @@ func (r *CORSCredentialsRule) AnalyzeFile(ctx *core.FileContext) []*core.Violati
 					"Drop the wildcard entry; allow only listed origins when credentials are on", "wildcard_allowlist_entry")
 			}
 		}
-		r.checkAllowOrigin(fn.Body, report)
+		r.checkAllowOrigin(helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}, fn.Body, report)
 	}
 	return lr.violations
 }
 
-func (r *CORSCredentialsRule) checkAllowOrigin(body *ast.BlockStmt, report func(ast.Node, string, string, string)) {
+func (r *CORSCredentialsRule) checkAllowOrigin(vars helpers.VarsOf, body *ast.BlockStmt, report func(ast.Node, string, string, string)) {
 	parents := helpers.ParentMap(body)
-	origins := make(map[string]bool)
-	assignedValues(body, func(name *ast.Ident, value ast.Expr) {
-		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && strings.EqualFold(headerGet(call), "Origin") {
-			origins[name.Name] = true
-		}
-	})
 	isOrigin := func(expr ast.Expr) bool {
-		switch e := ast.Unparen(expr).(type) {
-		case *ast.CallExpr:
-			return strings.EqualFold(headerGet(e), "Origin")
-		case *ast.Ident:
-			return origins[e.Name]
+		values := []ast.Expr{expr}
+		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			values = vars.Of(ident).Values()
 		}
-		return false
+		return slices.ContainsFunc(values, func(value ast.Expr) bool {
+			call, ok := ast.Unparen(value).(*ast.CallExpr)
+			return ok && strings.EqualFold(headerGet(call), "Origin")
+		})
 	}
 	credentials := setsHeader(body, "Access-Control-Allow-Credentials", "true")
 	vary := setsHeader(body, "Vary", "Origin")

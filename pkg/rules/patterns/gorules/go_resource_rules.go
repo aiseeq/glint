@@ -638,8 +638,7 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		return nil
 	}
 	vars := helpers.VarsOf{Info: info, Fn: fn}
-	inline := make(map[string]ast.Node) // the names written inline, by their text
-	written := make(map[ast.Node]bool)
+	written := make(map[string]ast.Node) // the paths written and not yet renamed
 	var found []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -650,13 +649,14 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		if !writes && !patternkit.CalleeIn(call, info, "os", "Rename") {
 			return true
 		}
-		for _, site := range tempSites(call, vars, inline) {
+		for _, path := range tempPaths(call, vars) {
+			site, known := written[path.text]
 			switch {
-			case writes:
-				written[site] = true
-			case written[site]:
+			case writes && !known:
+				written[path.text] = path.site
+			case !writes && known:
 				found = append(found, patternkit.FuncFinding{Node: site, Message: "The temp file is the target's name with a fixed suffix — two writers of one target truncate each other's temp file, and one renames a half-written file into place"})
-				written[site] = false
+				delete(written, path.text)
 			}
 		}
 		return true
@@ -664,28 +664,31 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 	return found
 }
 
-// tempSites returns where the temp path a call is given first gets its fixed
-// name: the assignments of the variable that may reach the call, or the first
-// inline call with the same text.
-func tempSites(call *ast.CallExpr, vars helpers.VarsOf, inline map[string]ast.Node) []ast.Node {
+// tempPath is a temp file name with a fixed suffix.
+type tempPath struct {
+	// text is the expression that gives the name: it tells one file from
+	// another, whichever variable holds it.
+	text string
+	site ast.Node // where the name is given
+}
+
+// tempPaths returns the fixed names a call may be given: those the variable may
+// hold at the call, or the one written inline.
+func tempPaths(call *ast.CallExpr, vars helpers.VarsOf) []tempPath {
 	path := ast.Unparen(call.Args[0])
 	if ident, ok := path.(*ast.Ident); ok {
-		var sites []ast.Node
+		var paths []tempPath
 		for _, def := range vars.Of(ident).List {
 			if value := def.Value(); value != nil && fixedTempName(value, vars.Info) {
-				sites = append(sites, def.Node)
+				paths = append(paths, tempPath{text: types.ExprString(value), site: def.Node})
 			}
 		}
-		return sites
+		return paths
 	}
 	if !fixedTempName(path, vars.Info) {
 		return nil
 	}
-	text := types.ExprString(path)
-	if inline[text] == nil {
-		inline[text] = call
-	}
-	return []ast.Node{inline[text]}
+	return []tempPath{{text: types.ExprString(path), site: call}}
 }
 
 // fixedTempName reports a name made of another name and a constant temp

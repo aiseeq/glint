@@ -1,6 +1,7 @@
 package timerules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -117,4 +118,22 @@ func TestTimeDerivedIDModuloInTypeScript(t *testing.T) {
 }
 `
 	assert.Equal(t, []int{4, 5}, rulestest.SourceFileRuleLines(t, NewTimeDerivedIDRule(), "e2e/utils/users.ts", source))
+}
+
+// A variable counts by what it holds where the identifier is made.
+func TestTimeDerivedID_VariableReplaced(t *testing.T) {
+	const src = `package svc
+
+import "time"
+
+func create(next func() int64) int64 {
+	n := time.Now().UnixNano()
+	BODY
+	id := n
+	return id
+}
+`
+	for body, want := range map[string][]int{"": {8}, "n = next()": nil, "if n < 0 { n = next() }": {8}, "n += 1; n = next(); _ = time.Now().Unix()": nil} {
+		assert.Equal(t, want, rulestest.SourceFileRuleLines(t, NewTimeDerivedIDRule(), "svc.go", strings.Replace(src, "BODY", body, 1)), body)
+	}
 }

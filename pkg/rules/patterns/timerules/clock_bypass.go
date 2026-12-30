@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -546,19 +547,7 @@ func isStandardClockCall(info *types.Info, call *ast.CallExpr) bool {
 }
 
 func elapsedStartVariables(fn *ast.FuncDecl, info *types.Info) map[*ast.CallExpr]bool {
-	starts := make(map[types.Object]*ast.CallExpr)
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		assign, ok := node.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || !isNamedStandardCall(info, assign.Rhs[0], "Now") {
-			return true
-		}
-		id, ok := assign.Lhs[0].(*ast.Ident)
-		if ok {
-			call, _ := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-			starts[info.Defs[id]] = call
-		}
-		return true
-	})
+	vars := helpers.VarsOf{Info: info, Fn: fn}
 	measured := make(map[*ast.CallExpr]bool)
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -569,9 +558,11 @@ func elapsedStartVariables(fn *ast.FuncDecl, info *types.Info) map[*ast.CallExpr
 		if !ok {
 			return true
 		}
-		if start := starts[info.Uses[id]]; start != nil {
-			measured[start] = true
-			measured[call] = true
+		for _, value := range vars.Of(id).Values() {
+			if start, ok := ast.Unparen(value).(*ast.CallExpr); ok && isNamedStandardCall(info, start, "Now") {
+				measured[start] = true
+				measured[call] = true
+			}
 		}
 		return true
 	})

@@ -1035,3 +1035,36 @@ func convertTo(w http.ResponseWriter, req *http.Request, params convertParams) {
 `,
 	}))
 }
+
+func TestNotFoundAnsweredAsServerError_ResultReplacedByNobody(t *testing.T) {
+	assert.Equal(t, []string{"p/p.go:25"}, rulestest.ProjectRulePlaces(t, NewNotFoundAnsweredAsServerErrorRule(), map[string]string{"p/p.go": `package p
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Result struct{ Error error }
+
+func (r Result) IsSuccess() bool { return r.Error == nil }
+
+func read(context.Context) Result { return Result{errors.New("storage failure")} }
+
+func ok() Result { return Result{} }
+
+func F(ctx context.Context) error {
+	r := read(ctx)
+	_ = func() { r = ok() }
+	{
+		r := ok()
+		_ = r
+	}
+	if !r.IsSuccess() {
+		return ErrNotFound
+	}
+	return nil
+}
+`}))
+}

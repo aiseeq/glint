@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -89,7 +90,7 @@ func (r *ProxyHeaderTrustRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 					"unchecked_peer")
 			}
 		}
-		for _, node := range leftmostHops(fn.Body) {
+		for _, node := range leftmostHops(helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}, fn.Body) {
 			report(node, "The leftmost X-Forwarded-For element is whatever the client sent — the proxy appends the address it saw at the right",
 				"Take the rightmost element the trusted proxy appended (parts[len(parts)-1]), or the one before each further proxy of yours",
 				"leftmost_hop")
@@ -411,44 +412,37 @@ func peerAtom(expr ast.Expr) peerTrust {
 // leftmostHops returns the places a body takes the first element of an
 // X-Forwarded-For chain: parts[0] of its split, strings.Cut at the first
 // comma.
-func leftmostHops(body *ast.BlockStmt) []ast.Node {
-	chains := make(map[string]bool)
-	parts := make(map[string]bool)
-	isChain := func(expr ast.Expr) bool {
+func leftmostHops(vars helpers.VarsOf, body *ast.BlockStmt) []ast.Node {
+	var isChain func(expr ast.Expr, values func(*ast.Ident) []ast.Expr) bool
+	isChain = func(expr ast.Expr, values func(*ast.Ident) []ast.Expr) bool {
 		expr = ast.Unparen(expr)
 		if call, ok := isStringsCall(expr, "TrimSpace"); ok {
 			expr = ast.Unparen(call.Args[0])
 		}
-		if call, ok := expr.(*ast.CallExpr); ok {
-			return forwardedForHeaders[strings.ToLower(headerGet(call))]
+		switch e := expr.(type) {
+		case *ast.CallExpr:
+			return forwardedForHeaders[strings.ToLower(headerGet(e))]
+		case *ast.Ident:
+			return slices.ContainsFunc(values(e), func(value ast.Expr) bool { return isChain(value, values) })
 		}
-		ident, ok := expr.(*ast.Ident)
-		return ok && chains[ident.Name]
+		return false
 	}
 	isSplit := func(expr ast.Expr) bool {
 		call, ok := isStringsCall(expr, "Split", "SplitN")
-		return ok && len(call.Args) >= 2 && isChain(call.Args[0])
+		return ok && len(call.Args) >= 2 && isChain(call.Args[0], vars.Once())
 	}
 	var hops []ast.Node
-	assignedValues(body, func(name *ast.Ident, value ast.Expr) {
-		switch {
-		case isChain(value):
-			chains[name.Name] = true
-		case isSplit(value):
-			parts[name.Name] = true
-		}
-	})
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IndexExpr:
 			if lit, ok := node.Index.(*ast.BasicLit); !ok || lit.Value != "0" {
 				return true
 			}
-			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && parts[ident.Name] || isSplit(node.X) {
+			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && slices.ContainsFunc(vars.Of(ident).Values(), isSplit) || isSplit(node.X) {
 				hops = append(hops, node)
 			}
 		case *ast.CallExpr:
-			if call, ok := isStringsCall(node, "Cut"); ok && len(call.Args) == 2 && isChain(call.Args[0]) {
+			if call, ok := isStringsCall(node, "Cut"); ok && len(call.Args) == 2 && isChain(call.Args[0], vars.Once()) {
 				hops = append(hops, node)
 			}
 		}

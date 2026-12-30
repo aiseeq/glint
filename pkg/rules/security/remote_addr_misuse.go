@@ -2,6 +2,7 @@ package security
 
 import (
 	"go/ast"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -62,15 +63,13 @@ func (r *RemoteAddrMisuseRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 			continue
 		}
 		parents := helpers.ParentMap(fn.Body)
-		addrNames := make(map[string]bool)
-		assignedValues(fn.Body, func(name *ast.Ident, value ast.Expr) {
-			if isRemoteAddr(value, parents) {
-				addrNames[name.Name] = true
-			}
-		})
+		vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
 		carriesAddr := func(expr ast.Expr) bool {
+			if isRemoteAddr(expr, parents) {
+				return true
+			}
 			ident, ok := ast.Unparen(expr).(*ast.Ident)
-			return isRemoteAddr(expr, parents) || ok && addrNames[ident.Name]
+			return ok && slices.ContainsFunc(vars.Of(ident).Values(), func(value ast.Expr) bool { return isRemoteAddr(value, parents) })
 		}
 		for _, node := range colonSplits(fn.Body, carriesAddr) {
 			report(node, "RemoteAddr split at a colon breaks on IPv6: \"[::1]:52492\" gives \"[\"",

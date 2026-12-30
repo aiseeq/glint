@@ -114,29 +114,3 @@ func isStringsCall(expr ast.Expr, names ...string) (*ast.CallExpr, bool) {
 	}
 	return nil, false
 }
-
-// assignedValues calls visit for every name a body assigns from a single
-// value: x := v, x = v, var x = v.
-func assignedValues(body *ast.BlockStmt, visit func(name *ast.Ident, value ast.Expr)) {
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			if len(node.Lhs) != len(node.Rhs) {
-				return true
-			}
-			for i, lhs := range node.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && ident.Name != "_" {
-					visit(ident, node.Rhs[i])
-				}
-			}
-		case *ast.ValueSpec:
-			if len(node.Names) != len(node.Values) {
-				return true
-			}
-			for i, name := range node.Names {
-				visit(name, node.Values[i])
-			}
-		}
-		return true
-	})
-}

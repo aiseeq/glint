@@ -1,6 +1,7 @@
 package timerules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -298,4 +299,24 @@ func (s *Service) Discard(_ stdctx.Context, address string) error {
 `})
 	require.Len(t, violations, 1)
 	assert.Contains(t, violations[0].Message, "Service.Sync")
+}
+
+// The context handed on is the one the variable holds at the call.
+func TestContextFirst_ContextReplaced(t *testing.T) {
+	const src = `package p
+
+import "context"
+
+type S struct{ ctx context.Context }
+
+func work(context.Context) {}
+
+func (s *S) F() {
+	ctx := context.Background()
+	BODY
+}
+`
+	for body, want := range map[string]int{"work(ctx)": 1, "ctx = s.ctx; work(ctx)": 0, "work(ctx); ctx = s.ctx; work(ctx)": 1} {
+		assert.Len(t, NewContextFirstRule().AnalyzeFile(rulestest.GoFile(t, "p/p.go", strings.Replace(src, "BODY", body, 1))), want, body)
+	}
 }

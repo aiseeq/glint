@@ -1,6 +1,7 @@
 package errrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -369,4 +370,25 @@ func total(path string, err error, given int) int {
 }
 `)
 	assert.Empty(t, found)
+}
+
+// A variable of the same name in a block of its own gives the target no value.
+func TestErrorMasking_SuccessOnlyGuardBesideAnotherOfTheName(t *testing.T) {
+	const src = `package p
+
+type Repo interface{ Total() (int, error) }
+
+func F(r Repo) int {
+	var total int
+	BEFORE
+	v, err := r.Total()
+	if err == nil {
+		total = v
+	}
+	return total
+}
+`
+	for before, want := range map[string]int{"": 1, "{ total := 10; _ = total }": 1, "total = 10": 0} {
+		assert.Len(t, successGuardViolations(t, strings.Replace(src, "BEFORE", before, 1)), want, before)
+	}
 }

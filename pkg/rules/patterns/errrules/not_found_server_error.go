@@ -373,27 +373,12 @@ func resultFailureOrigin(fn patternkit.TypedFunc, check *ast.IfStmt) *ast.CallEx
 	if !ok {
 		return nil
 	}
-	obj := fn.Info.Uses[result]
-	var origin *ast.CallExpr
-	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.End() > check.Pos() {
-			return true
+	for _, def := range helpers.ReachingDefinitionsOf(fn.Info, fn.Decl, result).Before(result) {
+		if origin, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok && !def.Range && callUsesContext(fn, origin) {
+			return origin
 		}
-		for i, lhs := range assign.Lhs {
-			ident, ok := lhs.(*ast.Ident)
-			if !ok || fn.Info.ObjectOf(ident) != obj {
-				continue
-			}
-			if len(assign.Rhs) == len(assign.Lhs) {
-				origin, _ = ast.Unparen(assign.Rhs[i]).(*ast.CallExpr)
-			} else if len(assign.Rhs) == 1 {
-				origin, _ = ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-			}
-		}
-		return true
-	})
-	return origin
+	}
+	return nil
 }
 
 // callUsesContext limits the service variant to calls that explicitly receive

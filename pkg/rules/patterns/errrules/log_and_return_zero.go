@@ -248,8 +248,9 @@ func unparsedInputReturned(ctx *core.FileContext, fn *ast.FuncDecl, inputs map[s
 			if !ok || len(ifStmt.Body.List) != 1 {
 				continue
 			}
-			source := errSourceExpr(ctx, fn.Body, ifStmt, errName)
-			if !isParseCall(source) || !slices.ContainsFunc(source.Args, func(arg ast.Expr) bool { return helpers.IsIdentNamed(arg, input.Name) }) {
+			if !everyOrigin(errOrigins(ctx, fn.Body, ifStmt, errName), func(call *ast.CallExpr) bool {
+				return isParseCall(call) && slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return helpers.IsIdentNamed(arg, input.Name) })
+			}) {
 				continue
 			}
 			success, ok := ifStmt.Body.List[0].(*ast.ReturnStmt)
@@ -520,8 +521,8 @@ func isCommandName(name string) bool {
 // with a loop (continue) is left out: the loop decides.
 func (r *LogAndReturnZeroRule) checkSwallowedWrites(ctx *core.FileContext, body *ast.BlockStmt) []*core.Violation {
 	var violations []*core.Violation
-	report := func(ifStmt *ast.IfStmt, call *ast.CallExpr, rest []ast.Stmt) {
-		if !patternkit.IsWriteCall(call) || !branchLogsAndEnds(ifStmt.Body, rest) {
+	report := func(ifStmt *ast.IfStmt, rest []ast.Stmt) {
+		if !branchLogsAndEnds(ifStmt.Body, rest) {
 			return
 		}
 		pos := ctx.PositionFor(ifStmt)
@@ -541,8 +542,8 @@ func (r *LogAndReturnZeroRule) checkSwallowedWrites(ctx *core.FileContext, body 
 			if errName == "" {
 				continue
 			}
-			if call := errSourceExpr(ctx, body, ifStmt, errName); call != nil {
-				report(ifStmt, call, list[i+1:])
+			if slices.ContainsFunc(errOrigins(ctx, body, ifStmt, errName), func(origin errOrigin) bool { return patternkit.IsWriteCall(origin.call) }) {
+				report(ifStmt, list[i+1:])
 			}
 		}
 	})

@@ -155,55 +155,38 @@ type configSource struct {
 }
 
 func (r *ConfigValueFallbackRule) analyze(ctx *core.FileContext, info *types.Info, tests unsetTests) []*core.Violation {
-	// Variables initialised from a configuration field, anywhere in the file:
-	// objects are unique, so one map serves every function. Collected first,
-	// so an if sees the variables declared before it in any shape.
-	derived := make(map[types.Object]configSource)
-	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			if node.Tok == token.DEFINE && len(node.Lhs) == len(node.Rhs) {
-				for i, lhs := range node.Lhs {
-					r.recordDerived(info, derived, lhs, node.Rhs[i])
-				}
-			}
-		case *ast.ValueSpec:
-			if len(node.Names) == len(node.Values) {
-				for i, name := range node.Names {
-					r.recordDerived(info, derived, name, node.Values[i])
-				}
-			}
-		}
-		return true
-	})
-
 	var violations []*core.Violation
-	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
+	vars := helpers.VarsOf{Info: info}
+	inspect := func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IfStmt:
-			if v := r.checkIf(ctx, info, derived, node); v != nil {
+			if v := r.checkIf(ctx, info, vars, node); v != nil {
 				violations = append(violations, v)
 			}
 		case *ast.FuncDecl:
 			if fn, ok := info.Defs[node.Name].(*types.Func); ok && node.Body != nil {
 				if sig, ok := fn.Type().(*types.Signature); ok {
-					violations = append(violations, r.checkReturns(ctx, info, derived, tests, sig, node.Body)...)
+					violations = append(violations, r.checkReturns(ctx, info, vars, tests, sig, node.Body)...)
 				}
 			}
 		case *ast.FuncLit:
 			if sig, ok := info.TypeOf(node).(*types.Signature); ok {
-				violations = append(violations, r.checkReturns(ctx, info, derived, tests, sig, node.Body)...)
+				violations = append(violations, r.checkReturns(ctx, info, vars, tests, sig, node.Body)...)
 			}
 		}
 		return true
-	})
+	}
+	for _, decl := range ctx.GoAST.Decls {
+		vars.Fn = decl
+		ast.Inspect(decl, inspect)
+	}
 	return violations
 }
 
 // checkReturns walks the statement lists of one function body, leaving nested
 // function literals to their own visit, and checks every if together with the
 // statement that follows it.
-func (r *ConfigValueFallbackRule) checkReturns(ctx *core.FileContext, info *types.Info, derived map[types.Object]configSource, tests unsetTests, sig *types.Signature, body *ast.BlockStmt) []*core.Violation {
+func (r *ConfigValueFallbackRule) checkReturns(ctx *core.FileContext, info *types.Info, vars helpers.VarsOf, tests unsetTests, sig *types.Signature, body *ast.BlockStmt) []*core.Violation {
 	if sig.Results().Len() == 0 {
 		return nil
 	}
@@ -218,7 +201,7 @@ func (r *ConfigValueFallbackRule) checkReturns(ctx *core.FileContext, info *type
 			if i+1 < len(list) {
 				next = list[i+1]
 			}
-			if v := r.checkReturnIf(ctx, info, derived, tests, sig, ifStmt, next); v != nil {
+			if v := r.checkReturnIf(ctx, info, vars, tests, sig, ifStmt, next); v != nil {
 				violations = append(violations, v)
 			}
 		}
@@ -248,13 +231,13 @@ func (r *ConfigValueFallbackRule) checkReturns(ctx *core.FileContext, info *type
 // The function must return the value's own type, error results must be nil,
 // and the constant must not be a zero value: returning 0 or "" with an error
 // is validation, not a default.
-func (r *ConfigValueFallbackRule) checkReturnIf(ctx *core.FileContext, info *types.Info, derived map[types.Object]configSource, tests unsetTests, sig *types.Signature, ifStmt *ast.IfStmt, next ast.Stmt) *core.Violation {
+func (r *ConfigValueFallbackRule) checkReturnIf(ctx *core.FileContext, info *types.Info, vars helpers.VarsOf, tests unsetTests, sig *types.Signature, ifStmt *ast.IfStmt, next ast.Stmt) *core.Violation {
 	if target, ok := zeroTested(info, ifStmt.Cond); ok {
 		replacement, ok := returnedFallback(info, sig, soleReturn(ifStmt.Body), target)
 		if !ok {
 			return nil
 		}
-		source, ok := r.sourceOf(info, derived, target)
+		source, ok := r.sourceOf(info, vars, target)
 		if !ok || tests.usedInLogic(source.field) {
 			return nil
 		}
@@ -285,7 +268,7 @@ func (r *ConfigValueFallbackRule) checkReturnIf(ctx *core.FileContext, info *typ
 	if !ok {
 		return nil
 	}
-	source, ok := r.sourceOf(info, derived, target)
+	source, ok := r.sourceOf(info, vars, target)
 	if !ok || tests.usedInLogic(source.field) {
 		return nil
 	}
@@ -364,20 +347,6 @@ func isZeroValue(info *types.Info, expr ast.Expr) bool {
 	return true
 }
 
-func (r *ConfigValueFallbackRule) recordDerived(info *types.Info, derived map[types.Object]configSource, lhs, rhs ast.Expr) {
-	ident, ok := lhs.(*ast.Ident)
-	if !ok {
-		return
-	}
-	obj := info.Defs[ident]
-	if obj == nil {
-		return
-	}
-	if source, ok := configFieldIn(info, rhs); ok {
-		derived[obj] = source
-	}
-}
-
 // configFieldIn returns the configuration field an initialiser reads: the
 // field itself, or the single argument of a conversion or constructor over it
 // (decimal.NewFromFloat(cfg.Threshold), time.Duration(cfg.Seconds)).
@@ -427,7 +396,7 @@ func configField(info *types.Info, sel *ast.SelectorExpr) (configSource, bool) {
 }
 
 // checkIf reports `if <config value is zero> { <config value> = <constant> }`.
-func (r *ConfigValueFallbackRule) checkIf(ctx *core.FileContext, info *types.Info, derived map[types.Object]configSource, ifStmt *ast.IfStmt) *core.Violation {
+func (r *ConfigValueFallbackRule) checkIf(ctx *core.FileContext, info *types.Info, vars helpers.VarsOf, ifStmt *ast.IfStmt) *core.Violation {
 	if ifStmt.Else != nil || len(ifStmt.Body.List) == 0 {
 		return nil
 	}
@@ -435,7 +404,7 @@ func (r *ConfigValueFallbackRule) checkIf(ctx *core.FileContext, info *types.Inf
 	if !ok {
 		return nil
 	}
-	source, ok := r.sourceOf(info, derived, target)
+	source, ok := r.sourceOf(info, vars, target)
 	if !ok {
 		return nil
 	}
@@ -476,12 +445,15 @@ func (r *ConfigValueFallbackRule) report(ctx *core.FileContext, ifStmt *ast.IfSt
 }
 
 // sourceOf returns the configuration field behind the tested expression: the
-// field itself, or the variable initialised from one.
-func (r *ConfigValueFallbackRule) sourceOf(info *types.Info, derived map[types.Object]configSource, target ast.Expr) (configSource, bool) {
+// field itself, or a variable that may hold what one gives.
+func (r *ConfigValueFallbackRule) sourceOf(info *types.Info, vars helpers.VarsOf, target ast.Expr) (configSource, bool) {
 	switch t := target.(type) {
 	case *ast.Ident:
-		source, ok := derived[info.Uses[t]]
-		return source, ok
+		for _, value := range vars.Of(t).Values() {
+			if source, ok := configFieldIn(info, value); ok {
+				return source, true
+			}
+		}
 	case *ast.SelectorExpr:
 		return configField(info, t)
 	}

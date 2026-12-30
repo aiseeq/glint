@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -223,7 +224,7 @@ func (a *lenDivisionAnalyzer) SimpleStmt(stmt ast.Stmt, state *lenState, _ *lenS
 	if _, isReturn := stmt.(*ast.ReturnStmt); isReturn {
 		return nil, true
 	}
-	return state, patternkit.StmtNoReturn(stmt, a.info, nil) != patternkit.CallReturns
+	return state, patternkit.StmtNoReturn(stmt, a.info, nil) != helpers.CallReturns
 }
 
 // trackAssignment remembers `n := len(xs)` and `xs = append(xs, v)`, and

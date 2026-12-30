@@ -1,6 +1,7 @@
 package concurrencyrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -277,4 +278,35 @@ func (h *Hosts) Ping(ctx context.Context, all bool) {
 	assert.Empty(t, found["after the loop"])
 	assert.NotEmpty(t, found["before the loop, on one path"])
 	assert.Empty(t, found["a literal on both paths"])
+}
+
+// A map that began as a literal holds as many entries as the loop that fills it
+// adds.
+func TestUnboundedGoroutineFanout_MapFilledInLoop(t *testing.T) {
+	const src = `package p
+
+import (
+	"context"
+	"sync"
+)
+
+func run(context.Context, string) {}
+
+func fan(ctx context.Context, hosts []string) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	uniq := map[string]bool{}
+	FILL
+	for h := range uniq {
+		wg.Add(1)
+		go func() { defer wg.Done(); run(ctx, h) }()
+	}
+}
+`
+	for fill, want := range map[string][]string{
+		`for _, h := range hosts { uniq[h] = true }`: {"p/p.go:17"},
+		`uniq["main"] = true`:                        nil,
+	} {
+		assert.Equal(t, want, rulestest.ProjectRulePlaces(t, NewUnboundedGoroutineFanoutRule(), map[string]string{"p/p.go": strings.Replace(src, "FILL", fill, 1)}), fill)
+	}
 }

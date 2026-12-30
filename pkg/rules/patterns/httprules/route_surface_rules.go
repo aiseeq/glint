@@ -716,7 +716,7 @@ func NewNilSliceAsUnrestrictedScopeRule() *patternkit.TypedFuncRule {
 			if fn.Body == nil || len(nilScoped) == 0 {
 				return nil
 			}
-			defs := loaderResults(scope.Info, fn.Body)
+			vars := helpers.VarsOf{Info: scope.Info, Fn: fn}
 			var findings []patternkit.FuncFinding
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				assign, ok := n.(*ast.AssignStmt)
@@ -727,17 +727,19 @@ func NewNilSliceAsUnrestrictedScopeRule() *patternkit.TypedFuncRule {
 				if !ok || !nilScoped[field] {
 					return true
 				}
-				call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-				if !ok {
-					if v := identObject(scope.Info, assign.Rhs[0]); v != nil {
-						call = defs[v]
+				loaded := []ast.Expr{assign.Rhs[0]}
+				if ident, ok := ast.Unparen(assign.Rhs[0]).(*ast.Ident); ok {
+					loaded = vars.Of(ident).Origins()
+				}
+				for _, origin := range loaded {
+					call, ok := ast.Unparen(origin).(*ast.CallExpr)
+					if !ok {
+						continue
 					}
-				}
-				if call == nil {
-					return true
-				}
-				if loader, ok := scope.Callee(call); ok && returnsAppendedNil(loader) {
-					findings = append(findings, patternkit.FuncFinding{Node: assign, Message: field.Name() + " is read as unrestricted when nil, and " + helpers.CalleeName(call) + " returns nil for zero rows — an account with nothing assigned gets everything"})
+					if loader, ok := scope.Callee(call); ok && returnsAppendedNil(loader) {
+						findings = append(findings, patternkit.FuncFinding{Node: assign, Message: field.Name() + " is read as unrestricted when nil, and " + helpers.CalleeName(call) + " returns nil for zero rows — an account with nothing assigned gets everything"})
+						break
+					}
 				}
 				return true
 			})
@@ -771,25 +773,6 @@ func nilComparedSliceFields(decls map[*types.Func]patternkit.TypedFuncDecl) map[
 		})
 	}
 	return fields
-}
-
-// loaderResults maps the variables a body defines as the first result of a
-// call to that call: pids, err := repo.TeamIDs(ctx, id).
-func loaderResults(info *types.Info, body *ast.BlockStmt) map[*types.Var]*ast.CallExpr {
-	results := make(map[*types.Var]*ast.CallExpr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-			return true
-		}
-		if call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr); ok {
-			if v := identObject(info, assign.Lhs[0]); v != nil {
-				results[v] = call
-			}
-		}
-		return true
-	})
-	return results
 }
 
 // returnsAppendedNil reports a function returning a slice declared with

@@ -87,12 +87,12 @@ func (r *ErrorSuccessByStateRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 			if errName == "" {
 				return
 			}
-			failed := errSourceExpr(ctx, body, branch, errName)
+			failed := errOrigins(ctx, body, branch, errName)
 			derived := map[string]bool{errName: true}
 			for _, own := range branch.Body.List {
 				markErrDerived(own, derived)
 				inner, ok := own.(*ast.IfStmt)
-				if !ok || inner.Init != nil || !decidesByState(inner.Cond, derived) || confirmsWrite(inner.Cond, failed) || logsCause(inner.Body, errName) {
+				if !ok || inner.Init != nil || !decidesByState(inner.Cond, derived) || everyOrigin(failed, func(call *ast.CallExpr) bool { return confirmsWrite(inner.Cond, call) }) || logsCause(inner.Body, errName) {
 					continue
 				}
 				ret := successReturn(inner.Body)
@@ -140,9 +140,6 @@ func markErrDerived(stmt ast.Stmt, derived map[string]bool) {
 // value the failed call itself was writing: status == "cancelled" after
 // Apply(id, "cancelling", "cancelled") finds the outcome asked for.
 func confirmsWrite(cond ast.Expr, failed *ast.CallExpr) bool {
-	if failed == nil {
-		return false
-	}
 	args := map[string]bool{}
 	for _, arg := range failed.Args {
 		args[types.ExprString(arg)] = true

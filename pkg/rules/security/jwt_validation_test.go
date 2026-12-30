@@ -299,3 +299,17 @@ func (m *Manager) UserOf(token string) (string, error) {
 	})
 	assert.Equal(t, []string{"manager.go:12"}, places)
 }
+
+// A parser is what the variable holds at the parse, and each one it may hold
+// has to pin the method.
+func TestJWTParseValidation_ParserVariable(t *testing.T) {
+	const head = `package p
+import "github.com/golang-jwt/jwt/v5"
+func key(*jwt.Token) (any, error) { return []byte("k"), nil }
+func f(raw string, strict bool) {
+`
+	const pinned, open = `jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))`, `jwt.NewParser()`
+	assert.Empty(t, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+open+"\np = "+pinned+"\np.Parse(raw, key)\n}"))
+	assert.Empty(t, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+pinned+"\np.Parse(raw, key)\np = "+open+"\n_ = p\n}"))
+	assert.Equal(t, []int{7}, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+open+"\nif strict { p = "+pinned+" }\np.Parse(raw, key)\n}"))
+}

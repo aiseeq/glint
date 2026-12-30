@@ -756,7 +756,7 @@ func testingHandleValue(body *ast.BlockStmt, x *ast.Ident, info *types.Info) boo
 	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "testing" {
 		return false
 	}
-	return patternkit.TestingHandleType(named.Obj().Name())
+	return helpers.TestingHandleType(named.Obj().Name())
 }
 
 // redeclaresHandle reports whether, where use stands, the test has bound the
@@ -1160,6 +1160,9 @@ func calleeCandidates(body *ast.BlockStmt, call *ast.CallExpr, packageValues fun
 // clause, the implicit block of if, for, range, switch and select —
 // encloses the call. An assignment counts anywhere in
 // body: a closure or a branch may run it before the call.
+//
+// It is not helpers.ReachingDefinitions: that answer, narrower by the order of
+// the code, would drop candidates, and the rule needs all there may be.
 func visibleBindings(body *ast.BlockStmt, pos token.Pos) map[string][]ast.Expr {
 	bindings := map[string][]ast.Expr{}
 	encloses := func(n ast.Node) bool { return n.Pos() <= pos && pos < n.End() }

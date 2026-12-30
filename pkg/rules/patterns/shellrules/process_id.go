@@ -87,6 +87,10 @@ type processAliases struct {
 // aliasWrites holds every value written to a variable; nil is a write whose
 // value is unknown (a second result, ++, range, its address taken), and
 // declaredWithoutValue the zero value of a declaration without one.
+//
+// It is not helpers.ReachingDefinitions: a handle or a PID is looked for in the
+// variables of the package and of its functions at once, to one fixed point, and
+// a variable counts as an alias only when each of its writes gives one.
 type aliasWrites map[types.Object][]ast.Expr
 
 // declaredWithoutValue is the write of a declaration without value: a value

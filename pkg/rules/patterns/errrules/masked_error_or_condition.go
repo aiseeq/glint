@@ -222,7 +222,9 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 // it is the filter itself.
 func skipsUnparsed(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.IfStmt, errNames map[string]bool) bool {
 	for name := range errNames {
-		if call := errSourceExpr(ctx, body, ifStmt, name); isParseCall(call) && !parsesRequestInput(helpers.VarInfo(ctx), body, call) {
+		if everyOrigin(errOrigins(ctx, body, ifStmt, name), func(call *ast.CallExpr) bool {
+			return isParseCall(call) && !parsesRequestInput(helpers.VarInfo(ctx), body, call)
+		}) {
 			return true
 		}
 	}

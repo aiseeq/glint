@@ -1,6 +1,7 @@
 package dbrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -468,5 +469,36 @@ func (s *Store) Sync(ctx context.Context) (inserted, purged int64, err error) {
 	return inserted, purged, err
 }
 `,
+	}))
+}
+
+// Each statement whose result reaches the count is read, not the first one.
+func TestUpsertAffectedCountedAsInserted_EitherStatement(t *testing.T) {
+	const src = `package p
+
+import "database/sql"
+
+func Up(db *sql.DB, update bool) (int64, error) {
+	res, err := db.Exec("INSERT INTO rows (key) VALUES (1) ON CONFLICT DO NOTHING")
+	if update {
+		res, err = db.Exec("INSERT INTO rows (key) VALUES (2) ON CONFLICT (key) DO TAIL")
+	}
+	if err != nil {
+		return 0, err
+	}
+	inserted, err := res.RowsAffected()
+	return inserted, err
+}
+`
+	for tail, want := range map[string][]string{"UPDATE SET value = rows.value": {"p/p.go:13"}, "NOTHING": nil} {
+		assert.Equal(t, want, rulestest.ProjectRulePlaces(t, NewUpsertAffectedCountedAsInsertedRule(), map[string]string{"p/p.go": strings.Replace(src, "TAIL", tail, 1)}), tail)
+	}
+}
+
+func TestSQLDateStringParsedAsDate_ThroughManyVariables(t *testing.T) {
+	assert.Equal(t, []string{"store/a.go:9"}, rulestest.ProjectRulePlaces(t, NewSQLDateStringParsedAsDateRule(), map[string]string{
+		"store/migrations/001_init.up.sql": "CREATE TABLE rounds (close_date DATE);",
+		"store/a.go": "package store\n\nimport \"time\"\n\ntype R struct{ Date string `db:\"close_date\"` }\n\n" +
+			"func F(r R) (time.Time, error) {\n\ta := r.Date; b := a; c := b; d := c; e := d; f := e\n\treturn time.Parse(\"2006-01-02\", f)\n}\n",
 	}))
 }
