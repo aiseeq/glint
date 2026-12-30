@@ -165,8 +165,10 @@ func sentBodies(info *types.Info, body *ast.BlockStmt) []*ast.Ident {
 			return true
 		}
 		for _, arg := range call.Args {
-			if obj := identObject(info, arg); obj != nil && isBytesOrString(obj.Type()) {
-				sent = append(sent, ast.Unparen(arg).(*ast.Ident))
+			if name, ok := ast.Unparen(arg).(*ast.Ident); ok {
+				if v, ok := info.ObjectOf(name).(*types.Var); ok && isBytesOrString(v.Type()) {
+					sent = append(sent, name)
+				}
 			}
 		}
 		return true
