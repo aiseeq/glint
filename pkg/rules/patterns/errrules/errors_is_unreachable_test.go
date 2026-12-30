@@ -495,6 +495,16 @@ func subscribe(work func()) (func(), error) { return work, nil }
 
 func fill(err *error, count *int) { *err, *count = load(), 1 }
 
+type linked struct{ cause error }
+
+func (l *linked) Error() string { return "linked" }
+
+func (l *linked) Unwrap() error { return l.cause }
+
+type plain struct{}
+
+func (*plain) Error() string { return "plain" }
+
 `
 	tests := map[string]struct {
 		body string
@@ -533,6 +543,20 @@ func fill(err *error, count *int) { *err, *count = load(), 1 }
 		"address": {`err, count := other(), 0
 	fill(&err, &count)
 	return errors.Is(err, ErrBusy)`, false},
+		"address of an error type that wraps": {`var link *linked
+	if !errors.As(load(), &link) {
+		return false
+	}
+	return errors.Is(fmt.Errorf("w: %w", link), ErrBusy)`, false},
+		"field of an error type that wraps": {`var link linked
+	link.cause = load()
+	err := error(&link)
+	return errors.Is(err, ErrBusy)`, false},
+		"address of an error type that holds no other": {`var bare *plain
+	if !errors.As(load(), &bare) {
+		return false
+	}
+	return errors.Is(fmt.Errorf("w: %w", bare), ErrBusy)`, true},
 		"no closure": {`err := errors.New("panicked")
 	if late {
 		err = fmt.Errorf("too late: %w", err)
@@ -642,6 +666,24 @@ func fill(err *error) { *err = ErrBusy; fmt.Println(*err) }
 	defer fill(&err)
 	return other()
 }`, false},
+		"deferred closure kept in a variable": {`func work() (err error) {
+	done := func() { err = ErrBusy }
+	defer done()
+	return other()
+}`, false},
+		"address kept by a deferred value": {`type tx struct{ err *error }
+
+func (t tx) end() { *t.err = ErrBusy }
+
+func work() (err error) {
+	t := tx{&err}
+	defer t.end()
+	return other()
+}`, false},
+		"closure without a defer": {`func work() (err error) {
+	func() { err = ErrBusy }()
+	return other()
+}`, true},
 		"defer only reads the result": {`func work() (err error) {
 	defer func() { fmt.Println(err) }()
 	return other()

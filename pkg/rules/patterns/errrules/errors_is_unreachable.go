@@ -918,6 +918,9 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		return set
 	}
 	set.unknown = writtenOutOfSight(fn, v, at)
+	// An error type that wraps or compares: what it holds is set through its
+	// fields, or by errors.As.
+	set.opaque = hasErrorChainMethod(v.Type())
 	handled := f.handledBefore(fn, v, at)
 	if index, ok := patternkit.ParamIndex(fn, v); ok {
 		set.params[index] = handled
@@ -942,8 +945,8 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 // call, which runs when the function returns (summary reads those that write a
 // named result), and code further down that no loop brings back. The closure
 // holding the node is read in order, like the function itself. The address
-// counts for a variable of an interface type alone: one of a concrete error
-// type (&failure) is the error itself, not a place to store another.
+// counts for a variable of an interface type alone: whatever is stored in one
+// of a concrete type, its type says whether it can match.
 func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
 	found := false
 	until := at.Pos()
@@ -1160,9 +1163,13 @@ func (f *errorFlow) summary(callee *types.Func) *errorSet {
 		case *ast.FuncLit:
 			return false
 		case *ast.DeferStmt:
-			// It runs after the return statement and changes what the caller gets.
+			// It runs after the return statement, and changes what the caller
+			// gets when it reaches a named result: through its own closure, one
+			// made before it (defer done()), or an address kept in a value
+			// (defer tx.end()).
 			for _, index := range errIndexes {
-				if patternkit.MayMutateVar(fn.Info, node, sig.Results().At(index)) {
+				named := sig.Results().At(index)
+				if patternkit.MutatedVarInClosure(fn.Info, fn.Decl.Body, named) || patternkit.AddressTakenVar(fn.Info, fn.Decl.Body, named) {
 					set.unknown = true
 				}
 			}
