@@ -346,7 +346,7 @@ func assignedSQLStrings(stmt ast.Stmt, locals, values map[string]string, context
 			if !ok {
 				continue
 			}
-			if _, err := strconv.ParseFloat(text, 64); err != nil && node.Tok == token.ADD_ASSIGN {
+			if node.Tok == token.ADD_ASSIGN && !thresholdInteger.MatchString(text) {
 				text = locals[name.Name] + text // a number is added, not appended
 			}
 			texts[name.Name] = text
