@@ -58,7 +58,9 @@ func RangeAssigns(info *types.Info, stmt *ast.RangeStmt, v *types.Var) bool {
 	return false
 }
 
-// AssignsVar reports a statement assigning the variable.
+// AssignsVar reports a statement assigning the variable. It and the functions
+// below ask whether a piece of code changes a variable; what the variable holds
+// at a place is the question of helpers.ReachingDefinitions.
 func AssignsVar(info *types.Info, stmt ast.Stmt, v *types.Var) bool {
 	found := false
 	ast.Inspect(stmt, func(n ast.Node) bool {

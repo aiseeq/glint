@@ -1,13 +1,10 @@
 package httprules
 
 import (
-	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -47,8 +44,7 @@ func NewSignatureOverDifferentBytesThanSentRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		marshals := jsonMarshals(scope.Info, fn.Body)
-		sent := sentBodies(scope.Info, fn.Body)
+		sent := sentMarshals(helpers.VarsOf{Info: scope.Info, Fn: fn}, fn.Body)
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -60,9 +56,9 @@ func NewSignatureOverDifferentBytesThanSentRule() *patternkit.TypedFuncRule {
 				if v == nil || isBytesOrString(v.Type()) {
 					continue
 				}
-				for _, data := range slices.SortedFunc(maps.Keys(marshals), func(a, b types.Object) int { return cmp.Compare(a.Pos(), b.Pos()) }) {
-					if sent[data] && patternkit.MentionsObject(scope.Info, marshals[data], v) {
-						findings = append(findings, patternkit.FuncFinding{Node: call, Message: helpers.CalleeName(call) + " signs " + v.Name() + " marshaled on its own, while the request sends " + data.Name() + " from a separate json.Marshal — the provider checks the signature against other bytes"})
+				for _, data := range sent {
+					if patternkit.MentionsObject(scope.Info, data.value, v) {
+						findings = append(findings, patternkit.FuncFinding{Node: call, Message: helpers.CalleeName(call) + " signs " + v.Name() + " marshaled on its own, while the request sends " + data.name.Name + " from a separate json.Marshal — the provider checks the signature against other bytes"})
 						return true
 					}
 				}
@@ -126,24 +122,25 @@ func signerMayMarshal(scope patternkit.FuncScope, call *ast.CallExpr, depth int,
 // maxSignerHops bounds how deep signerMayMarshal follows project calls.
 const maxSignerHops = 4
 
-// jsonMarshals returns the variables assigned from json.Marshal and what
-// each marshals.
-func jsonMarshals(info *types.Info, body *ast.BlockStmt) map[types.Object]ast.Expr {
-	marshals := make(map[types.Object]ast.Expr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-			return true
+// sentMarshal is a request body json.Marshal gave: the variable that holds it
+// where it is sent, and the value marshaled.
+type sentMarshal struct {
+	name  *ast.Ident
+	value ast.Expr
+}
+
+// sentMarshals returns the request bodies of a function that may come from
+// json.Marshal.
+func sentMarshals(vars helpers.VarsOf, body *ast.BlockStmt) []sentMarshal {
+	var marshals []sentMarshal
+	for _, name := range sentBodies(vars.Info, body) {
+		for _, origin := range vars.Of(name).Origins() {
+			call, ok := ast.Unparen(origin).(*ast.CallExpr)
+			if ok && len(call.Args) == 1 && patternkit.IsPkgFunc(vars.Info, call, "encoding/json", "Marshal") {
+				marshals = append(marshals, sentMarshal{name: name, value: call.Args[0]})
+			}
 		}
-		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 || !patternkit.IsPkgFunc(info, call, "encoding/json", "Marshal") {
-			return true
-		}
-		if obj := identObject(info, assign.Lhs[0]); obj != nil {
-			marshals[obj] = call.Args[0]
-		}
-		return true
-	})
+	}
 	return marshals
 }
 
@@ -154,10 +151,10 @@ var requestBodyReaders = map[string]map[string]bool{
 	"net/http": {"NewRequest": true, "NewRequestWithContext": true, "Post": true},
 }
 
-// sentBodies returns the variables a body passes as the body of an outgoing
-// request: bytes.NewReader(data) or an http.NewRequest argument.
-func sentBodies(info *types.Info, body *ast.BlockStmt) map[types.Object]bool {
-	sent := make(map[types.Object]bool)
+// sentBodies returns where a function passes a variable as the body of an
+// outgoing request: bytes.NewReader(data) or an http.NewRequest argument.
+func sentBodies(info *types.Info, body *ast.BlockStmt) []*ast.Ident {
+	var sent []*ast.Ident
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -169,7 +166,7 @@ func sentBodies(info *types.Info, body *ast.BlockStmt) map[types.Object]bool {
 		}
 		for _, arg := range call.Args {
 			if obj := identObject(info, arg); obj != nil && isBytesOrString(obj.Type()) {
-				sent[obj] = true
+				sent = append(sent, ast.Unparen(arg).(*ast.Ident))
 			}
 		}
 		return true
@@ -240,7 +237,10 @@ func NewOutboundRequestBodyLoggedRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		sent := sentBodies(scope.Info, fn.Body)
+		sent := make(map[types.Object]bool)
+		for _, name := range sentBodies(scope.Info, fn.Body) {
+			sent[scope.Info.ObjectOf(name)] = true
+		}
 		if len(sent) == 0 {
 			return nil
 		}

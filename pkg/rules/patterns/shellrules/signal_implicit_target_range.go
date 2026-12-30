@@ -261,6 +261,9 @@ func propagateRangeObjects(scope ast.Node, tracked *rangeTracked, info *types.In
 						if tracked.add(target, obj) {
 							changed = true
 						}
+						if scope.Pos() <= obj.Pos() && obj.Pos() < scope.End() {
+							propagated[target] = true // a write is no use, and the uses are all here
+						}
 						markSource(rhs)
 					}
 				}
@@ -363,7 +366,7 @@ type rangeSubtestBody struct {
 }
 
 // resolveRangeSubtestBody follows only bodies whose source is unambiguous:
-// a function literal assigned once in this function, or a method value for a
+// a function literal, or a variable that holds one there, or a method value for a
 // method declared in this package, with the methods it calls on its
 // receiver. For a method value it also returns the fields of the receiver
 // that hold the table string; for a function literal they are nil.
@@ -379,12 +382,9 @@ func resolveRangeSubtestBody(call *ast.CallExpr, tracked *rangeTracked, info *ty
 		if body.Name == "_" {
 			return nil, nil, false
 		}
-		object := info.Uses[body]
-		if object == nil {
-			return nil, nil, false
-		}
-		function, unique := uniqueRangeFuncValue(call, object, info, pkg)
-		if !unique || function == nil {
+		value := helpers.ReachingDefinitionsOf(info, rangeUseDecl(call, pkg), body).Sole()
+		function, ok := ast.Unparen(value).(*ast.FuncLit)
+		if !ok {
 			return nil, nil, false
 		}
 		return []rangeSubtestBody{{body: function.Body, caller: -1}}, nil, true
@@ -452,59 +452,17 @@ func analyzeRangeSubtestBodies(bodies []rangeSubtestBody, fields map[types.Objec
 	}
 }
 
-func uniqueRangeFuncValue(call *ast.CallExpr, object types.Object, info *types.Info, pkg *signalPackage) (*ast.FuncLit, bool) {
-	var scope *ast.BlockStmt
+// rangeUseDecl returns the declaration of the package an expression is
+// written in.
+func rangeUseDecl(expr ast.Expr, pkg *signalPackage) ast.Node {
 	for _, file := range pkg.files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			if n == nil || scope != nil {
-				return scope == nil
-			}
-			switch function := n.(type) {
-			case *ast.FuncDecl:
-				if function.Body != nil && function.Body.Pos() <= call.Pos() && call.End() <= function.Body.End() {
-					scope = function.Body
-				}
-			case *ast.FuncLit:
-				if function.Body.Pos() <= call.Pos() && call.End() <= function.Body.End() {
-					scope = function.Body
-				}
-			}
-			return scope == nil
-		})
-	}
-	if scope == nil {
-		return nil, false
-	}
-	writes := 0
-	var value *ast.FuncLit
-	ast.Inspect(scope, func(n ast.Node) bool {
-		switch statement := n.(type) {
-		case *ast.ValueSpec:
-			for i, name := range statement.Names {
-				if info.Defs[name] != object {
-					continue
-				}
-				writes++
-				if i < len(statement.Values) {
-					value, _ = ast.Unparen(statement.Values[i]).(*ast.FuncLit)
-				}
-			}
-		case *ast.AssignStmt:
-			for i, lhs := range statement.Lhs {
-				id, ok := ast.Unparen(lhs).(*ast.Ident)
-				if !ok || info.Uses[id] != object && info.Defs[id] != object {
-					continue
-				}
-				writes++
-				value = nil
-				if i < len(statement.Rhs) {
-					value, _ = ast.Unparen(statement.Rhs[i]).(*ast.FuncLit)
-				}
+		for _, decl := range file.Decls {
+			if decl.Pos() <= expr.Pos() && expr.End() <= decl.End() {
+				return decl
 			}
 		}
-		return true
-	})
-	return value, writes == 1 && value != nil
+	}
+	return nil
 }
 
 func rangeMethodValueFields(receiver ast.Expr, tracked *rangeTracked, info *types.Info, pkg *signalPackage) map[types.Object]bool {
@@ -513,33 +471,8 @@ func rangeMethodValueFields(receiver ast.Expr, tracked *rangeTracked, info *type
 	case *ast.CompositeLit:
 		literal = receiver
 	case *ast.Ident:
-		object := info.Uses[receiver]
-		var found int
-		for _, file := range pkg.files {
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch statement := n.(type) {
-				case *ast.ValueSpec:
-					for i, name := range statement.Names {
-						if info.Defs[name] == object && i < len(statement.Values) {
-							found++
-							literal, _ = ast.Unparen(statement.Values[i]).(*ast.CompositeLit)
-						}
-					}
-				case *ast.AssignStmt:
-					for i, lhs := range statement.Lhs {
-						id, ok := ast.Unparen(lhs).(*ast.Ident)
-						if ok && (info.Uses[id] == object || info.Defs[id] == object) && i < len(statement.Rhs) {
-							found++
-							literal, _ = ast.Unparen(statement.Rhs[i]).(*ast.CompositeLit)
-						}
-					}
-				}
-				return true
-			})
-		}
-		if found != 1 {
-			return nil
-		}
+		value := helpers.ReachingDefinitionsOf(info, rangeUseDecl(receiver, pkg), receiver).Sole()
+		literal, _ = ast.Unparen(value).(*ast.CompositeLit)
 	default:
 		return nil
 	}

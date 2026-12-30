@@ -619,3 +619,51 @@ const local = defineConfig({ use: { ignoreHTTPSErrors: false } })
 `
 	assert.Equal(t, []int{2}, textRuleLines(t, NewTLSVerificationDisabledRule(), "e2e/tests/deploy/flow.spec.ts", spec))
 }
+
+// The error answered with is any of those that may reach the response, not
+// only the one assigned last above it.
+func TestErrorDetailInAuthFailureResponseErrorAssignedAgain(t *testing.T) {
+	found := projectFileLines(t, NewErrorDetailInAuthFailureResponseRule(), map[string]string{
+		"admin/access.go": `package admin
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+)
+
+func checkAccess(r *http.Request) error { return errors.New("access denied") }
+
+func parseToken(raw string) error {
+	if err := verify(raw); err != nil {
+		return fmt.Errorf("token rejected: %w", err)
+	}
+	return nil
+}
+
+func verify(raw string) error { return nil }
+
+func either(w http.ResponseWriter, r *http.Request) {
+	err := parseToken(r.Header.Get("Authorization"))
+	if err == nil {
+		err = checkAccess(r)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+	}
+}
+
+func inTurn(w http.ResponseWriter, r *http.Request) {
+	var err error
+	if err = parseToken(r.Header.Get("Authorization")); err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if err = checkAccess(r); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+	}
+}
+`,
+	})
+	assert.Equal(t, []string{"admin/access.go:26"}, found)
+}

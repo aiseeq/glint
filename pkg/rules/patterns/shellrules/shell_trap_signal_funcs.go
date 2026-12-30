@@ -1,9 +1,10 @@
 package shellrules
 
 import (
-	"github.com/aiseeq/akit/v2/shellcmd"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/shellcmd"
 
 	"mvdan.cc/sh/v3/syntax"
 )

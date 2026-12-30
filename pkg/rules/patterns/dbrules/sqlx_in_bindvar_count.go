@@ -3,12 +3,14 @@ package dbrules
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"strconv"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -41,9 +43,12 @@ func (r *SQLXInBindvarCountRule) RequiresSSA() bool { return false }
 // AnalyzeGoProject checks sqlx.In calls with static query strings.
 func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
 	return rules.AnalyzeTypedRunFiles(ctx, r.Name(), func(file *core.FileContext, info *types.Info) []*core.Violation {
-		staticVars := sqlxInStaticVariables(file.GoAST, info)
 		var violations []*core.Violation
+		query := staticQuery{info: info, file: file.GoAST}
 		ast.Inspect(file.GoAST, func(node ast.Node) bool {
+			if decl, ok := node.(ast.Decl); ok && (query.decl == nil || decl.Pos() >= query.decl.End()) {
+				query.decl = decl
+			}
 			call, ok := node.(*ast.CallExpr)
 			if !ok || len(call.Args) == 0 || call.Ellipsis.IsValid() {
 				return true
@@ -52,11 +57,11 @@ func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			if !ok || fn.Name() != "In" || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.SqlxPath {
 				return true
 			}
-			query, ok := sqlxInStaticString(call.Args[0], info, staticVars, make(map[types.Object]bool))
+			text, ok := query.text(call.Args[0], 0)
 			if !ok {
 				return true
 			}
-			bindvars, args := strings.Count(query, "?"), len(call.Args)-1
+			bindvars, args := strings.Count(text, "?"), len(call.Args)-1
 			if bindvars == args {
 				return true
 			}
@@ -75,84 +80,72 @@ func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 	})
 }
 
-// sqlxInStaticVariables records local string variables with one statically
-// known initializer. Multiple assignments make a variable dynamic.
-func sqlxInStaticVariables(file *ast.File, info *types.Info) map[types.Object]ast.Expr {
-	vars := make(map[types.Object]ast.Expr)
-	ambiguous := make(map[types.Object]bool)
-	set := func(id *ast.Ident, value ast.Expr) {
-		obj := info.ObjectOf(id)
-		if obj == nil || !isStringType(obj.Type()) {
-			return
+// staticQuery reads the text of a query out of the code.
+type staticQuery struct {
+	info *types.Info
+	file *ast.File
+	decl ast.Decl // the declaration the query is read in
+}
+
+// maxQueryHops bounds how many variables a query is followed through.
+const maxQueryHops = 8
+
+// text returns the text of a string made of literals, constants and variables
+// that can hold only one such string where they are read.
+func (q staticQuery) text(expr ast.Expr, hops int) (string, bool) {
+	expr = ast.Unparen(expr)
+	if tv, ok := q.info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+		return constant.StringVal(tv.Value), true
+	}
+	switch e := expr.(type) {
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD {
+			left, lok := q.text(e.X, hops)
+			right, rok := q.text(e.Y, hops)
+			return left + right, lok && rok
 		}
-		if _, exists := vars[obj]; exists {
-			ambiguous[obj] = true
-			delete(vars, obj)
-			return
+	case *ast.Ident:
+		v, ok := q.info.Uses[e].(*types.Var)
+		if !ok || !isStringType(v.Type()) || hops == maxQueryHops {
+			return "", false
 		}
-		if !ambiguous[obj] {
-			vars[obj] = value
+		value := helpers.ReachingDefinitionsOf(q.info, q.decl, e).Sole()
+		if helpers.IsPackageLevel(v) {
+			value = q.packageValue(v)
+		}
+		if value != nil {
+			return q.text(value, hops+1)
 		}
 	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		switch stmt := node.(type) {
+	return "", false
+}
+
+// packageValue returns what a package variable is declared with, nil when the
+// file assigns it again.
+func (q staticQuery) packageValue(v *types.Var) ast.Expr {
+	var value ast.Expr
+	written := helpers.ContainsNode[ast.Node](q.file, func(n ast.Node) bool {
+		switch node := n.(type) {
 		case *ast.ValueSpec:
-			for i, name := range stmt.Names {
-				if i < len(stmt.Values) {
-					set(name, stmt.Values[i])
+			for i, name := range node.Names {
+				if q.info.Defs[name] == v && len(node.Names) == len(node.Values) {
+					value = node.Values[i]
 				}
 			}
 		case *ast.AssignStmt:
-			if len(stmt.Lhs) == len(stmt.Rhs) {
-				for i, lhs := range stmt.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
-						set(id, stmt.Rhs[i])
-					}
-				}
-			}
+			return patternkit.AssignsVar(q.info, node, v)
 		}
-		return true
+		return false
 	})
-	return vars
+	if written {
+		return nil
+	}
+	return value
 }
 
 func isStringType(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return ok && basic.Kind() == types.String
-}
-
-func sqlxInStaticString(expr ast.Expr, info *types.Info, vars map[types.Object]ast.Expr, resolving map[types.Object]bool) (string, bool) {
-	switch e := expr.(type) {
-	case *ast.BasicLit:
-		if tv, ok := info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-			return constant.StringVal(tv.Value), true
-		}
-	case *ast.ParenExpr:
-		return sqlxInStaticString(e.X, info, vars, resolving)
-	case *ast.BinaryExpr:
-		if e.Op.String() == "+" {
-			left, lok := sqlxInStaticString(e.X, info, vars, resolving)
-			right, rok := sqlxInStaticString(e.Y, info, vars, resolving)
-			return left + right, lok && rok
-		}
-	case *ast.Ident:
-		obj := info.ObjectOf(e)
-		if obj == nil {
-			return "", false
-		}
-		if c, ok := obj.(*types.Const); ok && c.Val().Kind() == constant.String {
-			return constant.StringVal(c.Val()), true
-		}
-		value, ok := vars[obj]
-		if !ok || resolving[obj] {
-			return "", false
-		}
-		resolving[obj] = true
-		result, known := sqlxInStaticString(value, info, vars, resolving)
-		delete(resolving, obj)
-		return result, known
-	}
-	return "", false
 }
 
 func itoa(n int) string {

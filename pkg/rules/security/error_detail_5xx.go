@@ -130,7 +130,7 @@ func (r *ErrorDetailResponseRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		if !ok || fn.Body == nil {
 			continue
 		}
-		origins := errorOrigins(fn.Body)
+		vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: fn}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || !writesResponse(call) || !r.statusCall(call) {
@@ -141,7 +141,7 @@ func (r *ErrorDetailResponseRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 				if known && (i >= len(leaks) || !leaks[i]) {
 					continue
 				}
-				if carriesErrorText(arg) && !r.fixedText(arg, origins) {
+				if carriesErrorText(arg) && !r.fixedText(arg, vars) {
 					lr.report(arg, r.message, r.suggestion, r.pattern)
 					break
 				}
@@ -152,63 +152,39 @@ func (r *ErrorDetailResponseRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 	return lr.violations
 }
 
-// errorOrigin is an assignment of a call's result to an error variable.
-type errorOrigin struct {
-	pos    token.Pos
-	name   string
-	callee string
-}
-
-// errorOrigins returns the assignments of call results in a body, in order.
-func errorOrigins(body *ast.BlockStmt) []errorOrigin {
-	var origins []errorOrigin
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 {
-			return true
-		}
-		call, ok := assign.Rhs[0].(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		for _, lhs := range assign.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok {
-				origins = append(origins, errorOrigin{pos: assign.Pos(), name: ident.Name, callee: helpers.CalleeName(call)})
-			}
-		}
-		return true
-	})
-	return origins
-}
-
 // fixedText reports an argument whose error values all come from project
 // functions that return only fixed texts.
-func (r *ErrorDetailResponseRule) fixedText(arg ast.Expr, origins []errorOrigin) bool {
+func (r *ErrorDetailResponseRule) fixedText(arg ast.Expr, vars helpers.VarsOf) bool {
 	if !r.allowFixedTexts {
 		return false
 	}
-	names := errorTextValues(arg)
-	if len(names) == 0 {
-		return false
-	}
-	for _, name := range names {
-		callee := ""
-		for _, origin := range origins {
-			if origin.name == name && origin.pos < arg.Pos() {
-				callee = origin.callee
-			}
-		}
-		if callee == "" || !r.fixedTexts[callee] {
-			return false
-		}
-	}
-	return true
+	values := errorTextValues(arg)
+	return len(values) > 0 && !slices.ContainsFunc(values, func(value *ast.Ident) bool { return !r.onlyFixedTexts(vars.Of(value)) })
 }
 
-// errorTextValues returns the names of the error values whose text the
+// onlyFixedTexts reports a variable that can hold no error but those of
+// project functions that return only fixed texts. A variable declared without
+// a value holds nil, which has no text.
+func (r *ErrorDetailResponseRule) onlyFixedTexts(defs helpers.Definitions) bool {
+	fixed := false
+	for _, def := range defs.List {
+		source := def.Source()
+		if source == nil {
+			continue
+		}
+		call, ok := ast.Unparen(source).(*ast.CallExpr)
+		if !ok || !r.fixedTexts[helpers.CalleeName(call)] {
+			return false
+		}
+		fixed = true
+	}
+	return fixed && defs.Complete && !defs.Entry
+}
+
+// errorTextValues returns the error values whose text the
 // argument carries: x in x.Error(), and the error arguments of fmt.Sprint*.
-func errorTextValues(arg ast.Expr) []string {
-	var names []string
+func errorTextValues(arg ast.Expr) []*ast.Ident {
+	var values []*ast.Ident
 	ast.Inspect(arg, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -216,19 +192,19 @@ func errorTextValues(arg ast.Expr) []string {
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(call.Args) == 0 {
 			if ident, ok := sel.X.(*ast.Ident); ok && errorValueName.MatchString(ident.Name) {
-				names = append(names, ident.Name)
+				values = append(values, ident)
 			}
 		}
 		if pkg, ok := callPackage(call); ok && pkg == "fmt" && strings.HasPrefix(helpers.CalleeName(call), "Sprint") && len(call.Args) > 0 {
 			for _, a := range call.Args[1:] {
 				if ident, ok := a.(*ast.Ident); ok && errorValueName.MatchString(ident.Name) {
-					names = append(names, ident.Name)
+					values = append(values, ident)
 				}
 			}
 		}
 		return true
 	})
-	return names
+	return values
 }
 
 // returnsOnlyFixedTexts reports a function returning an error whose every

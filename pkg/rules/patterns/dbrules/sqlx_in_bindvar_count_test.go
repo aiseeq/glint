@@ -74,3 +74,29 @@ func update(query string, values []interface{}) {
 `)
 	assert.Empty(t, violations)
 }
+
+// A variable two queries go through holds one of them at each call.
+func TestSqlxInBindvarCountQueryAssignedAgain(t *testing.T) {
+	violations, files := sqlxInBindvarViolations(t, `package storage
+
+import "github.com/jmoiron/sqlx"
+
+var archived = "SELECT id FROM users WHERE id IN (?) AND archived = ?"
+
+func list(ids []int, active, byName bool) {
+	query := "SELECT id FROM users WHERE id IN (?)"
+	_, _, _ = sqlx.In(query, ids)
+	query = "SELECT id FROM users WHERE id IN (?) AND active = ?"
+	_, _, _ = sqlx.In(query, ids) // want sqlx-in-bindvar-count
+	_, _, _ = sqlx.In(query, ids, active)
+	_, _, _ = sqlx.In(archived, ids) // want sqlx-in-bindvar-count
+	if byName {
+		query = "SELECT id FROM users WHERE id IN (?)"
+	}
+	_, _, _ = sqlx.In(query, ids)
+	query += " ORDER BY id"
+	_, _, _ = sqlx.In(query, ids)
+}
+`)
+	assert.Equal(t, patterntest.WantedLines(files, "sqlx-in-bindvar-count"), patterntest.FoundLines(violations))
+}

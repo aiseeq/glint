@@ -4,13 +4,16 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
+
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 // foreignFloatFieldsToDecimal returns the decimal.NewFromFloat calls of the
 // file whose argument reads a float money field of a JSON-tagged struct
 // declared outside module: directly (pos.Attributes.Price), through a map
-// field (j.Prices["USD"]), or through a local defined from either. A field
+// field (j.Prices["USD"]), or through a local that may hold either. A field
 // of the module's own structs is left to the declaration check.
 func foreignFloatFieldsToDecimal(file *ast.File, info *types.Info, module string) []*ast.CallExpr {
 	var found []*ast.CallExpr
@@ -19,40 +22,34 @@ func foreignFloatFieldsToDecimal(file *ast.File, info *types.Info, module string
 		if !ok || fn.Body == nil {
 			continue
 		}
-		// defined holds the value a local was defined from: priceF := j.Prices["USD"].
-		defined := make(map[types.Object]ast.Expr)
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == len(assign.Rhs) {
-				for i, lhs := range assign.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && info.Defs[id] != nil {
-						defined[info.Defs[id]] = assign.Rhs[i]
-					}
-				}
-			}
-			return true
-		})
+		vars := helpers.VarsOf{Info: info, Fn: fn}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || len(call.Args) != 1 || !isDecimalFromFloat(call, info) {
 				return true
 			}
-			arg := ast.Unparen(call.Args[0])
-			if id, ok := arg.(*ast.Ident); ok {
-				if value, ok := defined[info.Uses[id]]; ok {
-					arg = ast.Unparen(value)
-				}
+			values := []ast.Expr{call.Args[0]}
+			if id, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok {
+				values = vars.Of(id).Values()
 			}
-			if index, ok := arg.(*ast.IndexExpr); ok {
-				arg = ast.Unparen(index.X)
-			}
-			sel, ok := arg.(*ast.SelectorExpr)
-			if ok && foreignMoneyFloatField(sel, info, module) {
+			if slices.ContainsFunc(values, func(value ast.Expr) bool { return readsForeignMoneyFloat(value, info, module) }) {
 				found = append(found, call)
 			}
 			return true
 		})
 	}
 	return found
+}
+
+// readsForeignMoneyFloat reports a read of a foreign money field, or of an
+// element of one.
+func readsForeignMoneyFloat(value ast.Expr, info *types.Info, module string) bool {
+	value = ast.Unparen(value)
+	if index, ok := value.(*ast.IndexExpr); ok {
+		value = ast.Unparen(index.X)
+	}
+	sel, ok := value.(*ast.SelectorExpr)
+	return ok && foreignMoneyFloatField(sel, info, module)
 }
 
 // isDecimalFromFloat reports a call of NewFromFloat or NewFromFloat32 of a

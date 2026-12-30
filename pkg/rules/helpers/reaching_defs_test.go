@@ -212,6 +212,51 @@ func TestReachingDefinitions_Sole(t *testing.T) {
 	assert.Empty(t, sole(`func f() { x := 0; for cond() { use(x); x = 1 } }`))
 }
 
+// The first result of a call is what a rule follows a value to; a later result,
+// an element of a range and what += adds are something else.
+func TestReachingDefinitions_Origins(t *testing.T) {
+	origins := func(src string) []string {
+		_, got := defsOf(t, "func two() (int, int) { return 1, 2 }\n"+src)
+		texts := []string{}
+		for _, origin := range got.Origins() {
+			texts = append(texts, types.ExprString(origin))
+		}
+		return texts
+	}
+	assert.Equal(t, []string{"two()"}, origins(`func f() { x, y := two(); _ = y; use(x) }`))
+	assert.Empty(t, origins(`func f() { y, x := two(); _ = y; use(x) }`))
+	assert.Equal(t, []string{"2"}, origins(`func f() { y, x := 1, 2; _ = y; use(x) }`))
+	assert.Equal(t, []string{"1"}, origins(`func f() { x := 1; x += 2; use(x) }`))
+	assert.Equal(t, []string{"1", "two()"}, origins(`func f() { x := 1; if cond() { x, _ = two() }; use(x) }`))
+	assert.Empty(t, origins(`func f(l []int) { for x := range l { use(x) } }`))
+	assert.Empty(t, origins(`func f() { var x int; use(x) }`))
+}
+
+func TestReachingDefinitions_Before(t *testing.T) {
+	_, got := defsOf(t, `func f() { x := 0; if cond() { x = 1 }; for cond() { use(x); x = 2 } }`)
+	require.Len(t, got.List, 3)
+	at := &ast.Ident{NamePos: got.List[2].Node.Pos()}
+	assert.Equal(t, []Definition{got.List[1], got.List[0]}, got.Before(at))
+}
+
+// VarsOf answers for the variable a name reads, and for no other name.
+func TestVarsOf(t *testing.T) {
+	src := "package p\nconst c = 1\nfunc f() int { x := 2; return x + c }"
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "case.go", src, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	_, err = new(types.Config).Check("p", fset, []*ast.File{file}, info)
+	require.NoError(t, err)
+	fn := file.Decls[1].(*ast.FuncDecl)
+	sum := fn.Body.List[1].(*ast.ReturnStmt).Results[0].(*ast.BinaryExpr)
+	x, c := sum.X.(*ast.Ident), sum.Y.(*ast.Ident)
+
+	assert.Equal(t, "2", types.ExprString(VarsOf{Info: info, Fn: fn}.Of(x).Sole()))
+	assert.Equal(t, Definitions{}, VarsOf{Info: info, Fn: fn}.Of(c), "a constant is no variable")
+	assert.Equal(t, Definitions{}, VarsOf{Fn: fn}.Of(x), "no types")
+}
+
 // A rule that has only the body of a function gets what is written there.
 func TestReachingDefinitions_Body(t *testing.T) {
 	fset := token.NewFileSet()

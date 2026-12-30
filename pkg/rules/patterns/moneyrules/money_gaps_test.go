@@ -59,6 +59,18 @@ func Convert(pos feed.Position, j feed.Jetton, l Local, x float64) []decimal.Dec
 	plain := decimal.NewFromFloat(x)
 	return []decimal.Decimal{price, value, ratio, usd, local, plain}
 }
+
+func ConvertAssigned(j feed.Jetton, x float64) []decimal.Decimal {
+	priceF := j.Price.Prices["USD"]
+	_ = priceF
+	priceF = x
+	own := decimal.NewFromFloat(priceF)
+	var later float64
+	if x == 0 {
+		later = j.Price.Prices["EUR"]
+	}
+	return []decimal.Decimal{own, decimal.NewFromFloat(later)}
+}
 `,
 	})
 	violations, err := NewFinancialJSONFloatRule().AnalyzeGoProject(project)
@@ -69,5 +81,5 @@ func Convert(pos feed.Position, j feed.Jetton, l Local, x float64) []decimal.Dec
 			app = append(app, line)
 		}
 	}
-	assert.Equal(t, []string{"app/app.go:13", "app/app.go:14", "app/app.go:17", "app/app.go:9"}, app)
+	assert.Equal(t, []string{"app/app.go:13", "app/app.go:14", "app/app.go:17", "app/app.go:32", "app/app.go:9"}, app)
 }

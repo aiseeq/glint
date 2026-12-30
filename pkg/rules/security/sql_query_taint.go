@@ -1038,7 +1038,10 @@ func (c *sqlTaintCheck) taint(expr ast.Expr) sqlTaint {
 // varTaint judges a variable once: a parameter of a declared function is
 // outside text unless whitelisted; any other variable holds the join of what
 // was assigned to it. A variable met again while its own values are being
-// judged adds nothing beyond them.
+// judged adds nothing beyond them. helpers.ReachingDefinitions does not answer
+// this: outside text also comes into a variable through its fields, its
+// elements, its address and the calls it is handed to, none of which is an
+// assignment of the variable.
 func (c *sqlTaintCheck) varTaint(v *types.Var) sqlTaint {
 	if v == nil || c.validatedAt(v) {
 		return sqlTaint{}

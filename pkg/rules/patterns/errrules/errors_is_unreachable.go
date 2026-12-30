@@ -678,41 +678,46 @@ func (f *errorFlow) libraryErrors(fn patternkit.TypedFunc, callee *types.Func, c
 	return set
 }
 
-// libraryValue reports a local variable every assignment of which is a call
-// into a library that was handed no code of the project: its dynamic type is
-// the library's.
+// libraryValue reports a variable that can hold, where it is read, only what
+// calls into a library handed no code of the project gave: its dynamic type is
+// the library's. A variable declared without a value holds nil, which has no
+// type.
 func (f *errorFlow) libraryValue(fn patternkit.TypedFunc, expr ast.Expr) bool {
-	v, ok := patternkit.VariableOf(fn.Info, ast.Unparen(expr)).(*types.Var)
-	if !ok || helpers.IsPackageLevel(v) {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
 		return false
 	}
-	if _, isParam := patternkit.ParamIndex(fn, v); isParam {
-		return false
-	}
-	assigned, library := false, true
-	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || !patternkit.AssignsVar(fn.Info, assign, v) {
-			return true
+	defs := helpers.ReachingDefinitionsOf(fn.Info, fn.Decl, ident)
+	assigned := false
+	for _, def := range defs.List {
+		source := def.Source()
+		if source == nil {
+			continue
 		}
-		assigned = true
-		call, ok := ast.Unparen(assign.Rhs[len(assign.Rhs)-1]).(*ast.CallExpr)
-		if !ok || len(assign.Rhs) != 1 {
-			library = false
+		if def.Range || !f.libraryCall(fn, source) {
 			return false
 		}
-		callee, ok := typeutil.Callee(fn.Info, call).(*types.Func)
-		if !ok || callee.Pkg() == nil || f.project[callee.Pkg().Path()] {
-			library = false
-		}
-		for _, arg := range call.Args {
-			// io.NopCloser gives back the reader it was handed.
-			carried := f.callbackErrors(fn.Info.TypeOf(arg))
-			library = library && !carried.unknown && len(carried.sentinels) == 0
-		}
-		return library
+		assigned = true
+	}
+	return assigned && defs.Complete && !defs.Entry
+}
+
+// libraryCall reports a call into a library that was handed no code of the
+// project.
+func (f *errorFlow) libraryCall(fn patternkit.TypedFunc, expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	callee, ok := typeutil.Callee(fn.Info, call).(*types.Func)
+	if !ok || callee.Pkg() == nil || f.project[callee.Pkg().Path()] {
+		return false
+	}
+	return !slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
+		// io.NopCloser gives back the reader it was handed.
+		carried := f.callbackErrors(fn.Info.TypeOf(arg))
+		return carried.unknown || len(carried.sentinels) > 0
 	})
-	return assigned && library
 }
 
 // callbackErrors returns what a library handed a value may return from the

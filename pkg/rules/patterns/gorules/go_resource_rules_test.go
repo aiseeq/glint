@@ -472,3 +472,43 @@ func Backup(path string) error {
 }
 `)
 }
+
+// The name written and renamed is the one the variable holds there.
+func TestFixedTempNameRenamed_NameAssignedAgain(t *testing.T) {
+	patterntest.AssertWanted(t, NewFixedTempNameRenamedRule(), `package app
+
+import (
+	"log"
+	"os"
+)
+
+func SaveRenamed(path, unique string, data []byte) error {
+	tmp := path + ".tmp"
+	log.Print("next to ", tmp)
+	tmp = unique
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func SaveMaybeUnique(path, unique string, data []byte) error {
+	tmp := path + ".tmp" // want
+	if unique != "" {
+		tmp = unique
+	}
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func SaveDeclared(path string, data []byte) error {
+	var tmp = path + ".tmp" // want
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+`)
+}

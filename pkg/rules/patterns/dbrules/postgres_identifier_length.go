@@ -129,7 +129,7 @@ func isFmtSprintf(info *types.Info, call *ast.CallExpr) bool {
 }
 
 // nameBuilder returns the Sprintf that builds a name, with the types and the
-// function it is in: the name itself, the value of a variable defined once,
+// function it is in: the name itself, the only value a variable can hold there,
 // or the result of a project function returning one Sprintf.
 func nameBuilder(scope patternkit.FuncScope, fn *ast.FuncDecl, name ast.Expr) (*ast.CallExpr, *types.Info, *ast.FuncDecl) {
 	expr := ast.Unparen(name)

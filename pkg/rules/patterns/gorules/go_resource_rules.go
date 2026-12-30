@@ -637,30 +637,8 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 	if holdsLock(fn.Body) {
 		return nil
 	}
-	// The temp names: variables assigned a fixed-suffix name, and the names
-	// written inline, by their text.
-	named := make(map[types.Object]ast.Node)
-	inline := make(map[string]ast.Node)
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		switch v := n.(type) {
-		case *ast.AssignStmt:
-			if len(v.Lhs) == 1 && len(v.Rhs) == 1 && fixedTempName(v.Rhs[0], info) {
-				if ident, ok := v.Lhs[0].(*ast.Ident); ok {
-					if obj := info.ObjectOf(ident); obj != nil {
-						named[obj] = v
-					}
-				}
-			}
-		case *ast.CallExpr:
-			if patternkit.CalleeIn(v, info, "os", "Create", "WriteFile", "OpenFile") && len(v.Args) > 0 && fixedTempName(v.Args[0], info) {
-				inline[types.ExprString(v.Args[0])] = v
-			}
-		}
-		return true
-	})
-	if len(named) == 0 && len(inline) == 0 {
-		return nil
-	}
+	vars := helpers.VarsOf{Info: info, Fn: fn}
+	inline := make(map[string]ast.Node) // the names written inline, by their text
 	written := make(map[ast.Node]bool)
 	var found []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -668,27 +646,46 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		site := tempSite(call.Args[0], info, named, inline)
-		switch {
-		case site == nil:
-		case patternkit.CalleeIn(call, info, "os", "Create", "WriteFile", "OpenFile"):
-			written[site] = true
-		case patternkit.CalleeIn(call, info, "os", "Rename") && written[site]:
-			found = append(found, patternkit.FuncFinding{Node: site, Message: "The temp file is the target's name with a fixed suffix — two writers of one target truncate each other's temp file, and one renames a half-written file into place"})
-			written[site] = false
+		writes := patternkit.CalleeIn(call, info, "os", "Create", "WriteFile", "OpenFile")
+		if !writes && !patternkit.CalleeIn(call, info, "os", "Rename") {
+			return true
+		}
+		for _, site := range tempSites(call, vars, inline) {
+			switch {
+			case writes:
+				written[site] = true
+			case written[site]:
+				found = append(found, patternkit.FuncFinding{Node: site, Message: "The temp file is the target's name with a fixed suffix — two writers of one target truncate each other's temp file, and one renames a half-written file into place"})
+				written[site] = false
+			}
 		}
 		return true
 	})
 	return found
 }
 
-// tempSite returns the statement that names a temp path: the assignment of
-// a variable, or the first inline write of the same text.
-func tempSite(arg ast.Expr, info *types.Info, named map[types.Object]ast.Node, inline map[string]ast.Node) ast.Node {
-	if ident, ok := ast.Unparen(arg).(*ast.Ident); ok {
-		return named[info.ObjectOf(ident)]
+// tempSites returns where the temp path a call is given first gets its fixed
+// name: the assignments of the variable that may reach the call, or the first
+// inline call with the same text.
+func tempSites(call *ast.CallExpr, vars helpers.VarsOf, inline map[string]ast.Node) []ast.Node {
+	path := ast.Unparen(call.Args[0])
+	if ident, ok := path.(*ast.Ident); ok {
+		var sites []ast.Node
+		for _, def := range vars.Of(ident).List {
+			if value := def.Value(); value != nil && fixedTempName(value, vars.Info) {
+				sites = append(sites, def.Node)
+			}
+		}
+		return sites
 	}
-	return inline[types.ExprString(arg)]
+	if !fixedTempName(path, vars.Info) {
+		return nil
+	}
+	text := types.ExprString(path)
+	if inline[text] == nil {
+		inline[text] = call
+	}
+	return []ast.Node{inline[text]}
 }
 
 // fixedTempName reports a name made of another name and a constant temp

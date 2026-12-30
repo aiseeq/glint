@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -99,40 +100,25 @@ func isDecompressorCall(info *types.Info, expr ast.Expr) bool {
 	return decompressorConstructors[fn.Pkg().Path()][fn.Name()]
 }
 
+// onlyDecompressor reports a variable that can hold nothing but the result of
+// a decompressor constructor.
+func onlyDecompressor(info *types.Info, defs helpers.Definitions) bool {
+	origins := defs.Origins()
+	return defs.Complete && !defs.Entry && len(origins) > 0 && len(origins) == len(defs.List) &&
+		!slices.ContainsFunc(origins, func(origin ast.Expr) bool { return !isDecompressorCall(info, origin) })
+}
+
 // decompressedReads reports io.ReadAll over a decompressing reader: a small
 // compressed input, bounded or not, expands without bound. A reader is a
-// variable every assignment of which is a decompressor constructor, or the
-// constructor call itself.
+// variable that can hold nothing but the result of a decompressor constructor
+// there, or the constructor call itself.
 func (r *UnboundedResponseReadRule) decompressedReads(ctx *core.FileContext, info *types.Info, reported map[token.Pos]struct{}) []*core.Violation {
-	decompressors := make(map[types.Object]bool)
-	record := func(lhs ast.Expr, decompressor bool) {
-		ident, ok := ast.Unparen(lhs).(*ast.Ident)
-		if !ok {
-			return
-		}
-		obj := info.ObjectOf(ident)
-		if obj == nil {
-			return
-		}
-		if seen, ok := decompressors[obj]; ok && !seen {
-			return
-		}
-		decompressors[obj] = decompressor
-	}
-	recordValues := func(lhs []ast.Expr, rhs []ast.Expr) {
-		for i, target := range lhs {
-			switch {
-			case len(rhs) == len(lhs):
-				record(target, isDecompressorCall(info, rhs[i]))
-			case len(rhs) == 1:
-				record(target, i == 0 && isDecompressorCall(info, rhs[0]))
-			}
-		}
-	}
-	helpers.ForEachBinding(ctx.GoAST, recordValues)
-
 	var violations []*core.Violation
+	var decl ast.Decl
 	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
+		if outer, ok := n.(ast.Decl); ok && (decl == nil || outer.Pos() >= decl.End()) {
+			decl = outer
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) != 1 {
 			return true
@@ -144,7 +130,7 @@ func (r *UnboundedResponseReadRule) decompressedReads(ctx *core.FileContext, inf
 		arg := ast.Unparen(call.Args[0])
 		decompressed := isDecompressorCall(info, arg)
 		if ident, ok := arg.(*ast.Ident); ok {
-			decompressed = decompressors[info.ObjectOf(ident)]
+			decompressed = onlyDecompressor(info, helpers.ReachingDefinitionsOf(info, decl, ident))
 		}
 		if !decompressed {
 			return true

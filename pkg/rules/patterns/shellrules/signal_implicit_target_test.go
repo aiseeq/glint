@@ -1268,12 +1268,18 @@ func mkRead(command string) func(*testing.T) {
 	return func(t *testing.T) { inspect(command) }
 }
 var fixed job
+var shared string
 func TestTable(t *testing.T) {
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { t.Run("case", job{command: s}.run) } // WANT
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { j := job{command: s}; t.Run("case", j.run) } // WANT
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { j := job{command: s}; t.Run("case", (j.check)) } // WANT-NONE: resolved method only passes the field to a data helper
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { run := job{command: s}.run; t.Run("case", run) } // WANT
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { run := func(t *testing.T) { _ = exec.Command("sh", "-c", s).Run() }; t.Run("case", run) } // WANT
+	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { run := func(t *testing.T) { inspect(s) }; t.Run("case", run); run = fixed.run; t.Run("fixed", run) } // WANT: the second body is not a literal
+	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { j := fixed; j = job{command: s}; t.Run("case", j.check) } // WANT-NONE
+	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { j := fixed; j = job{command: s}; t.Run("case", j.run) } // WANT
+	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { shared = s } // WANT: read out of sight
+	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { run := fixed.run; run = func(t *testing.T) { inspect(s) }; t.Run("case", run) } // WANT-NONE
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { t.Run("case", mk(s)) } // WANT
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { run := mk(s); t.Run("case", run) } // WANT
 	for _, s := range []string{"bash -c 'kill -9 $PPID'"} { t.Run("case", func(t *testing.T) { inspect(s) }) } // WANT-NONE

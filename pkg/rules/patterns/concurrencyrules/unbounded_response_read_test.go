@@ -1127,3 +1127,29 @@ outer:
 		})
 	}
 }
+
+// The reader read whole is the one the variable holds there.
+func TestUnboundedResponseReadRule_DecompressorAssignedAgain(t *testing.T) {
+	violations := rulestest.RunRuleOnFiles(t, NewUnboundedResponseReadRule(), map[string]string{"inflate.go": `package fetch
+
+import (
+	"compress/flate"
+	"io"
+)
+
+func inflated(src io.Reader) ([]byte, error) {
+	r := src
+	r = flate.NewReader(r)
+	return io.ReadAll(r)
+}
+
+func maybeInflated(src io.Reader, packed bool) ([]byte, error) {
+	r := src
+	if packed {
+		r = flate.NewReader(r)
+	}
+	return io.ReadAll(r)
+}
+`})
+	assert.Equal(t, []int{11}, rulestest.ViolationLines(violations))
+}

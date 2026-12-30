@@ -279,6 +279,11 @@ func business(r repo) (int, error) {
 func TestErrorMasking_SuccessOnlyGuardKeepsDomainPresetOnIOFailure(t *testing.T) {
 	found := successGuardViolations(t, `package dashboard
 
+import (
+	"example.com/app/config"
+	"example.com/app/domain"
+)
+
 func source(ctx context.Context, repo Repo, id int64) string {
 	fxSource := domain.FXSourceProvider
 	if project, err := repo.GetByID(ctx, id); err == nil {
@@ -316,4 +321,52 @@ func refine(text string, out *Report) {
 }
 `)
 	require.Len(t, found, 1, "%v", found)
+}
+
+// The preset the guard leaves is the value that reaches it, and a field of a
+// variable is no constant of a package.
+func TestErrorMasking_SuccessOnlyGuardPresetAssignedAgain(t *testing.T) {
+	found := successGuardViolations(t, `package dashboard
+
+import "example.com/app/domain"
+
+func source(ctx context.Context, repo Repo, id int64, asked string) string {
+	fxSource := domain.FXSourceProvider
+	log.Print(fxSource)
+	fxSource = asked
+	if project, err := repo.GetByID(ctx, id); err == nil {
+		fxSource = project.FXSource
+	}
+	return fxSource
+}
+
+func requested(ctx context.Context, repo Repo, id int64, req Request) string {
+	fxSource := req.Source
+	if project, err := repo.GetByID(ctx, id); err == nil {
+		fxSource = project.FXSource
+	}
+	return fxSource
+}
+`)
+	assert.Empty(t, found)
+}
+
+// The error checked is the parameter, not the one of the same name a block
+// above keeps to itself.
+func TestErrorMasking_SuccessOnlyGuardOfParameter(t *testing.T) {
+	found := successGuardViolations(t, `package dashboard
+
+func total(path string, err error, given int) int {
+	{
+		_, err := load(path)
+		_ = err
+	}
+	var sum int
+	if err == nil {
+		sum = given
+	}
+	return sum
+}
+`)
+	assert.Empty(t, found)
 }

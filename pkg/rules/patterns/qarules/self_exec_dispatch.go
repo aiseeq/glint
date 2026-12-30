@@ -517,7 +517,9 @@ func (a *selfExecAnalysis) assignedOnceAt(b *selfExecBody, id *ast.Ident, key an
 
 // assignedAt returns the last assignment of a variable in a body, the
 // index of the variable in it and the number of the assignments; an append
-// to the variable itself is not counted.
+// to the variable itself is not counted. The key may be a field or a parameter
+// of another body, which helpers.ReachingDefinitions has no answer for; where a
+// variable is read by its name, assignedOnceAt asks it.
 func (a *selfExecAnalysis) assignedAt(b *selfExecBody, key any) (selfExecAssign, int, int) {
 	var found selfExecAssign
 	index, count := 0, 0

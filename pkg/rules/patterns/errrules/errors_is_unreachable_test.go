@@ -452,6 +452,8 @@ var _ = []any{context.Cause, io.ReadAll, http.ListenAndServe, os.Remove, filepat
 		"error with a method":          {"", "_, err := io.ReadAll(brokenFeed{})", false},
 		"wrapped by the library":       {"feed feed", "wrapped := io.NopCloser(feed)\n\t_, err := io.ReadAll(wrapped)", false},
 		"value of the library":         {"path string", "file := http.Dir(path)\n\topened, _ := file.Open(path)\n\terr := opened.Close()", true},
+		"value assigned after the use": {"own http.File", "opened, _ := http.Dir(\".\").Open(\".\")\n\terr := opened.Close()\n\topened = own\n\t_ = opened", true},
+		"value of either":              {"own http.File", "opened, _ := http.Dir(\".\").Open(\".\")\n\tif own != nil {\n\t\topened = own\n\t}\n\terr := opened.Close()", false},
 		"error handed over":            {"j *Job", `err := errors.Unwrap(j.step("", nil, nil))`, false},
 		"plain call":                   {"path string", "err := os.Remove(path)", true},
 		"call without a callback":      {"addr string", "err := http.ListenAndServe(addr, nil)", true},

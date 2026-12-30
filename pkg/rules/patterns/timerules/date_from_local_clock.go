@@ -251,7 +251,7 @@ func usedOnlyAsText(info *types.Info, body *ast.BlockStmt, parents map[ast.Node]
 
 // localClock reports time.Now() that no UTC() or In(loc) normalized: Add,
 // AddDate, Truncate and Round keep the zone; a local variable is followed to
-// its only definition.
+// what it may hold where it is read.
 func localClock(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 4 {
 		return false

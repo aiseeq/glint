@@ -522,3 +522,49 @@ func (c *Client) call(param map[string]any) error {
 `,
 	}))
 }
+
+// What is sent is what the variable holds at the request, not what it was
+// marshaled to before it was assigned again.
+func TestSignatureOverDifferentBytesThanSentBodyAssignedAgain(t *testing.T) {
+	assert.Equal(t, []string{"payprov/client.go:33"}, patterntest.TypedFuncFindings(t, NewSignatureOverDifferentBytesThanSentRule(), map[string]string{
+		"payprov/signer.go": signerSource,
+		"payprov/client.go": `package payprov
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"net/http"
+)
+
+func canonical(v any) ([]byte, error) { return json.Marshal(v) }
+
+func postSigned(s *Signer, url string, body any, signed []byte) (*http.Request, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	log.Print(string(data))
+	if _, err := s.SignBody(body); err != nil {
+		return nil, err
+	}
+	data = signed
+	return http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+}
+
+func postMaybeSigned(s *Signer, url string, body any, signed []byte) (*http.Request, error) {
+	data := signed
+	if len(data) == 0 {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := s.SignBody(body); err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+}
+`,
+	}))
+}

@@ -609,6 +609,10 @@ type goArgvIndex struct {
 // goArgvSpan is a stretch of a function that may run again.
 type goArgvSpan struct{ from, to token.Pos }
 
+// goArgvIndexOf tells what the slices of a file hold where a launch reads them.
+// helpers.ReachingDefinitions tells only which slice a variable names: here
+// args[1] = "low", an append over a shared array and a copy change the words
+// of a slice no assignment of the variable mentions.
 func goArgvIndexOf(file *ast.File) *goArgvIndex {
 	x := &goArgvIndex{reads: map[*ast.Ident]*goArgvVar{}}
 	for _, decl := range file.Decls {

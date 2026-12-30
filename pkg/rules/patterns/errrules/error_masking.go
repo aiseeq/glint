@@ -267,8 +267,10 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	if !ok {
 		return nil
 	}
-	source, sourceOK := errSourceCall(fn, stmt, errName)
-	if !sourceOK {
+	// Без вызова это не наш случай: переменная могла прийти аргументом и
+	// проверяться осмысленно.
+	sourceCall := errSourceExpr(ctx, fn.Body, stmt, errName)
+	if sourceCall == nil {
 		return nil
 	}
 	if !guardBodyOnlyAssigns(stmt.Body) {
@@ -277,10 +279,9 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	// Уточнение готового значения прощается, пока разбирается не запрос
 	// клиента: неразобранный параметр запроса — ошибка клиента, и ответ с
 	// подставленным значением её прячет.
-	sourceCall := errSourceExpr(ctx, fn.Body, stmt, errName)
 	fromRequest := parsesRequestInput(helpers.VarInfo(ctx), fn.Body, sourceCall)
 	if guardOnlyRefinesReadyValues(fn, stmt) && !fromRequest &&
-		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(fn, stmt, sourceCall) {
+		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(ctx, fn, stmt, sourceCall) {
 		return nil
 	}
 	// err == nil && v > 0 on a parse is a test of the input's shape: a value
@@ -294,7 +295,7 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 
 	pos := ctx.PositionFor(stmt)
 	v := r.CreateViolation(ctx.RelPath, pos.Line,
-		"Result of "+source+" is used only on success: the error is dropped and the caller cannot tell failure from empty data")
+		"Result of "+core.ExtractFullFunctionName(sourceCall)+" is used only on success: the error is dropped and the caller cannot tell failure from empty data")
 	v.WithCode(ctx.GetLine(pos.Line))
 	v.WithSuggestion("Return the error from this function, or handle the failure branch explicitly")
 	v.WithContext("pattern", "success_only_guard")
@@ -366,39 +367,34 @@ func stripStar(expr ast.Expr) ast.Expr {
 //
 // The preset is not a default of this code but a domain choice made up for
 // the failure: a broken read takes the money path the record never chose.
-func keepsDomainPresetOnRead(fn *ast.FuncDecl, stmt *ast.IfStmt, source *ast.CallExpr) bool {
+func keepsDomainPresetOnRead(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, source *ast.CallExpr) bool {
 	if source == nil || len(source.Args) == 0 || !helpers.IsIdentNamed(source.Args[0], "ctx") {
 		return false
 	}
 	for name := range guardAssignTargets(stmt.Body) {
-		if presetToPackageConstant(fn.Body, stmt, name) {
+		if presetToPackageConstant(ctx, fn, stmt, name) {
 			return true
 		}
 	}
 	return false
 }
 
-// presetToPackageConstant reports a `name := pkg.Const` before the guard,
-// where pkg is not a variable of the function.
-func presetToPackageConstant(body *ast.BlockStmt, stmt *ast.IfStmt, name string) bool {
-	preset := false
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Pos() >= stmt.Pos() || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-			return true
-		}
-		if !helpers.IsIdentNamed(assign.Lhs[0], name) {
-			return true
-		}
-		sel, ok := assign.Rhs[0].(*ast.SelectorExpr)
-		if !ok || !sel.Sel.IsExported() {
-			return true
+// presetToPackageConstant reports a variable of the guard's body that may come
+// to the guard with a constant of a package: name := pkg.Const.
+func presetToPackageConstant(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
+	info := helpers.VarInfo(ctx)
+	target, ok := info.Uses[identNamed(stmt.Body, name)].(*types.Var)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(helpers.ReachingDefinitions(info, fn, target, stmt).Values(), func(value ast.Expr) bool {
+		sel, ok := ast.Unparen(value).(*ast.SelectorExpr)
+		if !ok || !sel.Sel.IsExported() || strings.Contains(strings.ToLower(sel.Sel.Name), "default") {
+			return false
 		}
 		pkg, ok := sel.X.(*ast.Ident)
-		preset = ok && pkg.Obj == nil && !strings.Contains(strings.ToLower(sel.Sel.Name), "default")
-		return true
+		return ok && helpers.IsPackageName(info, pkg)
 	})
-	return preset
 }
 
 // zeroStateHandledAfter ищет после guard'а явную проверку нулевого состояния:
@@ -588,52 +584,6 @@ func successGuardErrName(cond ast.Expr) (string, bool) {
 	return ident.Name, true
 }
 
-// errSourceCall находит вызов, из которого пришла ошибка: либо в Init самого if,
-// либо в присваивании выше по тому же телу функции. Без вызова это не наш случай:
-// переменная могла прийти аргументом и проверяться осмысленно.
-func errSourceCall(fn *ast.FuncDecl, stmt *ast.IfStmt, errName string) (string, bool) {
-	if assign, ok := stmt.Init.(*ast.AssignStmt); ok {
-		if name, found := callAssignedToErr(assign, errName); found {
-			return name, true
-		}
-		return "", false
-	}
-	if stmt.Init != nil {
-		return "", false
-	}
-
-	var source string
-	var found bool
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Pos() >= stmt.Pos() {
-			return true
-		}
-		if name, ok := callAssignedToErr(assign, errName); ok {
-			source = name // берём ближайшее присваивание перед проверкой
-			found = true
-		}
-		return true
-	})
-	return source, found
-}
-
-func callAssignedToErr(assign *ast.AssignStmt, errName string) (string, bool) {
-	if len(assign.Rhs) != 1 {
-		return "", false
-	}
-	call, ok := assign.Rhs[0].(*ast.CallExpr)
-	if !ok {
-		return "", false
-	}
-	for _, lhs := range assign.Lhs {
-		if ident, ok := lhs.(*ast.Ident); ok && ident.Name == errName {
-			return core.ExtractFullFunctionName(call), true
-		}
-	}
-	return "", false
-}
-
 // guardBodyOnlyAssigns требует, чтобы тело успеха писало наружу и не выходило из
 // функции: return, panic, continue и break — это уже явная развилка, а не тишина.
 func guardBodyOnlyAssigns(body *ast.BlockStmt) bool {
@@ -749,10 +699,10 @@ func errSource(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, err
 	return nil, nil
 }
 
-// identNamed returns the first identifier of the name in an expression.
-func identNamed(expr ast.Expr, name string) *ast.Ident {
+// identNamed returns the first identifier of the name under root.
+func identNamed(root ast.Node, name string) *ast.Ident {
 	var found *ast.Ident
-	helpers.ContainsNode[*ast.Ident](expr, func(ident *ast.Ident) bool {
+	helpers.ContainsNode[*ast.Ident](root, func(ident *ast.Ident) bool {
 		if ident.Name == name {
 			found = ident
 		}
