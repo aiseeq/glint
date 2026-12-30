@@ -579,6 +579,68 @@ func (*plain) Error() string { return "plain" }
 		"closure run for the argument of a deferred call": {`err := other()
 	defer fmt.Sprint(func() int { err = load(); return 1 }())
 	return errors.Is(err, ErrBusy)`, false},
+		"guard, then assigned in an inner block": {`err := load()
+	if errors.Is(err, ErrBusy) {
+		return true
+	}
+	if late {
+		err = load()
+		return errors.Is(err, ErrBusy)
+	}
+	return false`, false},
+		"guard, then assigned in a case": {`err := load()
+	if errors.Is(err, ErrBusy) {
+		return true
+	}
+	switch {
+	case late:
+		err = load()
+		return errors.Is(err, ErrBusy)
+	}
+	return false`, false},
+		"guard, then assigned in the init of an if": {`err := load()
+	if errors.Is(err, ErrBusy) {
+		return true
+	}
+	if err = load(); late {
+		return errors.Is(err, ErrBusy)
+	}
+	return false`, false},
+		"guard, then assigned further down the loop": {`err := load()
+	if errors.Is(err, ErrBusy) {
+		return true
+	}
+	for range 2 {
+		if errors.Is(err, ErrBusy) {
+			return true
+		}
+		err = load()
+	}
+	return false`, false},
+		"wrapped again by each iteration": {`err := other()
+	for range 2 {
+		err = fmt.Errorf("w: %w", err)
+		if errors.Is(err, ErrBusy) {
+			return true
+		}
+		err = errors.Join(err, load())
+	}
+	return false`, false},
+		"assigned outside the closure of the check": {`err := other()
+	check := func() bool { return errors.Is(err, ErrBusy) }
+	err = load()
+	return check()`, false},
+		"never assigned it, checked in a closure": {`err := other()
+	check := func() bool { return errors.Is(err, ErrBusy) }
+	return check()`, true},
+		"never assigned it further down the loop": {`err := other()
+	for range 2 {
+		if errors.Is(err, ErrBusy) {
+			return true
+		}
+		err = other()
+	}
+	return false`, true},
 		"range over its own variable": {`err := other()
 	for _, err := range []error{load()} {
 		fmt.Println(err)

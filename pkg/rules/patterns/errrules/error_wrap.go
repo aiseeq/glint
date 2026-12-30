@@ -359,7 +359,7 @@ func untypedForeignCall(ctx *core.FileContext, own projectCode, call *ast.CallEx
 			continue
 		}
 		// A parameter or variable named like the package is not the package.
-		if !patternkit.IsPackageName(patternkit.FileScopes(ctx), qualifier) {
+		if !helpers.IsPackageName(helpers.FileScopes(ctx), qualifier) {
 			return "", false
 		}
 		if isSelfDescribingError(importPath, sel.Sel.Name) || !own.isForeign(importPath) {

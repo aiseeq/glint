@@ -208,7 +208,7 @@ func callsSlogSetDefault(ctx *core.FileContext) bool {
 		if !ok || sel.Sel.Name != "SetDefault" {
 			return true
 		}
-		if pkg, ok := sel.X.(*ast.Ident); ok && aliases[pkg.Name] && patternkit.IsPackageName(patternkit.FileScopes(ctx), pkg) {
+		if pkg, ok := sel.X.(*ast.Ident); ok && aliases[pkg.Name] && helpers.IsPackageName(helpers.FileScopes(ctx), pkg) {
 			found = true
 		}
 		return !found
@@ -256,7 +256,7 @@ func (r *NonCanonicalLoggerRule) checkCalls(ctx *core.FileContext, underSlog, wi
 			return true
 		}
 		// A parameter or variable named log is not the log package.
-		if !patternkit.IsPackageName(patternkit.FileScopes(ctx), pkgIdent) {
+		if !helpers.IsPackageName(helpers.FileScopes(ctx), pkgIdent) {
 			return true
 		}
 

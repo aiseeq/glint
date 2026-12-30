@@ -8,7 +8,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
-	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 )
 
 func init() {
@@ -74,7 +74,7 @@ func (r *ShadowVariableRule) analyze(ctx *core.FileContext, info *types.Info) []
 		if ctx.GoFileSet == nil {
 			return nil
 		}
-		info = patternkit.FileScopes(ctx)
+		info = helpers.FileScopes(ctx)
 	}
 
 	var violations []*core.Violation

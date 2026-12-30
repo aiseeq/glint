@@ -276,6 +276,7 @@ type errorFlow struct {
 	impls      map[*types.Func][]*types.Func
 	summaries  map[*types.Func]*errorSet
 	visiting   map[*types.Func]bool
+	following  map[ast.Node]bool // the assignments being followed
 	aliases    map[*types.Var]*types.Var
 	noRows     *types.Var                   // sql.ErrNoRows, the first one met
 	madeByNew  map[*types.Var]bool          // sentinels declared with errors.New or fmt.Errorf
@@ -298,6 +299,7 @@ func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 		impls:      map[*types.Func][]*types.Func{},
 		summaries:  map[*types.Func]*errorSet{},
 		visiting:   map[*types.Func]bool{},
+		following:  map[ast.Node]bool{},
 		aliases:    map[*types.Var]*types.Var{},
 		madeByNew:  map[*types.Var]bool{},
 		declared:   map[*types.Var]declaredValue{},
@@ -534,39 +536,28 @@ func hasErrorChainMethod(t types.Type) bool {
 	return false
 }
 
-// originCall returns the call the checked error was last assigned from
-// before the check.
+// originCall returns the call the checked error came from: of several
+// assignments that may reach the check, the nearest before it.
 func (f *errorFlow) originCall(fn patternkit.TypedFunc, checked ast.Expr, at ast.Node) *ast.CallExpr {
 	switch expr := checked.(type) {
 	case *ast.CallExpr:
 		return expr
 	case *ast.Ident:
-		obj, ok := fn.Info.Uses[expr].(*types.Var)
+		v, ok := fn.Info.Uses[expr].(*types.Var)
 		if !ok {
 			return nil
 		}
-		var origin *ast.CallExpr
-		ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || assign.End() > at.Pos() {
-				return true
+		for _, def := range slices.Backward(helpers.ReachingDefinitions(fn.Info, fn.Decl, v, at).List) {
+			if def.Node.Pos() > at.Pos() || len(def.RHS) == 0 || def.Range {
+				continue
 			}
-			for i, lhs := range assign.Lhs {
-				ident, ok := ast.Unparen(lhs).(*ast.Ident)
-				if !ok || fn.Info.ObjectOf(ident) != obj {
-					continue
-				}
-				origin = nil
-				switch {
-				case len(assign.Rhs) == len(assign.Lhs):
-					origin, _ = ast.Unparen(assign.Rhs[i]).(*ast.CallExpr)
-				case len(assign.Rhs) == 1:
-					origin, _ = ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-				}
+			value := def.Value()
+			if value == nil {
+				value = def.RHS[0]
 			}
-			return true
-		})
-		return origin
+			call, _ := ast.Unparen(value).(*ast.CallExpr)
+			return call
+		}
 	}
 	return nil
 }
@@ -1071,10 +1062,10 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		set.sentinels[f.canonical(v)] = true
 		return set
 	}
-	written := writtenOutOfSight(fn, v, at)
+	defs := helpers.ReachingDefinitions(fn.Info, fn.Decl, v, at)
 	if types.IsInterface(v.Type()) {
-		set.unknown = written
-	} else if _, pointer := v.Type().Underlying().(*types.Pointer); written || !pointer {
+		set.unknown = !defs.Complete
+	} else if _, pointer := v.Type().Underlying().(*types.Pointer); !defs.Complete || !pointer {
 		// Whatever is stored in it, or in its fields, is of its type.
 		set.concrete[typeKey(v.Type())] = true
 	}
@@ -1082,254 +1073,48 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 	// fields, or by errors.As.
 	set.opaque = hasErrorChainMethod(v.Type())
 	handled := f.handledBefore(fn, v, at)
-	if index, ok := patternkit.ParamIndex(fn, v); ok {
+	if defs.Entry && !namedResult(fn, v) { // A named result begins as nil.
+		index, ok := patternkit.ParamIndex(fn, v)
+		if !ok {
+			return unknownErrors()
+		}
 		set.params[index] = handled
-		return set
 	}
-	if assignedAgainInLoop(fn, v, at) {
-		return unknownErrors()
-	}
-	defs, complete := f.reachingDefs(fn, v, at)
-	if !complete {
-		return unknownErrors()
-	}
-	for _, def := range defs {
+	for _, def := range defs.List {
 		set.add(f.defErrors(fn, def, depth), handled)
 	}
 	return set
 }
 
-// writtenOutOfSight reports a variable that a closure assigns, or whose
-// address was handed on, before the node: when that code runs and what it
-// stores is not followed. Left out is what does not reach the node: a deferred
-// call, which runs when the function returns (summary reads those that write a
-// named result), and code further down that no loop brings back. The calls that
-// make the deferred function or its arguments run at once: defer track(&err)().
-// The closure holding the node is read in order, like the function itself.
-func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
-	found := false
-	until := at.Pos()
-	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-		if n == nil || found || n.Pos() >= until {
-			return false
-		}
-		if n.Pos() <= at.Pos() && at.End() <= n.End() {
-			switch n.(type) {
-			case *ast.ForStmt, *ast.RangeStmt:
-				if v.Pos() < n.Pos() {
-					until = max(until, n.End())
-				}
-			}
-			return true
-		}
-		switch node := n.(type) {
-		case *ast.DeferStmt:
-			for _, part := range append([]ast.Expr{node.Call.Fun}, node.Call.Args...) {
-				found = found || writtenByCallIn(fn.Info, part, v)
-			}
-			return false
-		case *ast.FuncLit:
-			found = patternkit.MayMutateVar(fn.Info, node.Body, v)
-			return false
-		case *ast.UnaryExpr:
-			found = patternkit.AddressTakenVar(fn.Info, node, v)
-		}
-		return !found
+// namedResult reports a result of the function itself, not of a closure in it.
+func namedResult(fn patternkit.TypedFunc, v *types.Var) bool {
+	results := fn.Decl.Type.Results
+	return results != nil && slices.ContainsFunc(results.List, func(field *ast.Field) bool {
+		return slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return fn.Info.Defs[name] == v })
 	})
-	return found
 }
 
-// writtenByCallIn reports a call inside an expression, outside the closures it
-// only makes, that may write the variable.
-func writtenByCallIn(info *types.Info, expr ast.Expr, v *types.Var) bool {
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			found = found || patternkit.MayMutateVar(info, node, v) || patternkit.MutatedVarInClosure(info, node, v)
-		}
-		return !found
-	})
-	return found
-}
-
-// varDef is one assignment of a variable: the value at index of a statement.
-type varDef struct {
-	node   ast.Node // *ast.AssignStmt or *ast.ValueSpec
-	lhs    []ast.Expr
-	values []ast.Expr
-	index  int
-}
-
-// defErrors returns what one assignment stores.
-func (f *errorFlow) defErrors(fn patternkit.TypedFunc, def varDef, depth int) *errorSet {
+// defErrors returns what one assignment stores. One a loop brings back to
+// itself, err = wrap(err), may store anything.
+func (f *errorFlow) defErrors(fn patternkit.TypedFunc, def helpers.Definition, depth int) *errorSet {
+	if f.following[def.Node] {
+		return unknownErrors()
+	}
+	f.following[def.Node] = true
+	defer delete(f.following, def.Node)
+	if value := def.Value(); value != nil {
+		return f.exprErrors(fn, value, def.Node, depth+1)
+	}
 	switch {
-	case len(def.values) == 0:
+	case def.Range || def.Updates():
+		return unknownErrors()
+	case len(def.RHS) == 0:
 		return newErrorSet() // var err error
-	case len(def.values) == len(def.lhs):
-		return f.exprErrors(fn, def.values[def.index], def.node, depth+1)
-	case len(def.values) == 1:
-		if call, ok := ast.Unparen(def.values[0]).(*ast.CallExpr); ok {
-			return f.callErrors(fn, call, def.node)
-		}
+	}
+	if call, ok := ast.Unparen(def.RHS[0]).(*ast.CallExpr); ok {
+		return f.callErrors(fn, call, def.Node)
 	}
 	return unknownErrors()
-}
-
-// reachingDefs returns the assignments of a variable that reach the node:
-// the nearest one every path passes, and those in branches between it and
-// the node. complete is false when no assignment dominates the node.
-func (f *errorFlow) reachingDefs(fn patternkit.TypedFunc, v *types.Var, at ast.Node) ([]varDef, bool) {
-	var defs []varDef
-	path, _ := astutil.PathEnclosingInterval(fn.File.GoAST, at.Pos(), at.Pos())
-	for i := 1; i < len(path); i++ {
-		child := path[i-1]
-		var list []ast.Stmt
-		var init ast.Stmt
-		switch parent := path[i].(type) {
-		case *ast.BlockStmt:
-			list = parent.List
-		case *ast.CaseClause:
-			list = parent.Body
-		case *ast.CommClause:
-			list = parent.Body
-		case *ast.IfStmt:
-			init = parent.Init
-		case *ast.SwitchStmt:
-			init = parent.Init
-		case *ast.TypeSwitchStmt:
-			init = parent.Init
-		case *ast.ForStmt:
-			init = parent.Init
-		case *ast.RangeStmt:
-			if patternkit.RangeAssigns(fn.Info, parent, v) {
-				return defs, false
-			}
-		case *ast.FuncDecl, *ast.FuncLit:
-			return defs, false
-		}
-		if init != nil && init != child {
-			if direct := directDefs(fn.Info, init, v); len(direct) > 0 {
-				return append(defs, direct...), true
-			}
-		}
-		for j := len(list) - 1; j >= 0; j-- {
-			stmt := list[j]
-			if stmt.End() > child.Pos() {
-				continue
-			}
-			if direct := directDefs(fn.Info, stmt, v); len(direct) > 0 {
-				return append(defs, direct...), true
-			}
-			if _, ok := stmt.(*ast.RangeStmt); ok && patternkit.AssignsVar(fn.Info, stmt, v) {
-				return defs, false
-			}
-			if rangedIn(fn.Info, stmt, v) {
-				return defs, false
-			}
-			defs = append(defs, nestedDefs(fn.Info, stmt, v)...)
-		}
-	}
-	return defs, false
-}
-
-// rangedIn reports a range statement inside a statement, outside function
-// literals, that stores its elements in the variable.
-func rangedIn(info *types.Info, stmt ast.Stmt, v *types.Var) bool {
-	found := false
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.RangeStmt:
-			found = found || patternkit.RangeAssigns(info, node, v)
-		}
-		return !found
-	})
-	return found
-}
-
-// directDefs returns the assignments of the variable a statement itself makes.
-func directDefs(info *types.Info, stmt ast.Stmt, v *types.Var) []varDef {
-	var defs []varDef
-	switch s := stmt.(type) {
-	case *ast.AssignStmt:
-		for i, lhs := range s.Lhs {
-			if ident, ok := ast.Unparen(lhs).(*ast.Ident); ok && info.ObjectOf(ident) == v {
-				defs = append(defs, varDef{node: s, lhs: s.Lhs, values: s.Rhs, index: i})
-			}
-		}
-	case *ast.DeclStmt:
-		gen, ok := s.Decl.(*ast.GenDecl)
-		if !ok {
-			return nil
-		}
-		for _, spec := range gen.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			lhs := make([]ast.Expr, len(vs.Names))
-			for i, name := range vs.Names {
-				lhs[i] = name
-			}
-			for i, name := range vs.Names {
-				if info.Defs[name] == v {
-					defs = append(defs, varDef{node: vs, lhs: lhs, values: vs.Values, index: i})
-				}
-			}
-		}
-	}
-	return defs
-}
-
-// nestedDefs returns the assignments of the variable inside a compound
-// statement, outside function literals.
-func nestedDefs(info *types.Info, stmt ast.Stmt, v *types.Var) []varDef {
-	var defs []varDef
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case ast.Stmt:
-			defs = append(defs, directDefs(info, node, v)...)
-		}
-		return true
-	})
-	return defs
-}
-
-// assignedAgainInLoop reports a variable assigned after the node inside a
-// loop that holds both: the next iteration brings that value to the node.
-func assignedAgainInLoop(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
-	found := false
-	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-		if found {
-			return false
-		}
-		var body *ast.BlockStmt
-		switch loop := n.(type) {
-		case *ast.ForStmt:
-			body = loop.Body
-		case *ast.RangeStmt:
-			body = loop.Body
-		default:
-			return true
-		}
-		if body.Pos() > at.Pos() || body.End() < at.End() {
-			return true
-		}
-		ast.Inspect(body, func(m ast.Node) bool {
-			if stmt, ok := m.(ast.Stmt); ok && stmt.Pos() > at.Pos() && patternkit.AssignsVar(fn.Info, stmt, v) {
-				found = true
-			}
-			return !found
-		})
-		return !found
-	})
-	return found
 }
 
 // summary returns what a project function may return as its error.
@@ -1483,6 +1268,7 @@ func (f *errorFlow) handledBefore(fn patternkit.TypedFunc, v *types.Var, at ast.
 	path, _ := astutil.PathEnclosingInterval(fn.File.GoAST, at.Pos(), at.Pos())
 	for i := 1; i < len(path); i++ {
 		child := path[i-1]
+		var before []ast.Stmt // what runs before the child, in order
 		switch parent := path[i].(type) {
 		case *ast.IfStmt:
 			if parent.Else == child {
@@ -1490,28 +1276,52 @@ func (f *errorFlow) handledBefore(fn patternkit.TypedFunc, v *types.Var, at ast.
 					handled[s] = true
 				}
 			}
-		case *ast.BlockStmt:
-			for j := len(parent.List) - 1; j >= 0; j-- {
-				stmt := parent.List[j]
-				if stmt.Pos() >= child.Pos() {
-					continue
-				}
-				if patternkit.MayMutateVar(fn.Info, stmt, v) {
-					break
-				}
-				guard, ok := stmt.(*ast.IfStmt)
-				if !ok || guard.Else != nil || !patternkit.Terminates(guard.Body) {
-					continue
-				}
-				for _, s := range f.guardSentinels(fn, v, guard.Cond) {
-					handled[s] = true
-				}
+			before = []ast.Stmt{parent.Init}
+		case *ast.SwitchStmt:
+			before = []ast.Stmt{parent.Init}
+		case *ast.TypeSwitchStmt:
+			before = []ast.Stmt{parent.Init}
+		case *ast.ForStmt, *ast.RangeStmt:
+			// The next iteration comes after all of the loop.
+			if patternkit.MayMutateVar(fn.Info, parent, v) {
+				return handled
 			}
+		case *ast.BlockStmt:
+			before = parent.List
+		case *ast.CaseClause:
+			before = parent.Body
+		case *ast.CommClause:
+			before = append([]ast.Stmt{parent.Comm}, parent.Body...)
 		case *ast.FuncLit, *ast.FuncDecl:
 			return handled
 		}
+		for _, stmt := range slices.Backward(before) {
+			if stmt == nil || stmt.Pos() >= child.Pos() || isSwitchCase(stmt) {
+				continue
+			}
+			if patternkit.MayMutateVar(fn.Info, stmt, v) {
+				return handled
+			}
+			guard, ok := stmt.(*ast.IfStmt)
+			if !ok || guard.Else != nil || !patternkit.Terminates(guard.Body) {
+				continue
+			}
+			for _, s := range f.guardSentinels(fn, v, guard.Cond) {
+				handled[s] = true
+			}
+		}
 	}
 	return handled
+}
+
+// isSwitchCase reports a case of a switch or a select: one of its neighbours
+// runs, not each in turn.
+func isSwitchCase(stmt ast.Stmt) bool {
+	switch stmt.(type) {
+	case *ast.CaseClause, *ast.CommClause:
+		return true
+	}
+	return false
 }
 
 // guardSentinels returns the sentinels a condition tests the variable for,

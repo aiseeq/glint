@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -56,7 +57,7 @@ func (r *PaginationLimitUncappedRule) AnalyzeFile(ctx *core.FileContext) []*core
 		if !ok || fn.Body == nil {
 			continue
 		}
-		r.checkFunction(fn.Body, lr)
+		r.checkFunction(ctx, fn, lr)
 		r.checkReplacedBound(fn.Body, lr)
 	}
 	return lr.violations
@@ -132,14 +133,15 @@ func constantLike(expr ast.Expr) bool {
 	return false
 }
 
-func (r *PaginationLimitUncappedRule) checkFunction(body *ast.BlockStmt, lr *lineReporter) {
+func (r *PaginationLimitUncappedRule) checkFunction(ctx *core.FileContext, fn *ast.FuncDecl, lr *lineReporter) {
+	body := fn.Body
 	ast.Inspect(body, func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
 		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
 			return true
 		}
 		call, ok := assign.Rhs[0].(*ast.CallExpr)
-		if !ok || !isIntParse(call) || len(call.Args) == 0 || !pageSizeSource(body, call.Args[0]) {
+		if !ok || !isIntParse(call) || len(call.Args) == 0 || !pageSizeSource(ctx, fn, call.Args[0]) {
 			return true
 		}
 		parsed, ok := assign.Lhs[0].(*ast.Ident)
@@ -154,24 +156,6 @@ func (r *PaginationLimitUncappedRule) checkFunction(body *ast.BlockStmt, lr *lin
 	})
 }
 
-// lastAssigned returns the value a function last assigns to name before pos.
-func lastAssigned(body *ast.BlockStmt, name string, pos token.Pos) ast.Expr {
-	var value ast.Expr
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.End() > pos || len(assign.Lhs) != len(assign.Rhs) {
-			return true
-		}
-		for i, lhs := range assign.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok && ident.Name == name {
-				value = assign.Rhs[i]
-			}
-		}
-		return true
-	})
-	return value
-}
-
 // pageSizeQuery reports X.Get("limit") or X.FormValue("limit").
 func pageSizeQuery(expr ast.Expr) bool {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
@@ -183,13 +167,17 @@ func pageSizeQuery(expr ast.Expr) bool {
 }
 
 // pageSizeSource reports a parse argument that is a page-size query value,
-// or a variable last assigned one.
-func pageSizeSource(body *ast.BlockStmt, arg ast.Expr) bool {
-	if ident, ok := ast.Unparen(arg).(*ast.Ident); ok {
-		value := lastAssigned(body, ident.Name, arg.Pos())
-		return value != nil && pageSizeQuery(value)
+// or a variable that may hold one there: one path on which it does is enough.
+func pageSizeSource(ctx *core.FileContext, fn *ast.FuncDecl, arg ast.Expr) bool {
+	ident, ok := ast.Unparen(arg).(*ast.Ident)
+	if !ok {
+		return pageSizeQuery(arg)
 	}
-	return pageSizeQuery(arg)
+	info := helpers.VarInfo(ctx)
+	v, ok := info.Uses[ident].(*types.Var)
+	return ok && slices.ContainsFunc(helpers.ReachingDefinitions(info, fn, v, arg).List, func(def helpers.Definition) bool {
+		return pageSizeQuery(def.Value())
+	})
 }
 
 // isIntParse reports strconv.Atoi, ParseInt or ParseUint.

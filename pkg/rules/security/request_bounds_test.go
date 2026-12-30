@@ -76,6 +76,63 @@ func pageAfterLimit(req *http.Request) (int, int) {
 	assert.Equal(t, []int{13, 41}, ruleLines(t, NewPaginationLimitUncappedRule(), code))
 }
 
+// The parsed text may be the page size of the request on one path only: a
+// default, a closure or another variable of the same name does not hide it.
+func TestPaginationLimitUncapped_SourceOnOnePath(t *testing.T) {
+	lines := func(body string) []int {
+		return ruleLines(t, NewPaginationLimitUncappedRule(), `package api
+
+import (
+	"net/http"
+	"strconv"
+)
+
+func page(req *http.Request) int {
+	raw := req.URL.Query().Get("limit")
+`+body+`
+	return limit
+}
+`)
+	}
+	for name, body := range map[string]string{
+		"default in a branch": `	if raw == "" {
+		raw = "20"
+	}
+	limit, _ := strconv.Atoi(raw)`,
+		"closure never called": `	reset := func() { raw = "20" }
+	_ = reset
+	limit, _ := strconv.Atoi(raw)`,
+		"another variable of the name": `	{
+		raw := "20"
+		_ = raw
+	}
+	limit, _ := strconv.Atoi(raw)`,
+		"parsed in a closure": `	limit := 0
+	func() { limit, _ = strconv.Atoi(raw) }()`,
+	} {
+		assert.Len(t, lines(body), 1, name)
+	}
+	for name, body := range map[string]string{
+		"replaced on every path": `	raw = "20"
+	limit, _ := strconv.Atoi(raw)`,
+		"the inner variable is parsed": `	limit := 0
+	{
+		raw := "20"
+		limit, _ = strconv.Atoi(raw)
+	}
+	_ = raw`,
+		"default and a cap": `	if raw == "" {
+		raw = "20"
+	}
+	limit, _ := strconv.Atoi(raw)
+	limit = min(limit, 100)`,
+		"written after": `	limit, _ := strconv.Atoi(req.URL.Query().Get("offset"))
+	_ = raw`,
+	} {
+		assert.Empty(t, lines(body), name)
+	}
+}
+
 // A file at a fixed or $$-named path under /tmp, then used by sudo: another
 // local user creates it first (or a symlink in its place) and root runs or
 // writes their file. mktemp names are not predictable.
