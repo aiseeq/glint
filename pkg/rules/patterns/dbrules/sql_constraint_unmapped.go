@@ -338,14 +338,14 @@ func typedCaller(funcs []patternkit.TypedFunc, decl *ast.FuncDecl) (patternkit.T
 func shortRandomUniqueCallArgument(site patternkit.FuncCallSite, fn patternkit.TypedFunc) ast.Node {
 	randomVars := randomIdentifierVars(fn)
 	for _, arg := range site.Call.Args {
-		if node := truncatedRandomValue(arg, fn, randomVars, make(map[types.Object]bool)); node != nil {
+		if node := truncatedRandomValue(arg, fn, randomVars, make(map[*ast.Ident]bool)); node != nil {
 			return node
 		}
 	}
 	return nil
 }
 
-func truncatedRandomValue(expr ast.Expr, fn patternkit.TypedFunc, randomVars map[types.Object]bool, seen map[types.Object]bool) ast.Node {
+func truncatedRandomValue(expr ast.Expr, fn patternkit.TypedFunc, randomVars map[types.Object]bool, seen map[*ast.Ident]bool) ast.Node {
 	var found ast.Node
 	ast.Inspect(expr, func(n ast.Node) bool {
 		if found != nil {
@@ -362,45 +362,19 @@ func truncatedRandomValue(expr ast.Expr, fn patternkit.TypedFunc, randomVars map
 			}
 		}
 		if id, ok := n.(*ast.Ident); ok {
-			obj := fn.Info.Uses[id]
-			if obj != nil && !seen[obj] {
-				seen[obj] = true
-				if value := localObjectValue(fn, obj); value != nil {
-					found = truncatedRandomValue(value, fn, randomVars, seen)
+			if seen[id] {
+				return true
+			}
+			seen[id] = true
+			for _, value := range helpers.ReachingDefinitionsOf(fn.Info, fn.Decl, id).Values() {
+				if found = truncatedRandomValue(value, fn, randomVars, seen); found != nil {
+					break
 				}
 			}
 		}
 		return found == nil
 	})
 	return found
-}
-
-func localObjectValue(fn patternkit.TypedFunc, object types.Object) ast.Expr {
-	var value ast.Expr
-	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if fn.Info.Defs[name] == object && i < len(node.Values) {
-					value = node.Values[i]
-					return false
-				}
-			}
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok || i >= len(node.Rhs) {
-					continue
-				}
-				if fn.Info.Defs[id] == object || fn.Info.Uses[id] == object {
-					value = node.Rhs[i]
-					return false
-				}
-			}
-		}
-		return value == nil
-	})
-	return value
 }
 
 // randomIdentifierVars records UUID values and buffers filled by crypto/rand.

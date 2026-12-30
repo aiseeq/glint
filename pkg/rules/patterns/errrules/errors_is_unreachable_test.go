@@ -738,6 +738,38 @@ func Passed() bool { return errors.Is(pass(errors.New("other")), ErrBusy) }
 	assert.Equal(t, []string{"jobs/jobs.go:21"}, patterntest.FoundLines(violations))
 }
 
+// A return writes the named result a deferred closure reads.
+func TestErrorsIsTargetUnreachableNamedResultReadByDefer(t *testing.T) {
+	violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+		"jobs/jobs.go": `package jobs
+
+import "errors"
+
+var ErrBusy = errors.New("busy")
+
+func Returned() (code int, err error) {
+	defer func() {
+		if errors.Is(err, ErrBusy) {
+			println("busy")
+		}
+	}()
+	return 1, ErrBusy
+}
+
+func Never() (code int, err error) {
+	defer func() {
+		if errors.Is(err, ErrBusy) {
+			println("busy")
+		}
+	}()
+	return 1, errors.New("other")
+}
+`,
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"jobs/jobs.go:18"}, patterntest.FoundLines(violations))
+}
+
 // A deferred call that writes a named result changes what the caller gets.
 func TestErrorsIsTargetUnreachableNamedResultWrittenByDefer(t *testing.T) {
 	const head = `package jobs

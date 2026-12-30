@@ -142,13 +142,17 @@ func TestReachingDefinitions_Closures(t *testing.T) {
 			list: []string{"x = 3", "x = 1"}},
 		"place inside, another closure writes": {src: `func f() { x := 0; h := func() { use(x) }; g := func() { x = 1 }; g(); h() }`,
 			list: []string{"x := 0", "x = 1"}, hidden: true},
-		"place inside, address taken after":  {src: `func f() { x := 0; h := func() { use(x) }; g(&x); h() }` + track, list: []string{"x := 0"}, hidden: true},
-		"place inside, outer range":          {src: `func f(l []int) { for _, x := range l { func() { use(x) }() } }`, list: []string{"for _, x := range l"}},
-		"parameter of the closure":           {src: `func f() { x := 0; _ = x; func(x int) { use(x) }(1) }`, entry: true},
-		"parameter of the function, inside":  {src: `func f(x int) { func() { use(x) }() }`, entry: true},
-		"deferred write":                     {src: `func f() { x := 0; defer func() { x = 1 }(); use(x) }`, list: []string{"x := 0"}},
-		"deferred call given the address":    {src: `func f() { x := 0; defer g(&x); use(x) }` + track, list: []string{"x := 0"}},
-		"call that makes the deferred one":   {src: `func f() { x := 0; defer track(&x)(); use(x) }` + track, list: []string{"x := 0"}, hidden: true},
+		"place inside, address taken after": {src: `func f() { x := 0; h := func() { use(x) }; g(&x); h() }` + track, list: []string{"x := 0"}, hidden: true},
+		"place inside, outer range":         {src: `func f(l []int) { for _, x := range l { func() { use(x) }() } }`, list: []string{"for _, x := range l"}},
+		"parameter of the closure":          {src: `func f() { x := 0; _ = x; func(x int) { use(x) }(1) }`, entry: true},
+		"parameter of the function, inside": {src: `func f(x int) { func() { use(x) }() }`, entry: true},
+		"deferred write":                    {src: `func f() { x := 0; defer func() { x = 1 }(); use(x) }`, list: []string{"x := 0"}},
+		"deferred call given the address":   {src: `func f() { x := 0; defer g(&x); use(x) }` + track, list: []string{"x := 0"}},
+		"call that makes the deferred one":  {src: `func f() { x := 0; defer track(&x)(); use(x) }` + track, list: []string{"x := 0"}, hidden: true},
+		"result a return writes": {src: `func f() (n int, x int) { defer func() { use(x) }(); if cond() { return 1, 2 }; x = 3; return }`,
+			list: []string{"return 1, 2", "x = 3"}, entry: true},
+		"result, returns of closures": {src: `func f() (x int) { defer func() int { use(x); return 1 }(); func() int { return 2 }(); return 3 }`,
+			list: []string{"return 3"}, entry: true},
 		"place in the deferred closure":      {src: `func f() { x := 0; defer func() { use(x) }(); x = 1 }`, list: []string{"x := 0", "x = 1"}},
 		"place in a closure, deferred write": {src: `func f() { x := 0; defer func() { x = 1 }(); defer func() { use(x) }() }`, list: []string{"x := 0", "x = 1"}, hidden: true},
 	})
@@ -191,6 +195,52 @@ func TestReachingDefinitions_Value(t *testing.T) {
 	assert.Equal(t, []string{"0", "-", "-"}, value(`func f() { x := 0; x++; x += 2; use(x) }`))
 	assert.Equal(t, []string{"-"}, value(`func f() { var x int; use(x) }`))
 	assert.Equal(t, []string{"-"}, value(`func f(l []int) { for x := range l { use(x) } }`))
+}
+
+func TestReachingDefinitions_Sole(t *testing.T) {
+	sole := func(src string) string {
+		_, got := defsOf(t, src)
+		if value := got.Sole(); value != nil {
+			return types.ExprString(value)
+		}
+		return ""
+	}
+	assert.Equal(t, "1", sole(`func f() { x := 0; x = 1; use(x) }`))
+	assert.Empty(t, sole(`func f() { x := 0; if cond() { x = 1 }; use(x) }`))
+	assert.Empty(t, sole(`func f(x int) { if cond() { x = 1 }; use(x) }`))
+	assert.Empty(t, sole(`func f() { x := 0; p := &x; *p = 1; use(x) }`))
+	assert.Empty(t, sole(`func f() { x := 0; for cond() { use(x); x = 1 } }`))
+}
+
+// A rule that has only the body of a function gets what is written there.
+func TestReachingDefinitions_Body(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "case.go", `package p
+func f(a int) {
+	b := 1
+	use(a, b)
+}
+func use(...int) {}`, 0)
+	require.NoError(t, err)
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	_, err = new(types.Config).Check("p", fset, []*ast.File{file}, info)
+	require.NoError(t, err)
+	fn, ok := file.Decls[0].(*ast.FuncDecl)
+	require.True(t, ok)
+	stmt, ok := fn.Body.List[1].(*ast.ExprStmt)
+	require.True(t, ok)
+	call, ok := stmt.X.(*ast.CallExpr)
+	require.True(t, ok)
+	ask := func(arg int) Definitions {
+		ident, ok := call.Args[arg].(*ast.Ident)
+		require.True(t, ok)
+		return ReachingDefinitionsOf(info, fn.Body, ident)
+	}
+	param := ask(0)
+	assert.True(t, param.Entry)
+	assert.False(t, param.Complete)
+	assert.Empty(t, param.List)
+	assert.NotNil(t, ask(1).Sole())
 }
 
 // The walk is linear in the size of the function.

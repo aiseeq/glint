@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -207,22 +208,10 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 		if v.IsField() {
 			return false
 		}
-		values, ok := localValues(s.fn, s.info, v)
-		if !ok {
-			return false
-		}
-		for _, value := range values {
-			if value.call != nil {
-				if !s.nonZeroResult(value.call, value.result, depth-1) {
-					return false
-				}
-				continue
-			}
-			if !s.nonZero(value.expr, depth-1) {
-				return false
-			}
-		}
-		return true
+		defs := helpers.ReachingDefinitions(s.info, s.fn, v, e)
+		return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+			return !s.nonZeroDefinition(def, depth-1)
+		})
 	case *ast.SelectorExpr:
 		v, ok := s.info.Uses[e.Sel].(*types.Var)
 		if !ok {
@@ -245,6 +234,19 @@ func (s divisorSite) nonZero(expr ast.Expr, depth int) bool {
 		return s.nonZeroResult(e, 0, depth)
 	}
 	return false
+}
+
+// nonZeroDefinition reports an assignment of a value that cannot be zero, one
+// result of a call among them.
+func (s divisorSite) nonZeroDefinition(def helpers.Definition, depth int) bool {
+	if value := def.Value(); value != nil {
+		return s.nonZero(value, depth)
+	}
+	if def.Range || def.Updates() {
+		return false
+	}
+	call, ok := ast.Unparen(def.Source()).(*ast.CallExpr)
+	return ok && s.nonZeroResult(call, def.Index, depth)
 }
 
 // constantSign is the sign of a constant a decimal is built from: a number, or
@@ -362,66 +364,6 @@ func (s divisorSite) failureReturn(ret *ast.ReturnStmt, index int) bool {
 	}
 	lit, ok := ast.Unparen(ret.Results[index]).(*ast.CompositeLit)
 	return ok && len(lit.Elts) == 0
-}
-
-// divisorLocal is a value a local variable is given: an expression, or,
-// when call is set, its result number result.
-type divisorLocal struct {
-	expr   ast.Expr
-	call   *ast.CallExpr
-	result int
-}
-
-// localValues returns every value a local variable is given: its
-// definition and each later assignment. ok is false when one of them is not
-// a plain single value - the zero value of a bare declaration, one result of
-// a call, a compound assignment - or the variable's address is taken.
-func localValues(fn *ast.FuncDecl, info *types.Info, v *types.Var) ([]divisorLocal, bool) {
-	var values []divisorLocal
-	ok := true
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				ident, isIdent := lhs.(*ast.Ident)
-				if !isIdent || (info.Defs[ident] != v && info.Uses[ident] != v) {
-					continue
-				}
-				if node.Tok != token.DEFINE && node.Tok != token.ASSIGN {
-					ok = false
-					continue
-				}
-				if len(node.Lhs) != len(node.Rhs) {
-					// x, err := f(): result i of the call.
-					call, isCall := node.Rhs[0].(*ast.CallExpr)
-					if len(node.Rhs) != 1 || !isCall {
-						ok = false
-						continue
-					}
-					values = append(values, divisorLocal{call: call, result: i})
-					continue
-				}
-				values = append(values, divisorLocal{expr: node.Rhs[i]})
-			}
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if info.Defs[name] != v {
-					continue
-				}
-				if len(node.Values) != len(node.Names) {
-					ok = false
-					continue
-				}
-				values = append(values, divisorLocal{expr: node.Values[i]})
-			}
-		case *ast.UnaryExpr:
-			if ident, isIdent := node.X.(*ast.Ident); isIdent && node.Op == token.AND && info.Uses[ident] == v {
-				ok = false
-			}
-		}
-		return ok
-	})
-	return values, ok && len(values) > 0
 }
 
 // divisionHelperParam reports a divisor read from a parameter of a function

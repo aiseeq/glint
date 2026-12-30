@@ -189,7 +189,7 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 	}
 
 	var violations []*core.Violation
-	if !recorded && !skipsUnparsed(body, ifStmt, errNames) {
+	if !recorded && !skipsUnparsed(ctx, body, ifStmt, errNames) {
 		for _, skip := range skips {
 			pos := ctx.PositionFor(skip)
 			v := r.CreateViolation(ctx.RelPath, pos.Line,
@@ -220,9 +220,9 @@ func (r *MaskedErrorOrConditionRule) checkBranch(
 // skipsUnparsed reports a skip whose error comes from a parse of the item:
 // an item that does not parse is not one of those looked for, and skipping
 // it is the filter itself.
-func skipsUnparsed(body *ast.BlockStmt, ifStmt *ast.IfStmt, errNames map[string]bool) bool {
+func skipsUnparsed(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.IfStmt, errNames map[string]bool) bool {
 	for name := range errNames {
-		if call := errSourceExpr(body, ifStmt, name); isParseCall(call) && !parsesRequestInput(body, call) {
+		if call := errSourceExpr(ctx, body, ifStmt, name); isParseCall(call) && !parsesRequestInput(helpers.VarInfo(ctx), body, call) {
 			return true
 		}
 	}

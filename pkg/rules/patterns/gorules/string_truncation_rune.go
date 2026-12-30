@@ -6,12 +6,14 @@ import (
 	"go/types"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -268,21 +270,24 @@ func looksAtRunes(body *ast.BlockStmt, info *types.Info) bool {
 // steps after it (ASCII replacements, case changes, trims) kept it ASCII. Each
 // byte of such a string is a whole character.
 func asciiBefore(file *ast.File, body *ast.BlockStmt, slice *ast.SliceExpr, info *types.Info) bool {
-	return asciiValue(file, body, slice.X, slice.Pos(), info, maxASCIITrace)
+	return asciiValue(file, body, slice.X, info, maxASCIITrace)
 }
 
 // maxASCIITrace bounds the assignments followed back from a cut.
 const maxASCIITrace = 8
 
-// asciiValue reports an expression, evaluated at pos, whose value is ASCII.
-func asciiValue(file *ast.File, body *ast.BlockStmt, expr ast.Expr, pos token.Pos, info *types.Info, depth int) bool {
+// asciiValue reports an expression whose value is ASCII, a variable by every
+// value that may reach it.
+func asciiValue(file *ast.File, body *ast.BlockStmt, expr ast.Expr, info *types.Info, depth int) bool {
 	if depth == 0 {
 		return false
 	}
 	switch value := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		rhs, at, ok := lastAssignment(body, info.ObjectOf(value), pos, info)
-		return ok && asciiValue(file, body, rhs, at, info, depth-1)
+		defs := helpers.ReachingDefinitionsOf(info, body, value)
+		return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+			return !asciiValue(file, body, def.Value(), info, depth-1)
+		})
 	case *ast.CallExpr:
 		return asciiCall(file, body, value, info, depth)
 	}
@@ -296,7 +301,7 @@ func asciiCall(file *ast.File, body *ast.BlockStmt, call *ast.CallExpr, info *ty
 	if len(call.Args) == 0 {
 		return false
 	}
-	input := func() bool { return asciiValue(file, body, call.Args[0], call.Pos(), info, depth-1) }
+	input := func() bool { return asciiValue(file, body, call.Args[0], info, depth-1) }
 	if patternkit.IsPackageFuncCall(file, info, call, "strings", "ToLower", "ToUpper", "TrimSpace", "Trim", "TrimLeft", "TrimRight", "TrimPrefix", "TrimSuffix") {
 		return input()
 	}
@@ -309,29 +314,6 @@ func asciiCall(file *ast.File, body *ast.BlockStmt, call *ast.CallExpr, info *ty
 	}
 	pattern, ok := compiledPattern(file, sel.X, info)
 	return ok && (removesNonASCII(pattern) || input())
-}
-
-// lastAssignment returns the value last assigned to obj by a statement that
-// ends before pos, and where that statement starts.
-func lastAssignment(body *ast.BlockStmt, obj types.Object, pos token.Pos, info *types.Info) (ast.Expr, token.Pos, bool) {
-	if obj == nil {
-		return nil, token.NoPos, false
-	}
-	var last ast.Expr
-	at := token.NoPos
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.End() > pos || len(assign.Lhs) != len(assign.Rhs) {
-			return true
-		}
-		for i, lhs := range assign.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok && info.ObjectOf(ident) == obj {
-				last, at = assign.Rhs[i], assign.Pos()
-			}
-		}
-		return true
-	})
-	return last, at, last != nil
 }
 
 // compiledPattern returns the parsed pattern of regexp.MustCompile(<literal>),

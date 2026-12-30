@@ -12,7 +12,8 @@ import (
 // variable. A write of a field or of an element of the variable is not one.
 type Definition struct {
 	// Node is the *ast.AssignStmt, *ast.IncDecStmt, *ast.ValueSpec or
-	// *ast.RangeStmt that writes.
+	// *ast.RangeStmt that writes, or the *ast.ReturnStmt that gives a named
+	// result the value a deferred closure reads.
 	Node ast.Node
 	LHS  []ast.Expr
 	// RHS holds the values: one per variable, or the one call, receive, index
@@ -61,8 +62,69 @@ type Definitions struct {
 	Complete bool
 }
 
+// Sole returns the one value the variable holds at the place, nil where it may
+// hold another: a parameter, two assignments, a write out of sight.
+func (d Definitions) Sole() ast.Expr {
+	if !d.Complete || d.Entry || len(d.List) != 1 {
+		return nil
+	}
+	return d.List[0].Value()
+}
+
+// Values returns the values the variable may hold at the place, of the writes
+// that have one.
+func (d Definitions) Values() []ast.Expr {
+	var values []ast.Expr
+	for _, def := range d.List {
+		if value := def.Value(); value != nil {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// Before returns the writes that stand before the place, the nearest first:
+// what a reader takes the value from. A loop also brings writes from below.
+func (d Definitions) Before(at ast.Node) []Definition {
+	var before []Definition
+	for _, def := range slices.Backward(d.List) {
+		if def.Node.Pos() < at.Pos() {
+			before = append(before, def)
+		}
+	}
+	return before
+}
+
+// Source returns what a write takes the value from: Value, the call or the
+// receive that gives several, the collection of a range, y of x += y. It is
+// nil for the zero value and for x++.
+func (d Definition) Source() ast.Expr {
+	if len(d.RHS) == len(d.LHS) {
+		return d.RHS[d.Index]
+	}
+	if len(d.RHS) > 0 {
+		return d.RHS[0]
+	}
+	return nil
+}
+
+// ReachingDefinitionsOf is ReachingDefinitions for the variable an identifier
+// names, at the identifier. The answer is empty, and not complete, for any
+// other name.
+func ReachingDefinitionsOf(info *types.Info, fn ast.Node, ident *ast.Ident) Definitions {
+	if info == nil {
+		return Definitions{}
+	}
+	v, ok := info.Uses[ident].(*types.Var)
+	if !ok {
+		return Definitions{}
+	}
+	return ReachingDefinitions(info, fn, v, ident)
+}
+
 // ReachingDefinitions returns the writes of a variable that may reach a node
-// of fn, an *ast.FuncDecl or an *ast.FuncLit outside of any function. A write
+// of fn: a function outside of any other, or its body, where what a variable
+// declared outside of the body holds is not complete. A write
 // that cannot reach the node may be listed - where both branches of an if write
 // after it, say - but none that can is left out of a complete answer.
 func ReachingDefinitions(info *types.Info, fn ast.Node, v *types.Var, at ast.Node) Definitions {
@@ -192,6 +254,9 @@ func (w *defsWalk) outward() bool {
 		}
 	}
 	w.entry = IsPackageLevel(w.v) || declaresInSignature(w.info, w.home, w.v)
+	if outside := w.v.Pos() < w.home.Pos() || w.v.Pos() >= w.home.End(); outside {
+		w.entry, w.hidden = true, true
+	}
 	return false
 }
 
@@ -302,6 +367,46 @@ func (w *defsWalk) addLoop(loop ast.Stmt) {
 	}
 }
 
+// returned returns the write of a named result by a return of home: a closure
+// home defers reads it after that.
+func (w *defsWalk) returned(stmt *ast.ReturnStmt) []Definition {
+	results := signatureOf(w.home).Results
+	if !w.crossed || results == nil || len(stmt.Results) == 0 {
+		return nil
+	}
+	for _, n := range w.path[:w.homeAt] {
+		if _, ok := n.(*ast.FuncLit); ok && n.Pos() <= stmt.Pos() && stmt.End() <= n.End() {
+			return nil // It returns from the closure.
+		}
+	}
+	index := -1
+	var names []ast.Expr
+	for _, field := range results.List {
+		for _, name := range field.Names {
+			if w.info.Defs[name] == w.v {
+				index = len(names)
+			}
+			names = append(names, name)
+		}
+	}
+	if index < 0 {
+		return nil
+	}
+	return []Definition{{Node: stmt, LHS: names, RHS: stmt.Results, Index: index}}
+}
+
+// signatureOf returns the parameters and results of a function, none of them
+// for a body alone.
+func signatureOf(fn ast.Node) *ast.FuncType {
+	switch node := fn.(type) {
+	case *ast.FuncDecl:
+		return node.Type
+	case *ast.FuncLit:
+		return node.Type
+	}
+	return &ast.FuncType{}
+}
+
 // madeFrom returns where the writes begin that may follow the making of the
 // closure at an index of the path: at the closure, or at the outermost loop
 // around it, whose next iteration writes while the closure of this one lives.
@@ -335,6 +440,8 @@ func (w *defsWalk) addWrites(root ast.Node, from token.Pos, leaving bool) {
 			return !leaving || w.holdsPlace(node) || !leavesFunction(node.Body)
 		case *ast.CommClause:
 			return !leaving || w.holdsPlace(node) || !leavesFunction(node.Body)
+		case *ast.ReturnStmt:
+			w.add(w.returned(node)...)
 		case ast.Stmt:
 			w.add(w.writes(node)...)
 		}
@@ -538,12 +645,10 @@ func (w *defsWalk) ranged(stmt *ast.RangeStmt) (Definition, bool) {
 
 // declaresInSignature reports a parameter, a receiver or a named result.
 func declaresInSignature(info *types.Info, fn ast.Node, v *types.Var) bool {
-	var lists []*ast.FieldList
-	switch node := fn.(type) {
-	case *ast.FuncDecl:
-		lists = []*ast.FieldList{node.Recv, node.Type.Params, node.Type.Results}
-	case *ast.FuncLit:
-		lists = []*ast.FieldList{node.Type.Params, node.Type.Results}
+	signature := signatureOf(fn)
+	lists := []*ast.FieldList{signature.Params, signature.Results}
+	if decl, ok := fn.(*ast.FuncDecl); ok {
+		lists = append(lists, decl.Recv)
 	}
 	for _, list := range lists {
 		if list == nil {

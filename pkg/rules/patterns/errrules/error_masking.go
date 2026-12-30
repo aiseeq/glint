@@ -277,8 +277,8 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	// Уточнение готового значения прощается, пока разбирается не запрос
 	// клиента: неразобранный параметр запроса — ошибка клиента, и ответ с
 	// подставленным значением её прячет.
-	sourceCall := errSourceExpr(fn.Body, stmt, errName)
-	fromRequest := parsesRequestInput(fn.Body, sourceCall)
+	sourceCall := errSourceExpr(ctx, fn.Body, stmt, errName)
+	fromRequest := parsesRequestInput(helpers.VarInfo(ctx), fn.Body, sourceCall)
 	if guardOnlyRefinesReadyValues(fn, stmt) && !fromRequest &&
 		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(fn, stmt, sourceCall) {
 		return nil
@@ -724,29 +724,34 @@ func definingBlock(body *ast.BlockStmt, stmt *ast.IfStmt, name string) *ast.Bloc
 	return block
 }
 
-// errSourceExpr returns the call the checked error comes from: in the Init of
-// the if or in the nearest assignment before it.
-func errSourceExpr(body *ast.BlockStmt, stmt *ast.IfStmt, errName string) *ast.CallExpr {
-	var source *ast.CallExpr
-	consider := func(assign *ast.AssignStmt) {
-		if len(assign.Rhs) != 1 || !patternkit.AssignsName(assign, errName) {
-			return
+// errSourceExpr returns the call the error an if checks comes from: of the
+// assignments that may reach the condition, the nearest that stores a call.
+func errSourceExpr(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) *ast.CallExpr {
+	checked := identNamed(stmt.Cond, errName)
+	if checked == nil {
+		return nil
+	}
+	for _, def := range helpers.ReachingDefinitionsOf(helpers.VarInfo(ctx), body, checked).Before(checked) {
+		if def.Range {
+			continue
 		}
-		if call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr); ok {
-			source = call
+		if call, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok {
+			return call
 		}
 	}
-	if assign, ok := stmt.Init.(*ast.AssignStmt); ok {
-		consider(assign)
-		return source
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() < stmt.Pos() {
-			consider(assign)
+	return nil
+}
+
+// identNamed returns the first identifier of the name in an expression.
+func identNamed(expr ast.Expr, name string) *ast.Ident {
+	var found *ast.Ident
+	helpers.ContainsNode[*ast.Ident](expr, func(ident *ast.Ident) bool {
+		if ident.Name == name {
+			found = ident
 		}
-		return true
+		return found != nil
 	})
-	return source
+	return found
 }
 
 // isParseCall reports a call that checks the shape of its input: strconv,
@@ -775,23 +780,24 @@ var requestValueMethods = map[string]bool{"FormValue": true, "PostFormValue": tr
 // parsesRequestInput reports a call that parses a value of the request: an
 // argument read by r.URL.Query().Get, a query copy's Get, FormValue,
 // PostFormValue, PathValue or mux.Vars(r)[...], directly or through a local.
-func parsesRequestInput(body *ast.BlockStmt, call *ast.CallExpr) bool {
+func parsesRequestInput(info *types.Info, body *ast.BlockStmt, call *ast.CallExpr) bool {
 	if call == nil {
 		return false
 	}
 	for _, arg := range call.Args {
-		if isRequestValue(body, arg, 2) {
+		if isRequestValue(info, body, arg, 2) {
 			return true
 		}
 	}
 	return false
 }
 
-func isRequestValue(body *ast.BlockStmt, expr ast.Expr, depth int) bool {
+func isRequestValue(info *types.Info, body *ast.BlockStmt, expr ast.Expr, depth int) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		value := localValue(body, e.Name)
-		return depth > 0 && value != nil && isRequestValue(body, value, depth-1)
+		return depth > 0 && slices.ContainsFunc(helpers.ReachingDefinitionsOf(info, body, e).Values(), func(value ast.Expr) bool {
+			return isRequestValue(info, body, value, depth-1)
+		})
 	case *ast.IndexExpr:
 		inner, ok := ast.Unparen(e.X).(*ast.CallExpr)
 		if !ok {
@@ -807,42 +813,22 @@ func isRequestValue(body *ast.BlockStmt, expr ast.Expr, depth int) bool {
 		if requestValueMethods[sel.Sel.Name] {
 			return true
 		}
-		return sel.Sel.Name == "Get" && isQueryValues(body, sel.X)
+		return sel.Sel.Name == "Get" && isQueryValues(info, body, sel.X)
 	}
 	return false
 }
 
 // isQueryValues reports r.URL.Query() or a local holding it.
-func isQueryValues(body *ast.BlockStmt, expr ast.Expr) bool {
+func isQueryValues(info *types.Info, body *ast.BlockStmt, expr ast.Expr) bool {
 	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		value := localValue(body, ident.Name)
-		return value != nil && strings.HasSuffix(types.ExprString(value), ".URL.Query()")
+		return slices.ContainsFunc(helpers.ReachingDefinitionsOf(info, body, ident).Values(), readsQuery)
 	}
-	return strings.HasSuffix(types.ExprString(expr), ".URL.Query()")
+	return readsQuery(expr)
 }
 
-// localValue returns the value a := (an if-init too) gives name in the
-// function; nil when there is none or more than one.
-func localValue(body *ast.BlockStmt, name string) ast.Expr {
-	var value ast.Expr
-	count := 0
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != len(assign.Rhs) {
-			return true
-		}
-		for i, lhs := range assign.Lhs {
-			if helpers.IsIdentNamed(lhs, name) {
-				value = assign.Rhs[i]
-				count++
-			}
-		}
-		return true
-	})
-	if count != 1 {
-		return nil
-	}
-	return value
+// readsQuery reports r.URL.Query().
+func readsQuery(expr ast.Expr) bool {
+	return strings.HasSuffix(types.ExprString(expr), ".URL.Query()")
 }
 
 // assignedIdents собирает идентификаторы, стоящие непосредственно слева в

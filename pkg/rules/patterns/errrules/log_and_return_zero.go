@@ -119,7 +119,7 @@ func (r *LogAndReturnZeroRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 				}
 			}
 		})
-		if ret := unparsedInputReturned(fn, inputs); ret != nil {
+		if ret := unparsedInputReturned(ctx, fn, inputs); ret != nil {
 			violations = append(violations, r.violationAt(ctx, ret,
 				"Input that none of the parsers read is returned unchanged — the caller takes the raw text for a parsed value"))
 		}
@@ -214,7 +214,7 @@ func derivedOnlyFrom(expr ast.Expr, inputs map[string]bool) bool {
 //	return value // text no layout reads passes for a date
 //
 // The function has no error result, so the failure leaves without a sign.
-func unparsedInputReturned(fn *ast.FuncDecl, inputs map[string]bool) *ast.ReturnStmt {
+func unparsedInputReturned(ctx *core.FileContext, fn *ast.FuncDecl, inputs map[string]bool) *ast.ReturnStmt {
 	if len(fn.Body.List) == 0 || fn.Type.Results.NumFields() != 1 {
 		return nil
 	}
@@ -248,7 +248,7 @@ func unparsedInputReturned(fn *ast.FuncDecl, inputs map[string]bool) *ast.Return
 			if !ok || len(ifStmt.Body.List) != 1 {
 				continue
 			}
-			source := errSourceExpr(fn.Body, ifStmt, errName)
+			source := errSourceExpr(ctx, fn.Body, ifStmt, errName)
 			if !isParseCall(source) || !slices.ContainsFunc(source.Args, func(arg ast.Expr) bool { return helpers.IsIdentNamed(arg, input.Name) }) {
 				continue
 			}

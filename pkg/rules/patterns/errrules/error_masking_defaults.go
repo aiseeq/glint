@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -144,20 +145,21 @@ func exprListText(list []ast.Expr) string {
 //
 // limit=abc is a client error, and the answer with 50 rows hides it.
 func (r *ErrorMaskingRule) checkParseHelperDefaults(ctx *core.FileContext) []*core.Violation {
-	helpers := make(map[string]*ast.IfStmt)
+	defaulting := make(map[string]*ast.IfStmt)
 	for _, decl := range ctx.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil || fn.Recv != nil {
 			continue
 		}
 		if guard := parseWithDefaultGuard(fn); guard != nil {
-			helpers[fn.Name.Name] = guard
+			defaulting[fn.Name.Name] = guard
 		}
 	}
-	if len(helpers) == 0 {
+	if len(defaulting) == 0 {
 		return nil
 	}
 	reported := make(map[string]bool)
+	info := helpers.VarInfo(ctx)
 	var violations []*core.Violation
 	for _, decl := range ctx.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -170,14 +172,14 @@ func (r *ErrorMaskingRule) checkParseHelperDefaults(ctx *core.FileContext) []*co
 				return true
 			}
 			ident, ok := call.Fun.(*ast.Ident)
-			if !ok || helpers[ident.Name] == nil || reported[ident.Name] || len(call.Args) == 0 {
+			if !ok || defaulting[ident.Name] == nil || reported[ident.Name] || len(call.Args) == 0 {
 				return true
 			}
-			if !isRequestValue(fn.Body, call.Args[0], 2) {
+			if !isRequestValue(info, fn.Body, call.Args[0], 2) {
 				return true
 			}
 			reported[ident.Name] = true
-			pos := ctx.PositionFor(helpers[ident.Name])
+			pos := ctx.PositionFor(defaulting[ident.Name])
 			v := r.CreateViolation(ctx.RelPath, pos.Line,
 				ident.Name+" answers an unparsable request parameter with its default - the client's error passes for a valid request")
 			v.WithCode(ctx.GetLine(pos.Line))

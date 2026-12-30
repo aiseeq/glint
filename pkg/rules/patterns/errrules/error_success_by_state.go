@@ -87,7 +87,7 @@ func (r *ErrorSuccessByStateRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 			if errName == "" {
 				return
 			}
-			failed := errSourceExpr(body, branch, errName)
+			failed := errSourceExpr(ctx, body, branch, errName)
 			derived := map[string]bool{errName: true}
 			for _, own := range branch.Body.List {
 				markErrDerived(own, derived)
