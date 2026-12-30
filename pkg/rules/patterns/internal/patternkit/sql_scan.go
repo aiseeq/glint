@@ -2,7 +2,6 @@ package patternkit
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"regexp"
 	"strings"
@@ -34,53 +33,6 @@ func SqlxReadArgs(info *types.Info, call *ast.CallExpr) (int, int, bool) {
 		return 0, 0, false
 	}
 	return destIdx, queryIdx, true
-}
-
-// DefiningValue returns the value a local variable is declared with: x :=
-// value, var x = value.
-func DefiningValue(fn *ast.FuncDecl, info *types.Info, ident *ast.Ident) ast.Expr {
-	obj := info.Uses[ident]
-	if obj == nil {
-		return nil
-	}
-	var value ast.Expr
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		if value != nil {
-			return false
-		}
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			if node.Tok != token.DEFINE || len(node.Lhs) != len(node.Rhs) {
-				return true
-			}
-			for i, lhs := range node.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && info.Defs[id] == obj {
-					value = node.Rhs[i]
-				}
-			}
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if info.Defs[name] == obj && i < len(node.Values) {
-					value = node.Values[i]
-				}
-			}
-		}
-		return true
-	})
-	if value == nil {
-		// x, err := db.Query(...): the first value of a call.
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || assign.Tok != token.DEFINE || len(assign.Rhs) != 1 || value != nil {
-				return value == nil
-			}
-			if id, ok := assign.Lhs[0].(*ast.Ident); ok && info.Defs[id] == obj {
-				value = assign.Rhs[0]
-			}
-			return true
-		})
-	}
-	return value
 }
 
 // TypeName writes a type without package paths: models.Investment is

@@ -524,14 +524,12 @@ func divisorSources(fn *ast.FuncDecl, info *types.Info, divisor ast.Expr) diviso
 				if depth == 0 {
 					return true
 				}
-				value := patternkit.DefiningValue(fn, info, x)
-				if value == nil {
-					return true
+				for _, value := range helpers.ReachingDefinitionsOf(info, fn, x).Origins() {
+					if fieldChain(value) {
+						origins.texts = append(origins.texts, types.ExprString(value))
+					}
+					collect(value, depth-1)
 				}
-				if fieldChain(value) {
-					origins.texts = append(origins.texts, types.ExprString(value))
-				}
-				collect(value, depth-1)
 			}
 			return true
 		})

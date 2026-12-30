@@ -27,8 +27,8 @@ func init() {
 
 // findInFlow returns the first node of expr, or of a value assigned to a
 // variable expr reads, that match accepts.
-func findInFlow(info *types.Info, assigned map[types.Object][]ast.Expr, expr ast.Expr, match func(ast.Node) bool) ast.Node {
-	seen := make(map[types.Object]bool)
+func findInFlow(info *types.Info, assigned helpers.VarsOf, expr ast.Expr, match func(ast.Node) bool) ast.Node {
+	seen := make(map[*ast.Ident]bool)
 	var visit func(ast.Expr, int) ast.Node
 	visit = func(e ast.Expr, depth int) ast.Node {
 		var found ast.Node
@@ -47,13 +47,15 @@ func findInFlow(info *types.Info, assigned map[types.Object][]ast.Expr, expr ast
 			if !ok || depth == 0 {
 				return true
 			}
-			obj := info.ObjectOf(ident)
-			if obj == nil || seen[obj] {
+			if seen[ident] {
 				return true
 			}
-			seen[obj] = true
-			for _, value := range assigned[obj] {
-				if hit := visit(value, depth-1); hit != nil {
+			seen[ident] = true
+			for _, def := range assigned.Of(ident).List {
+				if def.Range || len(def.RHS) != len(def.LHS) {
+					continue
+				}
+				if hit := visit(def.Source(), depth-1); hit != nil {
 					found = hit
 					return false
 				}
@@ -114,7 +116,7 @@ func NewDecimalInputSeparatorNormalizedByReplaceRule() *patternkit.TypedFuncRule
 		if fn.Body == nil {
 			return nil
 		}
-		assigned := patternkit.ValueAssignments(scope.Info, fn.Body)
+		assigned := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		reported := make(map[ast.Node]bool)
 		for _, parse := range numberParses(scope.Info, fn.Body) {
@@ -153,7 +155,7 @@ func removesSeparator(info *types.Info, call *ast.CallExpr) bool {
 
 // scrapedText reports text taken out of a page by a regular expression: a
 // machine-rendered number in the one notation of its source, not typed input.
-func scrapedText(info *types.Info, assigned map[types.Object][]ast.Expr, expr ast.Expr) bool {
+func scrapedText(info *types.Info, assigned helpers.VarsOf, expr ast.Expr) bool {
 	return findInFlow(info, assigned, expr, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -187,7 +189,7 @@ func NewParseTruncatesInputAtSeparatorRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		assigned := patternkit.ValueAssignments(scope.Info, fn.Body)
+		assigned := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		reported := make(map[ast.Node]bool)
 		for _, parse := range numberParses(scope.Info, fn.Body) {
@@ -210,7 +212,7 @@ var separatorIndexFuncs = []string{"Index", "IndexByte", "IndexRune", "IndexAny"
 
 // headOfSeparator reports s[:i] with i the position strings.Index* found in
 // s, whose tail (s[i:], s[i+1:]) the body never reads.
-func headOfSeparator(info *types.Info, assigned map[types.Object][]ast.Expr, body *ast.BlockStmt, n ast.Node) bool {
+func headOfSeparator(info *types.Info, assigned helpers.VarsOf, body *ast.BlockStmt, n ast.Node) bool {
 	slice, ok := n.(*ast.SliceExpr)
 	if !ok || slice.Low != nil || slice.High == nil {
 		return false
@@ -220,11 +222,7 @@ func headOfSeparator(info *types.Info, assigned map[types.Object][]ast.Expr, bod
 		return false
 	}
 	obj := info.ObjectOf(index)
-	values := assigned[obj]
-	if len(values) != 1 {
-		return false
-	}
-	call, ok := ast.Unparen(values[0]).(*ast.CallExpr)
+	call, ok := ast.Unparen(assigned.Of(index).Sole()).(*ast.CallExpr)
 	if !ok || !slices.ContainsFunc(separatorIndexFuncs, func(name string) bool { return patternkit.IsPkgFunc(info, call, "strings", name) }) {
 		return false
 	}
@@ -300,7 +298,7 @@ func payloadNumbers(info *types.Info, body *ast.BlockStmt) map[types.Object]bool
 			return true
 		}
 		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-		if !ok || !isNumberParse(info, call) || !readsPayloadField(info, call.Args[0], patternkit.ValueAssignments(info, body)) {
+		if !ok || !isNumberParse(info, call) || !readsPayloadField(info, call.Args[0], helpers.VarsOf{Info: info, Fn: body}) {
 			return true
 		}
 		if ident, ok := assign.Lhs[0].(*ast.Ident); ok && ident.Name != "_" {
@@ -313,7 +311,7 @@ func payloadNumbers(info *types.Info, body *ast.BlockStmt) map[types.Object]bool
 
 // readsPayloadField reports an expression reading, directly or through a
 // variable, a struct field with a json or xml tag.
-func readsPayloadField(info *types.Info, expr ast.Expr, assigned map[types.Object][]ast.Expr) bool {
+func readsPayloadField(info *types.Info, expr ast.Expr, assigned helpers.VarsOf) bool {
 	return findInFlow(info, assigned, expr, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectorExpr)
 		if !ok {
@@ -407,7 +405,7 @@ func NewEnvBoolParsedByStringEqualityRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		assigned := patternkit.ValueAssignments(scope.Info, fn.Body)
+		assigned := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			value, ok := truthLiteralComparison(scope.Info, n)
@@ -556,12 +554,8 @@ func rangedStringList(info *types.Info, body *ast.BlockStmt, x ast.Expr) *ast.Co
 	if !ok {
 		return nil
 	}
-	obj := info.ObjectOf(ident)
-	if values := patternkit.ValueAssignments(info, body)[obj]; len(values) == 1 {
-		lit, _ := ast.Unparen(values[0]).(*ast.CompositeLit)
-		return lit
-	}
-	return nil
+	lit, _ := ast.Unparen(helpers.ReachingDefinitionsOf(info, body, ident).Sole()).(*ast.CompositeLit)
+	return lit
 }
 
 // swappedDayMonth returns two layouts of the list that differ only by the

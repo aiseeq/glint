@@ -134,7 +134,7 @@ func isFmtSprintf(info *types.Info, call *ast.CallExpr) bool {
 func nameBuilder(scope patternkit.FuncScope, fn *ast.FuncDecl, name ast.Expr) (*ast.CallExpr, *types.Info, *ast.FuncDecl) {
 	expr := ast.Unparen(name)
 	if ident, ok := expr.(*ast.Ident); ok {
-		expr = patternkit.SingleDefinitions(scope.Info, fn.Body)[scope.Info.ObjectOf(ident)]
+		expr = ast.Unparen(helpers.ReachingDefinitionsOf(scope.Info, fn, ident).Sole())
 	}
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
@@ -242,7 +242,7 @@ func boundedWidth(info *types.Info, fn *ast.FuncDecl, arg ast.Expr, verb string)
 			if n := truncation(info, fn, obj); n > 0 {
 				return n, fmt.Sprintf("%s cut to %d", e.Name, n)
 			}
-			if def := patternkit.SingleDefinitions(info, fn.Body)[obj]; def != nil {
+			if def := helpers.ReachingDefinitionsOf(info, fn, e).Sole(); def != nil {
 				return boundedWidth(info, fn, def, verb)
 			}
 		}
@@ -263,7 +263,7 @@ func byteLength(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) int {
 	if !ok {
 		return 0
 	}
-	call, ok := patternkit.SingleDefinitions(info, fn.Body)[info.ObjectOf(ident)].(*ast.CallExpr)
+	call, ok := ast.Unparen(helpers.ReachingDefinitionsOf(info, fn, ident).Sole()).(*ast.CallExpr)
 	if !ok || len(call.Args) != 2 {
 		return 0
 	}

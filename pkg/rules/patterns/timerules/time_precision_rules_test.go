@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
+	"github.com/stretchr/testify/assert"
 )
 
 // Repro from a real project: the inclusive end of a day was next midnight
@@ -145,4 +147,19 @@ func inZone(d time.Time, loc *time.Location) time.Time {
 	return time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, loc)
 }
 `)
+}
+
+// The clock a date is formatted from is the one the variable may hold there.
+func TestDateFromLocalClock_VariableAssignedAgain(t *testing.T) {
+	source := func(body string) map[string]string {
+		return map[string]string{"app/app.go": "package app\n\nimport \"time\"\n\nfunc Day(local bool) string {\n" + body + "}\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewDateFromLocalClockRule(), nil, map[string]map[string]string{
+		"local on one path":   source("\tnow := time.Now().UTC()\n\tif local {\n\t\tnow = time.Now()\n\t}\n\treturn now.Format(\"2006-01-02\")\n"),
+		"normalized before":   source("\tnow := time.Now()\n\tnow = now.UTC()\n\treturn now.Format(\"2006-01-02\")\n"),
+		"normalized after it": source("\tnow := time.Now()\n\tday := now.Format(\"2006-01-02\")\n\tnow = now.UTC()\n\t_ = now\n\treturn day\n"),
+	})
+	assert.Equal(t, []string{"app/app.go:10"}, rulestest.ViolationPlaces(found["local on one path"]))
+	assert.Empty(t, found["normalized before"])
+	assert.Equal(t, []string{"app/app.go:7"}, rulestest.ViolationPlaces(found["normalized after it"]))
 }

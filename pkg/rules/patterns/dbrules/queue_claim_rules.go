@@ -180,15 +180,16 @@ func NewForUpdateOutsideTransactionRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		defs := patternkit.SingleDefinitions(scope.Info, fn.Body)
+		defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || !queryMethods[helpers.CalleeName(call)] || !onPool(scope.Info, call) {
 				return true
 			}
-			text := queryText(scope.Info, defs, call)
-			if strings.Contains(strings.ToLower(text), "for update") && !modifyingStatement.MatchString(text) {
+			if slices.ContainsFunc(queryTextsOf(defs, call), func(text string) bool {
+				return strings.Contains(strings.ToLower(text), "for update") && !modifyingStatement.MatchString(text)
+			}) {
 				findings = append(findings, patternkit.FuncFinding{Node: call, Message: "SELECT ... FOR UPDATE runs through the pool, outside a transaction — the lock ends with this statement, before the rows are acted on, and two workers take the same rows"})
 			}
 			return true
@@ -216,21 +217,25 @@ func onPool(info *types.Info, call *ast.CallExpr) bool {
 	return ok && slices.Contains(poolTypes, named.Obj().Name())
 }
 
-// queryText returns the text of the first string argument of a call: a
-// literal, or a local variable's only definition.
-func queryText(info *types.Info, defs map[types.Object]ast.Expr, call *ast.CallExpr) string {
+// queryTextsOf returns the texts the first string argument of a call may hold:
+// a literal, or the values of a local variable.
+func queryTextsOf(defs helpers.VarsOf, call *ast.CallExpr) []string {
 	for _, arg := range call.Args {
-		expr := ast.Unparen(arg)
-		if ident, ok := expr.(*ast.Ident); ok {
-			if def, ok := defs[info.ObjectOf(ident)]; ok {
-				expr = ast.Unparen(def)
+		values := []ast.Expr{arg}
+		if ident, ok := ast.Unparen(arg).(*ast.Ident); ok {
+			values = defs.Of(ident).Values()
+		}
+		var texts []string
+		for _, value := range values {
+			if text, ok := helpers.StringLiteral(ast.Unparen(value)); ok {
+				texts = append(texts, text)
 			}
 		}
-		if text, ok := helpers.StringLiteral(expr); ok {
-			return text
+		if len(texts) > 0 {
+			return texts
 		}
 	}
-	return ""
+	return nil
 }
 
 // finalizeVerbs lead the names of calls that settle a claimed item: mark it

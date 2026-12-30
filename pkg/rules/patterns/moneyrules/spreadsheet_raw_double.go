@@ -553,11 +553,11 @@ func hasSpreadsheetPrecisionFormat(info *types.Info, body *ast.BlockStmt) bool {
 }
 
 func hasDecimalSignificantRounding(info *types.Info, body *ast.BlockStmt) bool {
-	assignments := spreadsheetValueAssignments(info, body)
+	vars := helpers.VarsOf{Info: info, Fn: body}
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if ok && isDecimalSignificantRound(info, call, assignments) {
+		if ok && isDecimalSignificantRound(info, call, vars) {
 			found = true
 			return false
 		}
@@ -566,65 +566,7 @@ func hasDecimalSignificantRounding(info *types.Info, body *ast.BlockStmt) bool {
 	return found
 }
 
-type spreadsheetVariableAssignment struct {
-	count int
-	rhs   ast.Expr
-}
-
-func spreadsheetValueAssignments(info *types.Info, body *ast.BlockStmt) map[types.Object]spreadsheetVariableAssignment {
-	assignments := make(map[types.Object]spreadsheetVariableAssignment)
-	add := func(lhs ast.Expr, rhs ast.Expr) {
-		id, ok := ast.Unparen(lhs).(*ast.Ident)
-		if !ok || id.Name == "_" {
-			return
-		}
-		obj := info.Defs[id]
-		if obj == nil {
-			obj = info.Uses[id]
-		}
-		if obj == nil {
-			return
-		}
-		if _, isConst := obj.(*types.Const); isConst {
-			return
-		}
-		assignment := assignments[obj]
-		assignment.count++
-		if assignment.count == 1 {
-			assignment.rhs = rhs
-		}
-		assignments[obj] = assignment
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				var rhs ast.Expr
-				if (node.Tok == token.ASSIGN || node.Tok == token.DEFINE) && len(node.Lhs) == len(node.Rhs) {
-					rhs = node.Rhs[i]
-				}
-				add(lhs, rhs)
-			}
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if i < len(node.Values) {
-					add(name, node.Values[i])
-				}
-			}
-		case *ast.IncDecStmt:
-			add(node.X, nil)
-		case *ast.RangeStmt:
-			if node.Tok == token.ASSIGN || node.Tok == token.DEFINE {
-				add(node.Key, nil)
-				add(node.Value, nil)
-			}
-		}
-		return true
-	})
-	return assignments
-}
-
-func isDecimalSignificantRound(info *types.Info, call *ast.CallExpr, assignments map[types.Object]spreadsheetVariableAssignment) bool {
+func isDecimalSignificantRound(info *types.Info, call *ast.CallExpr, vars helpers.VarsOf) bool {
 	fn := patternkit.StaticFunc(info, call)
 	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.ShopspringDecimalPath || len(call.Args) != 1 {
 		return false
@@ -638,7 +580,7 @@ func isDecimalSignificantRound(info *types.Info, call *ast.CallExpr, assignments
 	if !ok {
 		return false
 	}
-	return isSignificantPlaces(info, call.Args[0], receiver, assignments, make(map[types.Object]bool), 8)
+	return isSignificantPlaces(info, call.Args[0], receiver, vars, 8)
 }
 
 func decimalMethodReceiver(info *types.Info, call *ast.CallExpr) (types.Object, bool) {
@@ -657,34 +599,27 @@ func decimalMethodReceiver(info *types.Info, call *ast.CallExpr) (types.Object, 
 	return obj, obj != nil
 }
 
-func resolveSpreadsheetAlias(info *types.Info, expr ast.Expr, assignments map[types.Object]spreadsheetVariableAssignment, seen map[types.Object]bool, depth int) ast.Expr {
+func resolveSpreadsheetAlias(info *types.Info, expr ast.Expr, vars helpers.VarsOf, depth int) ast.Expr {
 	if expr == nil || depth < 0 {
 		return nil
 	}
 	expr = ast.Unparen(expr)
 	if call, ok := expr.(*ast.CallExpr); ok && isTypeConversion(info, call) {
-		return resolveSpreadsheetAlias(info, call.Args[0], assignments, seen, depth)
+		return resolveSpreadsheetAlias(info, call.Args[0], vars, depth)
 	}
 	id, ok := expr.(*ast.Ident)
 	if !ok {
 		return expr
 	}
-	obj := info.Uses[id]
-	if obj == nil {
-		obj = info.Defs[id]
-	}
-	assignment, ok := assignments[obj]
-	if !ok {
+	defs := vars.Of(id)
+	if len(defs.List) == 0 {
 		return expr
 	}
-	_, constantRHS := patternkit.ConstantInt(info, assignment.rhs)
-	if assignment.count != 1 || assignment.rhs == nil || seen[obj] || depth == 0 || constantRHS {
+	value := defs.Sole()
+	if _, constant := patternkit.ConstantInt(info, value); value == nil || depth == 0 || constant {
 		return nil
 	}
-	seen[obj] = true
-	resolved := resolveSpreadsheetAlias(info, assignment.rhs, assignments, seen, depth-1)
-	delete(seen, obj)
-	return resolved
+	return resolveSpreadsheetAlias(info, value, vars, depth-1)
 }
 
 func isTypeConversion(info *types.Info, call *ast.CallExpr) bool {
@@ -695,8 +630,8 @@ func isTypeConversion(info *types.Info, call *ast.CallExpr) bool {
 	return ok && tv.IsType()
 }
 
-func isSignificantPlaces(info *types.Info, expr ast.Expr, receiver types.Object, assignments map[types.Object]spreadsheetVariableAssignment, seen map[types.Object]bool, depth int) bool {
-	expr = resolveSpreadsheetAlias(info, expr, assignments, seen, depth)
+func isSignificantPlaces(info *types.Info, expr ast.Expr, receiver types.Object, vars helpers.VarsOf, depth int) bool {
+	expr = resolveSpreadsheetAlias(info, expr, vars, depth)
 	if expr == nil {
 		return false
 	}
@@ -705,20 +640,20 @@ func isSignificantPlaces(info *types.Info, expr ast.Expr, receiver types.Object,
 	if !ok || outer.Op != token.SUB {
 		return false
 	}
-	if isSignificantDigitConstant(info, outer.X, assignments, depth) && isExponentAndDigits(info, outer.Y, receiver, assignments, depth) {
+	if isSignificantDigitConstant(info, outer.X, vars, depth) && isExponentAndDigits(info, outer.Y, receiver, vars, depth) {
 		return true
 	}
-	firstExpr := resolveSpreadsheetAlias(info, outer.X, assignments, make(map[types.Object]bool), depth)
+	firstExpr := resolveSpreadsheetAlias(info, outer.X, vars, depth)
 	first, ok := ast.Unparen(firstExpr).(*ast.BinaryExpr)
-	if !ok || first.Op != token.SUB || !isSignificantDigitConstant(info, first.X, assignments, depth) {
+	if !ok || first.Op != token.SUB || !isSignificantDigitConstant(info, first.X, vars, depth) {
 		return false
 	}
-	return isDecimalDigitMethod(info, first.Y, receiver, "Exponent", assignments, depth) && isDecimalDigitMethod(info, outer.Y, receiver, "NumDigits", assignments, depth) ||
-		isDecimalDigitMethod(info, first.Y, receiver, "NumDigits", assignments, depth) && isDecimalDigitMethod(info, outer.Y, receiver, "Exponent", assignments, depth)
+	return isDecimalDigitMethod(info, first.Y, receiver, "Exponent", vars, depth) && isDecimalDigitMethod(info, outer.Y, receiver, "NumDigits", vars, depth) ||
+		isDecimalDigitMethod(info, first.Y, receiver, "NumDigits", vars, depth) && isDecimalDigitMethod(info, outer.Y, receiver, "Exponent", vars, depth)
 }
 
-func isExponentAndDigits(info *types.Info, expr ast.Expr, receiver types.Object, assignments map[types.Object]spreadsheetVariableAssignment, depth int) bool {
-	expr = resolveSpreadsheetAlias(info, expr, assignments, make(map[types.Object]bool), depth)
+func isExponentAndDigits(info *types.Info, expr ast.Expr, receiver types.Object, vars helpers.VarsOf, depth int) bool {
+	expr = resolveSpreadsheetAlias(info, expr, vars, depth)
 	if expr == nil {
 		return false
 	}
@@ -726,12 +661,12 @@ func isExponentAndDigits(info *types.Info, expr ast.Expr, receiver types.Object,
 	if !ok || pair.Op != token.ADD {
 		return false
 	}
-	return isDecimalDigitMethod(info, pair.X, receiver, "Exponent", assignments, depth) && isDecimalDigitMethod(info, pair.Y, receiver, "NumDigits", assignments, depth) ||
-		isDecimalDigitMethod(info, pair.X, receiver, "NumDigits", assignments, depth) && isDecimalDigitMethod(info, pair.Y, receiver, "Exponent", assignments, depth)
+	return isDecimalDigitMethod(info, pair.X, receiver, "Exponent", vars, depth) && isDecimalDigitMethod(info, pair.Y, receiver, "NumDigits", vars, depth) ||
+		isDecimalDigitMethod(info, pair.X, receiver, "NumDigits", vars, depth) && isDecimalDigitMethod(info, pair.Y, receiver, "Exponent", vars, depth)
 }
 
-func isDecimalDigitMethod(info *types.Info, expr ast.Expr, receiver types.Object, name string, assignments map[types.Object]spreadsheetVariableAssignment, depth int) bool {
-	expr = resolveSpreadsheetAlias(info, expr, assignments, make(map[types.Object]bool), depth)
+func isDecimalDigitMethod(info *types.Info, expr ast.Expr, receiver types.Object, name string, vars helpers.VarsOf, depth int) bool {
+	expr = resolveSpreadsheetAlias(info, expr, vars, depth)
 	if expr == nil {
 		return false
 	}
@@ -743,8 +678,8 @@ func isDecimalDigitMethod(info *types.Info, expr ast.Expr, receiver types.Object
 	return ok && methodReceiver == receiver
 }
 
-func isSignificantDigitConstant(info *types.Info, expr ast.Expr, assignments map[types.Object]spreadsheetVariableAssignment, depth int) bool {
-	expr = resolveSpreadsheetAlias(info, expr, assignments, make(map[types.Object]bool), depth)
+func isSignificantDigitConstant(info *types.Info, expr ast.Expr, vars helpers.VarsOf, depth int) bool {
+	expr = resolveSpreadsheetAlias(info, expr, vars, depth)
 	if expr == nil {
 		return false
 	}

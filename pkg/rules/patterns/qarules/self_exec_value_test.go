@@ -223,3 +223,74 @@ func TestSelfExecInTestRule_ValueUseInAnotherModule(t *testing.T) {
 	assert.Empty(t, run("func Run() error { return app.Spawn(\"other\") }\n"))
 	assert.Empty(t, run("func Spawn() {}\n\nvar Run, Start = Spawn, app.Start\n"))
 }
+
+// What a launch passes the child is what the variable holds at the launch: a
+// value it gets after it is another child's.
+func TestSelfExecInTestRule_ArgumentAssignedAgain(t *testing.T) {
+	launch := func(body string) map[string]string {
+		return map[string]string{"app/app_test.go": `package app
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "server" {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+` + body}
+	}
+	selfExecCases(t, map[string]map[string]string{
+		"after the launch": launch(`func TestStart(t *testing.T) {
+	mode := "server"
+	_ = exec.Command(os.Args[0], mode).Run()
+	mode = "worker"
+	t.Log(mode)
+}
+`),
+		"before the launch": launch(`func TestStart(t *testing.T) {
+	mode := "server"
+	t.Log(mode)
+	mode = "worker"
+	_ = exec.Command(os.Args[0], mode).Run() // boom
+}
+`),
+		"on one of the paths to the launch": launch(`func TestStart(t *testing.T) {
+	mode := "server"
+	if testing.Short() {
+		mode = "worker"
+	}
+	_ = exec.Command(os.Args[0], mode).Run() // boom
+}
+`),
+		"by a loop that comes back to the launch": launch(`func TestStart(t *testing.T) {
+	mode := "server"
+	for range 2 {
+		_ = exec.Command(os.Args[0], mode).Run() // boom
+		mode = "worker"
+	}
+}
+`),
+		"to the parameter of the function that launches, after it": launch(`func start(mode string) {
+	_ = exec.Command(os.Args[0], mode).Run()
+	mode = "worker"
+	println(mode)
+}
+
+func TestStart(t *testing.T) { start("server") }
+`),
+		"to the list the launch is given, after it": launch(`func TestStart(t *testing.T) {
+	args := []string{"server"}
+	args = append(args, "-v")
+	_ = exec.Command(os.Args[0], args...).Run()
+	args = []string{"worker"}
+	t.Log(args)
+}
+`),
+	})
+}

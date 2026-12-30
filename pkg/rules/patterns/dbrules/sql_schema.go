@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"github.com/aiseeq/glint/pkg/sqlschema"
 )
@@ -107,14 +109,13 @@ func (r *SQLInsertMissingNotNullRule) AnalyzeFile(ctx *core.FileContext) []*core
 // still fails for every empty value.
 func (r *SQLInsertMissingNotNullRule) nullForEmptyBinds(ctx *core.FileContext, schema *sqlschema.Schema) []*core.Violation {
 	helpers := nullForEmptyHelpers(ctx.GoAST)
-	fileQueries := namedStrings(ctx.GoAST)
+	queries := namedStringsOf(ctx)
 	var violations []*core.Violation
-	var queries map[string]ast.Expr
 	ast.Inspect(ctx.GoAST, func(n ast.Node) bool {
 		if fn, ok := n.(*ast.FuncDecl); ok {
 			// A query variable is resolved within its function: every
 			// repository method has its own query := `...`.
-			queries = namedStrings(fn)
+			queries.fn = fn
 			return true
 		}
 		call, ok := n.(*ast.CallExpr)
@@ -122,13 +123,7 @@ func (r *SQLInsertMissingNotNullRule) nullForEmptyBinds(ctx *core.FileContext, s
 			return true
 		}
 		for i, arg := range call.Args {
-			if ident, ok := arg.(*ast.Ident); ok {
-				if value := queries[ident.Name]; value != nil {
-					arg = value
-				} else if value := fileQueries[ident.Name]; value != nil {
-					arg = value
-				}
-			}
+			arg = queries.value(arg)
 			if !patternkit.IsStringOrConcat(arg) {
 				continue
 			}
@@ -166,43 +161,68 @@ func (r *SQLInsertMissingNotNullRule) nullForEmptyBinds(ctx *core.FileContext, s
 	return violations
 }
 
-// namedStrings maps the names a node gives to one string value (a const, or
-// a variable assigned once: query := `INSERT ...`) to that value; a name
-// assigned more than once is left out.
-func namedStrings(root ast.Node) map[string]ast.Expr {
-	values := make(map[string]ast.Expr)
-	counts := make(map[string]int)
-	record := func(name *ast.Ident, value ast.Expr) {
-		counts[name.Name]++
-		if patternkit.IsStringOrConcat(value) {
-			values[name.Name] = value
-		}
+// namedStrings resolves the names a function gives to its queries.
+type namedStrings struct {
+	info *types.Info
+	fn   *ast.FuncDecl // nil outside of any function
+	root ast.Node      // what the constants are looked up in
+}
+
+func namedStringsOf(ctx *core.FileContext) namedStrings {
+	return namedStrings{info: helpers.VarInfo(ctx), root: ctx.GoAST}
+}
+
+func namedStringsIn(info *types.Info, fn *ast.FuncDecl) namedStrings {
+	return namedStrings{info: info, fn: fn, root: fn}
+}
+
+// value returns the string (a literal, a + of parts) a name holds where it is
+// read: what a constant or a package variable is declared with, or the first
+// that may reach a local variable (query := `INSERT ...`). Any other expression
+// is returned as it is, and so is a variable += adds to: a part of the query
+// says too little about it.
+func (s namedStrings) value(expr ast.Expr) ast.Expr {
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return expr
 	}
-	ast.Inspect(root, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			if len(node.Lhs) == len(node.Rhs) {
-				for i, lhs := range node.Lhs {
-					if ident, ok := lhs.(*ast.Ident); ok {
-						record(ident, node.Rhs[i])
-					}
-				}
-			}
-		case *ast.ValueSpec:
-			if len(node.Names) == len(node.Values) {
-				for i, name := range node.Names {
-					record(name, node.Values[i])
-				}
+	obj := s.info.Uses[ident]
+	if obj == nil || !mayBeString(obj.Type()) {
+		return expr
+	}
+	v, variable := obj.(*types.Var)
+	if variable && !helpers.IsPackageLevel(v) {
+		if s.fn == nil {
+			return expr
+		}
+		defs := helpers.ReachingDefinitions(s.info, s.fn, v, ident)
+		if slices.ContainsFunc(defs.List, helpers.Definition.Updates) {
+			return expr
+		}
+		values := defs.Values()
+		if i := slices.IndexFunc(values, patternkit.IsStringOrConcat); i >= 0 {
+			return values[i]
+		}
+		return expr
+	}
+	declared := expr
+	helpers.ContainsNode[*ast.ValueSpec](s.root, func(spec *ast.ValueSpec) bool {
+		for i, name := range spec.Names {
+			if s.info.Defs[name] == obj && len(spec.Names) == len(spec.Values) && patternkit.IsStringOrConcat(spec.Values[i]) {
+				declared = spec.Values[i]
+				return true
 			}
 		}
-		return true
+		return false
 	})
-	for name, count := range counts {
-		if count != 1 {
-			delete(values, name)
-		}
-	}
-	return values
+	return declared
+}
+
+// mayBeString reports a string type, or one a file checked on its own does not
+// know.
+func mayBeString(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && (basic.Info()&types.IsString != 0 || basic.Kind() == types.Invalid)
 }
 
 // nullForEmptyHelpers returns the names of the file's functions of one string

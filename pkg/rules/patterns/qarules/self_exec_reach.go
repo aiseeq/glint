@@ -157,7 +157,7 @@ func (idx *selfExecIndex) addTests(a *selfExecAnalysis) {
 			pkgs[key] = &selfExecTestPkg{dir: key[0], name: key[1], funcs: map[string][]*selfExecBody{}, methods: map[string][]*selfExecBody{},
 				types: map[string]bool{}, consts: map[string]ast.Expr{}, vars: map[string]bool{}, idx: idx}
 		}
-		idx.addTestFile(a, file.GoAST, pkgs[key])
+		idx.addTestFile(a, file, pkgs[key])
 	}
 	order := make(map[*ast.File]int, len(files))
 	for i, file := range files {
@@ -192,7 +192,8 @@ func (idx *selfExecIndex) addTests(a *selfExecAnalysis) {
 	}
 }
 
-func (idx *selfExecIndex) addTestFile(a *selfExecAnalysis, file *ast.File, tp *selfExecTestPkg) {
+func (idx *selfExecIndex) addTestFile(a *selfExecAnalysis, ctx *core.FileContext, tp *selfExecTestPkg) {
+	file := ctx.GoAST
 	level := &selfExecBody{file: file, tests: tp, pkgName: strings.TrimSuffix(tp.name, "_test"), facts: &selfExecFacts{}, testLevel: true}
 	for _, decl := range file.Decls {
 		switch node := decl.(type) {
@@ -200,7 +201,7 @@ func (idx *selfExecIndex) addTestFile(a *selfExecAnalysis, file *ast.File, tp *s
 			if node.Body == nil {
 				continue
 			}
-			b := &selfExecBody{decl: node, file: file, tests: tp, pkgName: strings.TrimSuffix(tp.name, "_test")}
+			b := &selfExecBody{decl: node, file: file, ctx: ctx, tests: tp, pkgName: strings.TrimSuffix(tp.name, "_test")}
 			b.paramKeys()
 			a.bodies = append(a.bodies, b)
 			if node.Recv != nil {

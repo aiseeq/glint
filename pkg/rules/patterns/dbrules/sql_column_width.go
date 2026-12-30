@@ -68,7 +68,7 @@ const maxWidthDepth = 3
 // that binds them to a narrower column.
 func tooLongConstants(scope patternkit.FuncScope, schema *sqlschema.Schema, fn *ast.FuncDecl) []patternkit.FuncFinding {
 	var findings []patternkit.FuncFinding
-	queries := namedStrings(fn)
+	queries := namedStringsIn(scope.Info, fn)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -108,16 +108,13 @@ func sqlTypeName(typ string) string {
 // bound to, and its table: the call runs an INSERT or an UPDATE written as a
 // literal (or a variable of the function assigned one) among its earlier
 // arguments.
-func boundColumn(schema *sqlschema.Schema, queries map[string]ast.Expr, call *ast.CallExpr, index int) (*sqlschema.Column, string) {
+func boundColumn(schema *sqlschema.Schema, queries namedStrings, call *ast.CallExpr, index int) (*sqlschema.Column, string) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || !queryMethods[sel.Sel.Name] {
 		return nil, ""
 	}
 	for q := range index {
-		arg := call.Args[q]
-		if ident, ok := arg.(*ast.Ident); ok && queries[ident.Name] != nil {
-			arg = queries[ident.Name]
-		}
+		arg := queries.value(call.Args[q])
 		if !patternkit.IsStringOrConcat(arg) {
 			continue
 		}
@@ -163,7 +160,7 @@ func paramColumn(info *types.Info, decls map[*types.Func]patternkit.TypedFuncDec
 		return nil, ""
 	}
 	param := params[index]
-	queries := namedStrings(decl.Decl)
+	queries := namedStringsIn(decl.Info, decl.Decl)
 	var column *sqlschema.Column
 	var table string
 	ast.Inspect(decl.Decl.Body, func(n ast.Node) bool {

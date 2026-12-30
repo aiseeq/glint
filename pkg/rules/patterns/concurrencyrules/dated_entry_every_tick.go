@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -43,7 +44,7 @@ func NewDatedEntryEveryTickRule() *patternkit.TypedFuncRule {
 	r.Check = func(scope patternkit.FuncScope, fn *ast.FuncDecl) []patternkit.FuncFinding {
 		var findings []patternkit.FuncFinding
 		forEachTickBody(fn.Body, func(tick *ast.BlockStmt) {
-			if comparesToday(scope.Info, patternkit.SingleDefinitions(scope.Info, fn.Body), tick) {
+			if comparesToday(scope.Info, helpers.VarsOf{Info: scope.Info, Fn: fn}, tick) {
 				return
 			}
 			ast.Inspect(tick, func(n ast.Node) bool {
@@ -107,7 +108,7 @@ func datedWriteReached(scope patternkit.FuncScope, decl patternkit.TypedFuncDecl
 		return ""
 	}
 	seen[decl.Decl] = true
-	defs := patternkit.SingleDefinitions(decl.Info, decl.Decl.Body)
+	defs := helpers.VarsOf{Info: decl.Info, Fn: decl.Decl}
 	if comparesToday(decl.Info, defs, decl.Decl.Body) {
 		return ""
 	}
@@ -134,7 +135,7 @@ func datedWriteReached(scope patternkit.FuncScope, decl patternkit.TypedFuncDecl
 
 // writesDatedEntry reports a write call handed an entry whose date field is
 // today: RecordEntry(&Entry{Date: today}), or a variable holding one.
-func writesDatedEntry(info *types.Info, defs map[types.Object]ast.Expr, body *ast.BlockStmt) bool {
+func writesDatedEntry(info *types.Info, defs helpers.VarsOf, body *ast.BlockStmt) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -142,12 +143,11 @@ func writesDatedEntry(info *types.Info, defs map[types.Object]ast.Expr, body *as
 			return !found
 		}
 		for _, arg := range call.Args {
+			entries := []ast.Expr{arg}
 			if ident, ok := ast.Unparen(arg).(*ast.Ident); ok {
-				if def, ok := defs[info.ObjectOf(ident)]; ok {
-					arg = def
-				}
+				entries = defs.Of(ident).Values()
 			}
-			found = found || datedToday(info, defs, arg)
+			found = found || slices.ContainsFunc(entries, func(entry ast.Expr) bool { return datedToday(info, defs, entry) })
 		}
 		return !found
 	})
@@ -156,7 +156,7 @@ func writesDatedEntry(info *types.Info, defs map[types.Object]ast.Expr, body *as
 
 // datedToday reports a composite literal (or its address) with a ...Date
 // field set to today.
-func datedToday(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr) bool {
+func datedToday(info *types.Info, defs helpers.VarsOf, expr ast.Expr) bool {
 	expr = ast.Unparen(expr)
 	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 		expr = ast.Unparen(unary.X)
@@ -183,16 +183,15 @@ func datedToday(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr)
 }
 
 // todayValue reports a date formatted from the clock: time.Now() through
-// UTC, In, Add or AddDate, then Format; a local variable is followed to its
-// only definition.
-func todayValue(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+// UTC, In, Add or AddDate, then Format; a local variable is followed to
+// what it may hold.
+func todayValue(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 4 {
 		return false
 	}
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		def, ok := defs[info.ObjectOf(e)]
-		return ok && todayValue(info, defs, def, depth+1)
+		return slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool { return todayValue(info, defs, value, depth+1) })
 	case *ast.CallExpr:
 		sel, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
 		return ok && sel.Sel.Name == "Format" && patternkit.FromClock(info, sel.X)
@@ -202,7 +201,7 @@ func todayValue(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr,
 
 // comparesToday reports an if whose condition reads today's date: the guard
 // that lets one entry a day through.
-func comparesToday(info *types.Info, defs map[types.Object]ast.Expr, body *ast.BlockStmt) bool {
+func comparesToday(info *types.Info, defs helpers.VarsOf, body *ast.BlockStmt) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		check, ok := n.(*ast.IfStmt)

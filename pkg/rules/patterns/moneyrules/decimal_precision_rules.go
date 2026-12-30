@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -42,7 +43,7 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		return nil
 	}
 	info := scope.Info
-	defs := patternkit.SingleDefinitions(info, fn.Body)
+	defs := helpers.VarsOf{Info: info, Fn: fn}
 	var findings []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -80,7 +81,7 @@ var timeFractionTokens = patternkit.WordSet("day", "hour", "minute", "second", "
 // unitScale reports a divisor that is a power of ten built at run time:
 // decimal.New(1, int32(decimals)), pow10Of(decimals), ten.Pow(exp).
 // Dividing raw token units by it is a change of unit.
-func unitScale(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+func unitScale(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 3 {
 		return false
 	}
@@ -93,9 +94,7 @@ func unitScale(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, 
 		}
 		return patternkit.HasWordFrom(helpers.CalleeName(e), map[string]bool{"pow": true, "pow10": true})
 	case *ast.Ident:
-		if def, ok := defs[info.ObjectOf(e)]; ok {
-			return unitScale(info, defs, def, depth+1)
-		}
+		return slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool { return unitScale(info, defs, value, depth+1) })
 	}
 	return false
 }
@@ -115,8 +114,8 @@ func decimalMethodCall(info *types.Info, call *ast.CallExpr, name string) bool {
 }
 
 // decimalQuotient returns the Div call an expression is: the call itself or
-// a local variable defined once by it.
-func decimalQuotient(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) *ast.CallExpr {
+// a local variable that may hold one.
+func decimalQuotient(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) *ast.CallExpr {
 	if depth > 3 {
 		return nil
 	}
@@ -126,8 +125,10 @@ func decimalQuotient(info *types.Info, defs map[types.Object]ast.Expr, expr ast.
 			return e
 		}
 	case *ast.Ident:
-		if def, ok := defs[info.ObjectOf(e)]; ok {
-			return decimalQuotient(info, defs, def, depth+1)
+		for _, value := range defs.Of(e).Values() {
+			if quotient := decimalQuotient(info, defs, value, depth+1); quotient != nil {
+				return quotient
+			}
 		}
 	}
 	return nil
@@ -135,9 +136,9 @@ func decimalQuotient(info *types.Info, defs map[types.Object]ast.Expr, expr ast.
 
 // constantDecimal reports a decimal fixed by the code: a constructor of
 // constants (decimal.NewFromInt(100)), a package-level variable
-// (decimalHundred), or a local defined once as one of them. Dividing by a
+// (decimalHundred), or a local that may hold one of them. Dividing by a
 // constant scale or multiplying by one is a change of unit, not a ratio.
-func constantDecimal(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+func constantDecimal(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 3 {
 		return false
 	}
@@ -161,11 +162,9 @@ func constantDecimal(info *types.Info, defs map[types.Object]ast.Expr, expr ast.
 		}
 		return true
 	case *ast.Ident:
-		obj := info.ObjectOf(e)
-		if def, ok := defs[obj]; ok {
-			return constantDecimal(info, defs, def, depth+1)
-		}
-		return packageLevelVar(obj)
+		return packageLevelVar(info.ObjectOf(e)) || slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool {
+			return constantDecimal(info, defs, value, depth+1)
+		})
 	case *ast.SelectorExpr:
 		return packageLevelVar(info.ObjectOf(e.Sel))
 	}

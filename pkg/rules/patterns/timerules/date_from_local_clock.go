@@ -3,6 +3,7 @@ package timerules
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,7 +39,7 @@ func NewDateFromLocalClockRule() *DateFromLocalClockRule {
 		Suggestion: "Normalize the time first: t.UTC().Format(...) (or In(loc) with the zone the date is defined in)",
 	}
 	r.Check = func(scope patternkit.FuncScope, fn *ast.FuncDecl) []patternkit.FuncFinding {
-		defs := patternkit.SingleDefinitions(scope.Info, fn.Body)
+		defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		parents := helpers.ParentMap(fn.Body)
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -193,7 +194,7 @@ func (r *DateFromLocalClockRule) hostClockToday(ctx *core.FileContext, helper st
 // hostZoneMoment reports time.Date(..., now.Location()) with now from the
 // host clock: a date the code parsed in UTC put on the host's time of day and
 // zone, so the moment moves with the zone the binary runs in.
-func hostZoneMoment(info *types.Info, defs map[types.Object]ast.Expr, call *ast.CallExpr) bool {
+func hostZoneMoment(info *types.Info, defs helpers.VarsOf, call *ast.CallExpr) bool {
 	if len(call.Args) != 8 || !patternkit.CalleeIn(call, info, "time", "Date") {
 		return false
 	}
@@ -251,7 +252,7 @@ func usedOnlyAsText(info *types.Info, body *ast.BlockStmt, parents map[ast.Node]
 // localClock reports time.Now() that no UTC() or In(loc) normalized: Add,
 // AddDate, Truncate and Round keep the zone; a local variable is followed to
 // its only definition.
-func localClock(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+func localClock(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
 	if depth > 4 {
 		return false
 	}
@@ -269,9 +270,7 @@ func localClock(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr,
 			return localClock(info, defs, sel.X, depth+1)
 		}
 	case *ast.Ident:
-		if def, ok := defs[info.ObjectOf(e)]; ok {
-			return localClock(info, defs, def, depth+1)
-		}
+		return slices.ContainsFunc(defs.Of(e).Values(), func(value ast.Expr) bool { return localClock(info, defs, value, depth+1) })
 	}
 	return false
 }

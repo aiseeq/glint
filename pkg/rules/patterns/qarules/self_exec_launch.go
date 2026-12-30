@@ -127,6 +127,8 @@ type selfExecBody struct {
 	info *types.Info
 	// file is the syntax of a test file, nil for a typed body.
 	file *ast.File
+	// ctx is the file of a function of a test file.
+	ctx *core.FileContext
 	// tests is the test package of a test file body.
 	tests *selfExecTestPkg
 	// pkg is the import path of a typed body, pkgName the name of its package.
@@ -331,6 +333,8 @@ type selfExecAnalysis struct {
 	bound map[*selfExecBody]map[string][]string
 	// guardsOf holds the branches of each body on the environment.
 	guardsOf map[*selfExecBody][]selfExecGuard
+	// reached holds the statements that may give a name its value.
+	assignsReaching map[*ast.Ident]map[ast.Node]bool
 	// boundBy holds the call being followed into a body.
 	boundBy map[*selfExecBody]selfExecCallSite
 	// relevant holds the bodies that start the own executable or call one
@@ -831,7 +835,8 @@ func (a *selfExecAnalysis) argsZero(b *selfExecBody, index *ast.IndexExpr) bool 
 	if id, ok := ast.Unparen(index.X).(*ast.Ident); ok && b.info == nil && b.decl != nil && !b.declaresAt(id.Name, id.Pos()) {
 		return false
 	}
-	value, count := a.assignedOnce(b, key)
+	id, _ := ast.Unparen(index.X).(*ast.Ident)
+	value, count := a.assignedOnceAt(b, id, key)
 	return count == 1 && value != nil && selfExecOSArgs(b, value)
 }
 

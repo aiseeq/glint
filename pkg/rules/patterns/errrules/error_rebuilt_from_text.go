@@ -4,9 +4,11 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -80,8 +82,7 @@ func (r *ErrorRebuiltFromTextRule) analyzeFile(ctx *core.FileContext, info *type
 
 // checkFunction inspects one function body.
 func (r *ErrorRebuiltFromTextRule) checkFunction(ctx *core.FileContext, info *types.Info, fn *ast.FuncDecl) []*core.Violation {
-	messages := formattedMessageVars(fn.Body)
-
+	messages := helpers.VarsOf{Info: info, Fn: fn}
 	var violations []*core.Violation
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -111,7 +112,7 @@ func (r *ErrorRebuiltFromTextRule) checkFunction(ctx *core.FileContext, info *ty
 func (r *ErrorRebuiltFromTextRule) rebuildsErrorFromText(
 	call *ast.CallExpr,
 	info *types.Info,
-	messages map[string][]*ast.CallExpr,
+	messages helpers.VarsOf,
 ) bool {
 	switch patternkit.CalleeName(call) {
 	case "fmt.Errorf":
@@ -124,52 +125,17 @@ func (r *ErrorRebuiltFromTextRule) rebuildsErrorFromText(
 
 // buildsTextFromCause reports whether the expression is a formatted string that
 // carries a cause, either inline or through a variable holding it.
-func buildsTextFromCause(expr ast.Expr, info *types.Info, messages map[string][]*ast.CallExpr) bool {
+func buildsTextFromCause(expr ast.Expr, info *types.Info, messages helpers.VarsOf) bool {
 	switch current := expr.(type) {
 	case *ast.CallExpr:
 		return patternkit.CalleeName(current) == "fmt.Sprintf" && formatsCauseWithoutWrap(current, info)
 	case *ast.Ident:
-		if source := nearestAssignment(messages[current.Name], current.Pos()); source != nil {
-			return formatsCauseWithoutWrap(source, info)
-		}
+		return slices.ContainsFunc(messages.Of(current).Values(), func(value ast.Expr) bool {
+			call, ok := ast.Unparen(value).(*ast.CallExpr)
+			return ok && patternkit.CalleeName(call) == "fmt.Sprintf" && formatsCauseWithoutWrap(call, info)
+		})
 	}
 	return false
-}
-
-// nearestAssignment returns the last assignment made above the use. One name
-// commonly holds a different message in every branch of a function, and only
-// the one standing above this use describes it.
-func nearestAssignment(sources []*ast.CallExpr, use token.Pos) *ast.CallExpr {
-	var nearest *ast.CallExpr
-	for _, source := range sources {
-		if source.Pos() < use {
-			nearest = source
-		}
-	}
-	return nearest
-}
-
-// formattedMessageVars maps variables assigned from fmt.Sprintf to those calls,
-// in source order.
-func formattedMessageVars(body *ast.BlockStmt) map[string][]*ast.CallExpr {
-	messages := make(map[string][]*ast.CallExpr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-			return true
-		}
-		ident, ok := assign.Lhs[0].(*ast.Ident)
-		if !ok {
-			return true
-		}
-		call, ok := assign.Rhs[0].(*ast.CallExpr)
-		if !ok || patternkit.CalleeName(call) != "fmt.Sprintf" {
-			return true
-		}
-		messages[ident.Name] = append(messages[ident.Name], call)
-		return true
-	})
-	return messages
 }
 
 // formatsCauseWithoutWrap reports whether any argument that carries a cause is

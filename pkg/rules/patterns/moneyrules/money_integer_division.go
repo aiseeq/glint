@@ -3,8 +3,8 @@ package moneyrules
 import (
 	"go/ast"
 	"go/constant"
-	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -78,7 +78,7 @@ func (r *MoneyIntegerDivisionTruncatesRule) analyze(file *core.FileContext, info
 		if !ok || fn.Body == nil {
 			continue
 		}
-		d := &bigDivisionCheck{fn: fn, info: info, bigAliases: bigAliases, decimalAliases: decimalAliases}
+		d := &bigDivisionCheck{fn: fn, info: info, values: helpers.VarsOf{Info: helpers.VarInfo(file), Fn: fn}, bigAliases: bigAliases, decimalAliases: decimalAliases}
 		decimals := d.decimalConstructions()
 		if len(decimals) == 0 {
 			continue
@@ -106,6 +106,7 @@ func (r *MoneyIntegerDivisionTruncatesRule) analyze(file *core.FileContext, info
 type bigDivisionCheck struct {
 	fn             *ast.FuncDecl
 	info           *types.Info // nil without type information
+	values         helpers.VarsOf
 	bigAliases     map[string]bool
 	decimalAliases map[string]bool
 }
@@ -123,25 +124,6 @@ func (d *bigDivisionCheck) variable(ident *ast.Ident) any {
 		return obj
 	}
 	return nil
-}
-
-// value returns the expression a local variable was defined with.
-func (d *bigDivisionCheck) value(ident *ast.Ident) ast.Expr {
-	if d.info != nil {
-		return patternkit.DefiningValue(d.fn, d.info, ident)
-	}
-	var value ast.Expr
-	ast.Inspect(d.fn.Body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && assign.Tok == token.DEFINE && len(assign.Lhs) == len(assign.Rhs) && value == nil {
-			for i, lhs := range assign.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && id.Name == ident.Name {
-					value = assign.Rhs[i]
-				}
-			}
-		}
-		return value == nil
-	})
-	return value
 }
 
 // packageCall reports a call of the named package-level function (any name
@@ -189,8 +171,7 @@ func (d *bigDivisionCheck) bigInt(expr ast.Expr) bool {
 		}
 		return d.packageCall(e, true, "NewInt")
 	case *ast.Ident:
-		value := d.value(e)
-		return value != nil && d.bigInt(value)
+		return slices.ContainsFunc(d.values.Of(e).Values(), d.bigInt)
 	}
 	return false
 }
@@ -229,8 +210,7 @@ func (d *bigDivisionCheck) powerOfTen(expr ast.Expr, depth int) bool {
 		if depth == 0 {
 			return false
 		}
-		value := d.value(e)
-		return value != nil && d.powerOfTen(value, depth-1)
+		return slices.ContainsFunc(d.values.Of(e).Values(), func(value ast.Expr) bool { return d.powerOfTen(value, depth-1) })
 	case *ast.CallExpr:
 		if len(e.Args) == 0 {
 			return false

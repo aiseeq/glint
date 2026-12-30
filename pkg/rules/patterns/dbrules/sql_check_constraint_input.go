@@ -146,7 +146,7 @@ func constraintBinds(decls map[*types.Func]patternkit.TypedFuncDecl, schema *sql
 	for field := range checkedFieldsDeep(decls, decl.Info, decl.Decl.Body, param, maxCheckBindDepth-depth) {
 		seen[field] = true
 	}
-	queries := namedStrings(decl.Decl)
+	queries := namedStringsIn(decl.Info, decl.Decl)
 	var binds []checkedBind
 	ast.Inspect(decl.Decl.Body, func(n ast.Node) bool {
 		inner, ok := n.(*ast.CallExpr)

@@ -337,6 +337,9 @@ func typedCaller(funcs []patternkit.TypedFunc, decl *ast.FuncDecl) (patternkit.T
 // function that writes the unique key.
 func shortRandomUniqueCallArgument(site patternkit.FuncCallSite, fn patternkit.TypedFunc) ast.Node {
 	randomVars := randomIdentifierVars(fn)
+	if len(randomVars) == 0 {
+		return nil
+	}
 	for _, arg := range site.Call.Args {
 		if node := truncatedRandomValue(arg, fn, randomVars, make(map[*ast.Ident]bool)); node != nil {
 			return node

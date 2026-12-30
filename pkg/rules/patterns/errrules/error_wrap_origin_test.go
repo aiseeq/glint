@@ -264,3 +264,54 @@ func broken() int { return "not an int" }
 	assert.Equal(t, 14, violations[0].Line)
 	assert.Contains(t, violations[0].Message, "os.Remove")
 }
+
+// The error returned bare is of the call that may have produced it, not of the
+// last call written above: a branch of its own does not reach the return.
+func TestErrorWrapSourceIsWhatReachesTheReturn(t *testing.T) {
+	found := rulestest.RunRuleOnCases(t, NewErrorWrapRule(), nil, map[string]map[string]string{
+		"own call after a branch that returns": {"app/app.go": `package app
+
+import "os"
+
+func own() error { return nil }
+
+func Load(path string, remove bool) error {
+	var err error
+	if remove {
+		if err = os.Remove(path); err != nil {
+			return err // want error-wrap
+		}
+		return nil
+	}
+	{
+		err = own()
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+		"foreign call on one of the paths": {"app/app.go": `package app
+
+import "os"
+
+func own() error { return nil }
+
+func Load(path string, remove bool) error {
+	var err error
+	if remove {
+		err = os.Remove(path)
+	} else {
+		err = own()
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`},
+	})
+	assert.Equal(t, []string{"app/app.go:11"}, rulestest.ViolationPlaces(found["own call after a branch that returns"]))
+	assert.Empty(t, found["foreign call on one of the paths"], "the nearest call is the own one")
+}

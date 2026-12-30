@@ -124,7 +124,7 @@ func (r *SilentErrorHandlingRule) analyzeFuncBody(ctx *core.FileContext, ftype *
 
 		// Check if the if body handles the error properly
 		// For (T, bool) functions, returning false is acceptable error handling
-		if !debugOnlyLostValue(body, ifStmt) && r.bodyHandlesError(ifStmt.Body, writers, imports) {
+		if !debugOnlyLostValue(ctx, body, ifStmt) && r.bodyHandlesError(ifStmt.Body, writers, imports) {
 			return true
 		}
 
@@ -154,7 +154,7 @@ func (r *SilentErrorHandlingRule) analyzeFuncBody(ctx *core.FileContext, ftype *
 			return true
 		}
 
-		if numericNameFilter(body, ifStmt) {
+		if numericNameFilter(ctx, body, ifStmt) {
 			return true
 		}
 
@@ -638,16 +638,13 @@ func writesToStderr(call *ast.CallExpr) bool {
 // the error of a call that produced a value (data, err := fetch()): the
 // function goes on without the data as if nothing failed, and the line is off
 // in production. A failed Close or drain produces nothing to lose.
-func debugOnlyLostValue(body *ast.BlockStmt, ifStmt *ast.IfStmt) bool {
+func debugOnlyLostValue(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.IfStmt) bool {
 	if !onlyDebugLogs(ifStmt.Body.List) {
 		return false
 	}
 	errName := patternkit.ErrNilCheckName(ifStmt.Cond)
-	source := errSource(body, ifStmt, errName)
-	if source == nil {
-		return false
-	}
-	for _, lhs := range source.Lhs {
+	_, targets := errSource(ctx, body, ifStmt, errName)
+	for _, lhs := range targets {
 		if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" && id.Name != errName {
 			return true
 		}
@@ -695,43 +692,19 @@ func bodyReturnsErrorText(body *ast.BlockStmt, result int) bool {
 	return false
 }
 
-// errSource returns the single-call assignment of the error the if tests: its
-// init statement, or the last assignment of the name before it.
-func errSource(body *ast.BlockStmt, ifStmt *ast.IfStmt, errName string) *ast.AssignStmt {
-	var source *ast.AssignStmt
-	if assign, ok := ifStmt.Init.(*ast.AssignStmt); ok {
-		source = assign
-	} else {
-		ast.Inspect(body, func(n ast.Node) bool {
-			if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() < ifStmt.Pos() && patternkit.AssignsName(assign, errName) {
-				source = assign
-			}
-			return true
-		})
-	}
-	if source == nil || len(source.Rhs) != 1 || !patternkit.AssignsName(source, errName) {
-		return nil
-	}
-	return source
-}
-
 // numericNameFilter reports a branch that skips an entry whose name is not a
 // number (pid, err := strconv.Atoi(d.Name()); if err != nil { continue }): it
 // picks the numbered entries out of a listing, like the processes of /proc, and
 // the error says only that this entry is not one of them.
-func numericNameFilter(body *ast.BlockStmt, ifStmt *ast.IfStmt) bool {
+func numericNameFilter(ctx *core.FileContext, body *ast.BlockStmt, ifStmt *ast.IfStmt) bool {
 	if len(ifStmt.Body.List) != 1 {
 		return false
 	}
 	if branch, ok := ifStmt.Body.List[0].(*ast.BranchStmt); !ok || branch.Tok != token.CONTINUE || branch.Label != nil {
 		return false
 	}
-	source := errSource(body, ifStmt, patternkit.ErrNilCheckName(ifStmt.Cond))
-	if source == nil {
-		return false
-	}
-	call, ok := source.Rhs[0].(*ast.CallExpr)
-	if !ok || len(call.Args) == 0 {
+	call := errSourceExpr(ctx, body, ifStmt, patternkit.ErrNilCheckName(ifStmt.Cond))
+	if call == nil || len(call.Args) == 0 {
 		return false
 	}
 	if !patternkit.IsSelectorCall(call, "strconv", "Atoi") && !patternkit.IsSelectorCall(call, "strconv", "ParseInt") && !patternkit.IsSelectorCall(call, "strconv", "ParseUint") {

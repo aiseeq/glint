@@ -996,7 +996,7 @@ func successfulResultPositions(ctx *core.FileContext, body *ast.BlockStmt, branc
 		returns++
 		for i, result := range ret.Results {
 			seen[i] = true
-			if isDefinitelyNonZeroReturnValue(ctx, body, ret, result) {
+			if isDefinitelyNonZeroReturnValue(ctx, body, result) {
 				allZero[i] = false
 			}
 		}
@@ -1039,7 +1039,7 @@ func inErrorReturnBranch(ctx *core.FileContext, functionBody *ast.BlockStmt, ret
 
 // isDefinitelyNonZeroReturnValue reports a known nonzero result; unknown
 // values remain possible error channels.
-func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, body *ast.BlockStmt, ret *ast.ReturnStmt, expr ast.Expr) bool {
+func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, body *ast.BlockStmt, expr ast.Expr) bool {
 	if ctx.GoTypesInfo == nil {
 		return false
 	}
@@ -1047,50 +1047,19 @@ func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, body *ast.BlockStmt, 
 		return !isZeroConstantValue(info.Value)
 	}
 	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		return identifierProducedByCall(ctx, body, ret, ident)
+		return alwaysCallResult(ctx.GoTypesInfo, body, ident)
 	}
 	return true
 }
 
-// identifierProducedByCall reports whether the latest prior assignment to an
-// identifier gives it a call result.
-func identifierProducedByCall(ctx *core.FileContext, body *ast.BlockStmt, ret *ast.ReturnStmt, target *ast.Ident) bool {
-	if ctx.GoTypesInfo == nil {
-		return false
-	}
-	targetObject := ctx.GoTypesInfo.ObjectOf(target)
-	if targetObject == nil {
-		return false
-	}
-	var latestPos token.Pos
-	var latestCall bool
-	ast.Inspect(body, func(node ast.Node) bool {
-		if node == nil || node.Pos() >= ret.Pos() {
-			return node != nil
-		}
-		if _, ok := node.(*ast.FuncLit); ok {
-			return false
-		}
-		assign, ok := node.(*ast.AssignStmt)
-		if !ok || assign.Pos() < latestPos {
-			return true
-		}
-		for i, lhs := range assign.Lhs {
-			ident, ok := ast.Unparen(lhs).(*ast.Ident)
-			if !ok || ctx.GoTypesInfo.ObjectOf(ident) != targetObject {
-				continue
-			}
-			latestPos = assign.Pos()
-			_, singleCall := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-			indexedCall := false
-			if i < len(assign.Rhs) {
-				_, indexedCall = ast.Unparen(assign.Rhs[i]).(*ast.CallExpr)
-			}
-			latestCall = len(assign.Rhs) == 1 && singleCall || indexedCall
-		}
-		return true
+// alwaysCallResult reports a variable that holds a call result on every path to
+// the identifier.
+func alwaysCallResult(info *types.Info, body *ast.BlockStmt, ident *ast.Ident) bool {
+	defs := helpers.ReachingDefinitionsOf(info, body, ident)
+	return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+		_, call := ast.Unparen(def.Source()).(*ast.CallExpr)
+		return def.Range || !call
 	})
-	return latestCall
 }
 
 // enclosingFunction finds the closest function declaration or literal

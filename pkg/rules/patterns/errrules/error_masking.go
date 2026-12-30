@@ -724,22 +724,29 @@ func definingBlock(body *ast.BlockStmt, stmt *ast.IfStmt, name string) *ast.Bloc
 	return block
 }
 
-// errSourceExpr returns the call the error an if checks comes from: of the
-// assignments that may reach the condition, the nearest that stores a call.
+// errSourceExpr returns the call the error an if checks comes from.
 func errSourceExpr(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) *ast.CallExpr {
+	call, _ := errSource(ctx, body, stmt, errName)
+	return call
+}
+
+// errSource returns the call the error an if checks comes from, with the
+// variables its results are assigned to: of the assignments that may reach the
+// condition, the nearest that stores a call.
+func errSource(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, errName string) (*ast.CallExpr, []ast.Expr) {
 	checked := identNamed(stmt.Cond, errName)
 	if checked == nil {
-		return nil
+		return nil, nil
 	}
 	for _, def := range helpers.ReachingDefinitionsOf(helpers.VarInfo(ctx), body, checked).Before(checked) {
 		if def.Range {
 			continue
 		}
 		if call, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok {
-			return call
+			return call, def.LHS
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // identNamed returns the first identifier of the name in an expression.

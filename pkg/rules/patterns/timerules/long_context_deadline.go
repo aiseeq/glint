@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -142,7 +143,7 @@ func (d durations) value(e ast.Expr) ast.Expr {
 		return nil
 	}
 	if d.fn.Body.Pos() <= v.Pos() && v.Pos() < d.fn.Body.End() { // not a parameter given a default
-		return patternkit.SingleAssignment(d.info, d.fn, v)
+		return helpers.ReachingDefinitions(d.info, d.fn, v, id).Sole()
 	}
 	for _, init := range d.info.InitOrder {
 		if len(init.Lhs) == 1 && init.Lhs[0] == v {

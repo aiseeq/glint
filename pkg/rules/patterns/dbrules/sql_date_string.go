@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -51,6 +52,9 @@ func (r *SQLDateStringParsedAsDateRule) RequiresSSA() bool { return false }
 // ReadsOtherFiles reports that the findings depend on the migrations' columns.
 func (r *SQLDateStringParsedAsDateRule) ReadsOtherFiles() bool { return true }
 
+// maxColumnHops bounds how many local variables a value is followed through.
+const maxColumnHops = 4
+
 // dateColumnTypes are the column types database/sql hands over as time.Time.
 var dateColumnTypes = map[string]bool{"date": true, "timestamp": true, "timestamptz": true}
 
@@ -78,7 +82,7 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 				if !patternkit.DateOnlyLayout(info, call.Args[0]) {
 					return true
 				}
-				column := scannedColumn(info, fn, call.Args[1])
+				column := scannedColumn(info, fn, call.Args[1], maxColumnHops)
 				if column == "" {
 					return true
 				}
@@ -109,22 +113,34 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 
 // scannedColumn returns the column of the db tag of the string field a value
 // reads: the field itself, through * of a pointer field, or through a local
-// variable assigned once from it.
-func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) string {
+// variable that holds it on every path: one cut to its first ten bytes is no
+// longer what the driver gave.
+func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr, depth int) string {
+	if depth == 0 {
+		return ""
+	}
 	expr = ast.Unparen(expr)
 	if star, ok := expr.(*ast.StarExpr); ok {
 		expr = ast.Unparen(star.X)
 	}
 	if id, ok := expr.(*ast.Ident); ok {
-		v, ok := info.ObjectOf(id).(*types.Var)
-		if !ok {
+		defs := helpers.ReachingDefinitionsOf(info, fn, id)
+		if defs.Entry || !defs.Complete || len(defs.List) == 0 {
 			return ""
 		}
-		value := patternkit.SingleAssignment(info, fn, v)
-		if value == nil {
-			return ""
+		column := ""
+		for i, def := range defs.List {
+			value := def.Value()
+			if value == nil {
+				return ""
+			}
+			read := scannedColumn(info, fn, value, depth-1)
+			if read == "" || i > 0 && read != column {
+				return ""
+			}
+			column = read
 		}
-		return scannedColumn(info, fn, value)
+		return column
 	}
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok {

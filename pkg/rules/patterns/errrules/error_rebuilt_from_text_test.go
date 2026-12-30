@@ -358,3 +358,34 @@ func TestFetch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, violations)
 }
+
+// The message an error is made of is the one the variable holds there: a text
+// that carries a cause, overwritten before, or held on one path only.
+func TestErrorRebuiltFromTextRule_MessageOverwritten(t *testing.T) {
+	source := `package service
+
+import (
+	"errors"
+	"fmt"
+)
+
+func overwritten(err error) error {
+	msg := fmt.Sprintf("call failed: %v", err)
+	record(msg)
+	msg = "the service is not available"
+	return errors.New(msg)
+}
+
+func onOnePath(err error, known bool) error {
+	msg := fmt.Sprintf("call failed: %v", err)
+	if known {
+		msg = fmt.Sprintf("known failure %d", 7)
+	}
+	return errors.New(msg)
+}
+`
+	violations := analyzeRebuiltError(t, source)
+
+	require.Len(t, violations, 1)
+	assert.Equal(t, 20, violations[0].Line)
+}

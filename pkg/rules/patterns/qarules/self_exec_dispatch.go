@@ -346,7 +346,7 @@ func (a *selfExecAnalysis) identSymbol(b *selfExecBody, id *ast.Ident, first boo
 	if key == nil || (first && selfExecHeadWritten(b, key)) {
 		return nil, "", false
 	}
-	value, assigned := a.assignedOnce(b, key)
+	value, assigned := a.assignedOnceAt(b, id, key)
 	if i := slices.Index(b.params, key); i >= 0 {
 		if assigned != 0 {
 			return nil, "", false
@@ -386,7 +386,8 @@ func (a *selfExecAnalysis) funcLitOf(b *selfExecBody, fun ast.Expr) *ast.FuncLit
 	if key == nil || slices.Contains(b.params, key) {
 		return nil
 	}
-	value, assigned := a.assignedOnce(b, key)
+	id, _ := ast.Unparen(fun).(*ast.Ident)
+	value, assigned := a.assignedOnceAt(b, id, key)
 	lit, _ := ast.Unparen(value).(*ast.FuncLit)
 	if assigned != 1 {
 		return nil
@@ -499,6 +500,15 @@ func selfExecHeadWritten(b *selfExecBody, key any) bool {
 // assignment takes a later result of a call.
 func (a *selfExecAnalysis) assignedOnce(b *selfExecBody, key any) (ast.Expr, int) {
 	assign, i, count := a.assignedAt(b, key)
+	if count == 0 {
+		return nil, 0
+	}
+	return selfExecAssigned(assign, i), count
+}
+
+// assignedOnceAt is assignedOnce for the assignments that may reach the name.
+func (a *selfExecAnalysis) assignedOnceAt(b *selfExecBody, id *ast.Ident, key any) (ast.Expr, int) {
+	assign, i, count := a.localAssign(b, id, key)
 	if count == 0 {
 		return nil, 0
 	}

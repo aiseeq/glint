@@ -101,7 +101,7 @@ func (r *SQLModelFieldSkippedRule) packageUnpersisted(pkg *core.GoPackageContext
 			if !ok || fn.Body == nil {
 				continue
 			}
-			queries := namedStrings(fn)
+			queries := namedStringsIn(info, fn)
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
@@ -154,11 +154,9 @@ func (r *SQLModelFieldSkippedRule) packageUnpersisted(pkg *core.GoPackageContext
 // insertModel returns the model whose fields an INSERT call binds one by one
 // (at least minBoundFields of them, directly or through a one-argument
 // conversion), nil for any other call.
-func insertModel(call *ast.CallExpr, queries map[string]ast.Expr, info *types.Info) *types.Named {
+func insertModel(call *ast.CallExpr, queries namedStrings, info *types.Info) *types.Named {
 	for i, arg := range call.Args {
-		if ident, ok := arg.(*ast.Ident); ok && queries[ident.Name] != nil {
-			arg = queries[ident.Name]
-		}
+		arg = queries.value(arg)
 		if !patternkit.IsStringOrConcat(arg) {
 			continue
 		}

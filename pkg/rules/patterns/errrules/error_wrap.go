@@ -73,12 +73,12 @@ func (r *ErrorWrapRule) analyze(ctx *core.FileContext, info *types.Info, own pro
 		// Error branches anywhere in the body — loops, switch cases, nested
 		// ifs; a closure returns through its own signature.
 		patternkit.ForEachOwnStatementList(fn.Body, func(list []ast.Stmt) {
-			for i, stmt := range list {
+			for _, stmt := range list {
 				ifStmt, ok := stmt.(*ast.IfStmt)
 				if !ok {
 					continue
 				}
-				violations = append(violations, r.checkErrorBranch(ctx, info, own, fn, ifStmt, list[:i])...)
+				violations = append(violations, r.checkErrorBranch(ctx, info, own, fn, ifStmt)...)
 			}
 		})
 	}
@@ -87,9 +87,8 @@ func (r *ErrorWrapRule) analyze(ctx *core.FileContext, info *types.Info, own pro
 }
 
 // checkErrorBranch reports bare returns of the checked error from an
-// `if err != nil` branch; before holds the statements preceding the if in its
-// block, where the error was produced.
-func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info, own projectCode, fn *ast.FuncDecl, ifStmt *ast.IfStmt, before []ast.Stmt) []*core.Violation {
+// `if err != nil` branch.
+func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info, own projectCode, fn *ast.FuncDecl, ifStmt *ast.IfStmt) []*core.Violation {
 	errName := patternkit.ErrNilCheckName(ifStmt.Cond)
 	if errName == "" {
 		return nil
@@ -98,7 +97,7 @@ func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info
 	// Delegating to the same method on an embedded type is a pass
 	// through, not a lost context: the caller of this method adds the
 	// context, and wrapping here would duplicate it.
-	call := errorSourceCall(info, fn, ifStmt, before, errName)
+	call := errSourceExpr(ctx, fn.Body, ifStmt, errName)
 	if callee := helpers.CalleeName(call); callee != "" && callee == fn.Name.Name {
 		return nil
 	}
@@ -213,68 +212,6 @@ func isBareErrorReturn(ret *ast.ReturnStmt, errName string) bool {
 	}
 	ident, ok := ret.Results[len(ret.Results)-1].(*ast.Ident)
 	return ok && ident.Name == errName
-}
-
-// errorSourceCall returns the call that produced the error the if-statement
-// checks, looking at the statement's own initializer first and then at the
-// preceding statements of its block. With type information an error assigned
-// outside that block is found as the latest earlier assignment to the same
-// variable in the function. It returns nil when the source is not a call or
-// cannot be identified.
-func errorSourceCall(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, before []ast.Stmt, errName string) *ast.CallExpr {
-	if init, ok := ifStmt.Init.(*ast.AssignStmt); ok && patternkit.AssignsName(init, errName) {
-		return patternkit.AssignedCall(init)
-	}
-	for i := len(before) - 1; i >= 0; i-- {
-		previous, ok := before[i].(*ast.AssignStmt)
-		if !ok || !patternkit.AssignsName(previous, errName) {
-			continue
-		}
-		return patternkit.AssignedCall(previous)
-	}
-	if info == nil {
-		return nil
-	}
-	return latestAssignedCall(info, fn, ifStmt, errName)
-}
-
-// latestAssignedCall finds the last assignment before ifStmt that binds the
-// error variable ifStmt checks, and returns its call.
-func latestAssignedCall(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, errName string) *ast.CallExpr {
-	target := errVarObject(info, ifStmt, errName)
-	if target == nil {
-		return nil
-	}
-	var latest *ast.AssignStmt
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Pos() >= ifStmt.Pos() {
-			return true
-		}
-		for _, lhs := range assign.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok && info.ObjectOf(ident) == target {
-				latest = assign
-			}
-		}
-		return true
-	})
-	if latest == nil {
-		return nil
-	}
-	return patternkit.AssignedCall(latest)
-}
-
-// errVarObject returns the variable the `errName != nil` condition reads.
-func errVarObject(info *types.Info, ifStmt *ast.IfStmt, errName string) types.Object {
-	bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
-	if !ok {
-		return nil
-	}
-	ident, ok := bin.X.(*ast.Ident)
-	if !ok || ident.Name != errName {
-		return nil
-	}
-	return info.Uses[ident]
 }
 
 // errorFromForeignCode reports whether the error returned by call comes from

@@ -313,7 +313,7 @@ func (a *selfExecAnalysis) sliceElems(b *selfExecBody, expr ast.Expr, depth int,
 		if key == nil || (b.tests != nil && b.decl != nil && !b.declaresAt(node.Name, node.Pos())) {
 			return open
 		}
-		value, count := a.assignedOnce(b, key)
+		value, count := a.assignedOnceAt(b, node, key)
 		if count != 1 || value == nil {
 			return open
 		}

@@ -125,7 +125,7 @@ func branchesOnRole(body *ast.BlockStmt) bool {
 }
 
 // isPathList reports a ranged list of path literals ("/firms", "/sync"):
-// the literal itself, a local variable assigned it once, or a package
+// the literal itself, a local variable that may hold it, or a package
 // variable initialized with it.
 func isPathList(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
 	if lit, ok := ast.Unparen(expr).(*ast.CompositeLit); ok {
@@ -139,9 +139,11 @@ func isPathList(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	if value := patternkit.SingleAssignment(info, fn, v); value != nil {
-		lit, ok := ast.Unparen(value).(*ast.CompositeLit)
-		return ok && pathLiterals(lit)
+	if values := helpers.ReachingDefinitionsOf(info, fn, ident).Values(); len(values) > 0 {
+		return slices.ContainsFunc(values, func(value ast.Expr) bool {
+			lit, ok := ast.Unparen(value).(*ast.CompositeLit)
+			return ok && pathLiterals(lit)
+		})
 	}
 	for _, init := range info.InitOrder {
 		if len(init.Lhs) == 1 && init.Lhs[0] == v {
@@ -267,9 +269,9 @@ func (t *nameText) unescaped(expr ast.Expr, depth int) bool {
 	case *ast.BinaryExpr:
 		return e.Op == token.ADD && (t.carries(e.X, depth) || t.carries(e.Y, depth))
 	case *ast.Ident:
-		if value := t.local(e); value != nil && depth < maxNameDepth {
+		return depth < maxNameDepth && slices.ContainsFunc(helpers.ReachingDefinitionsOf(t.info, t.fn, e).Values(), func(value ast.Expr) bool {
 			return t.unescaped(value, depth+1)
-		}
+		})
 	}
 	return false
 }
@@ -316,20 +318,20 @@ func (t *nameText) carries(expr ast.Expr, depth int) bool {
 	case *ast.BinaryExpr:
 		return t.carries(e.X, depth) || t.carries(e.Y, depth)
 	case *ast.Ident:
-		if value := t.local(e); value != nil && depth < maxNameDepth {
-			return t.carries(value, depth+1)
+		defs := helpers.ReachingDefinitionsOf(t.info, t.fn, e)
+		if defs.Complete && !defs.Entry && len(defs.List) > 0 && depth < maxNameDepth {
+			return slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+				if len(def.RHS) == 0 {
+					return false // the empty string
+				}
+				if def.Range || len(def.RHS) != len(def.LHS) {
+					return true
+				}
+				return t.carries(def.Source(), depth+1)
+			})
 		}
 	}
 	return true
-}
-
-// local returns the value a local variable is assigned once.
-func (t *nameText) local(ident *ast.Ident) ast.Expr {
-	v, ok := t.info.ObjectOf(ident).(*types.Var)
-	if !ok {
-		return nil
-	}
-	return patternkit.SingleAssignment(t.info, t.fn, v)
 }
 
 // WebStorageHoldsTokenRule detects a session token written into

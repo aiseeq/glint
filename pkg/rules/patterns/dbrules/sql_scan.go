@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"github.com/aiseeq/glint/pkg/sqlschema"
 )
@@ -242,9 +243,10 @@ func (a *scanAnalysis) rowsSource(fn *ast.FuncDecl, expr ast.Expr) *ast.CallExpr
 	case *ast.CallExpr:
 		return x
 	case *ast.Ident:
-		rhs := patternkit.DefiningValue(fn, a.info, x)
-		if call, ok := rhs.(*ast.CallExpr); ok {
-			return call
+		for _, value := range helpers.ReachingDefinitionsOf(a.info, fn, x).Origins() {
+			if call, ok := ast.Unparen(value).(*ast.CallExpr); ok {
+				return call
+			}
 		}
 	}
 	return nil
@@ -276,10 +278,11 @@ func builtTargets(literal patternkit.SqlLiteral, targets []sqlschema.Target) boo
 func (a *scanAnalysis) targetsOf(fn *ast.FuncDecl, arg ast.Expr) (patternkit.SqlLiteral, []sqlschema.Target, bool) {
 	expr := ast.Unparen(arg)
 	if ident, ok := expr.(*ast.Ident); ok {
-		expr = patternkit.DefiningValue(fn, a.info, ident)
-		if expr == nil {
+		values := helpers.ReachingDefinitionsOf(a.info, fn, ident).Origins()
+		if len(values) == 0 {
 			return patternkit.SqlLiteral{}, nil, false
 		}
+		expr = values[0]
 	}
 	literals := patternkit.SqlLiterals(expr)
 	if len(literals) != 1 {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -104,7 +105,7 @@ func NewRoundedTotalNotSumOfRoundedPartsRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		defs := patternkit.SingleDefinitions(scope.Info, fn.Body)
+		defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			lit, ok := n.(*ast.CompositeLit)
@@ -121,8 +122,10 @@ func NewRoundedTotalNotSumOfRoundedPartsRule() *patternkit.TypedFuncRule {
 				if !ok {
 					continue
 				}
-				parts := addOperands(defs[scope.Info.ObjectOf(total)])
-				if len(parts) < 2 || !allRoundedAs(scope.Info, rounded, parts, places) {
+				if !slices.ContainsFunc(defs.Of(total).Values(), func(sum ast.Expr) bool {
+					parts := addOperands(sum)
+					return len(parts) >= 2 && allRoundedAs(scope.Info, rounded, parts, places)
+				}) {
 					continue
 				}
 				findings = append(findings, patternkit.FuncFinding{Node: kv, Message: "The total " + total.Name + " is rounded on its own while its parts are stored rounded — the stored parts do not add up to it"})
@@ -172,8 +175,7 @@ func NewPublishedValueRoundedAfterUseRule() *patternkit.TypedFuncRule {
 		if fn.Body == nil {
 			return nil
 		}
-		defs := patternkit.SingleDefinitions(scope.Info, fn.Body)
-		assigned := patternkit.ValueAssignments(scope.Info, fn.Body)
+		defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			lit, ok := n.(*ast.CompositeLit)
@@ -190,7 +192,7 @@ func NewPublishedValueRoundedAfterUseRule() *patternkit.TypedFuncRule {
 					continue
 				}
 				obj := scope.Info.ObjectOf(value)
-				if slices.ContainsFunc(assigned[obj], isRoundCall) {
+				if slices.ContainsFunc(defs.Of(value).Values(), isRoundCall) {
 					continue
 				}
 				if other := siblingFromProduct(scope.Info, defs, lit, kv, obj); other != "" {
@@ -223,7 +225,7 @@ func isRoundCall(expr ast.Expr) bool {
 // siblingFromProduct returns the field of the literal, other than published,
 // whose value is a product or a quotient with the variable: directly, or a
 // variable defined as one.
-func siblingFromProduct(info *types.Info, defs map[types.Object]ast.Expr, lit *ast.CompositeLit, published *ast.KeyValueExpr, obj types.Object) string {
+func siblingFromProduct(info *types.Info, defs helpers.VarsOf, lit *ast.CompositeLit, published *ast.KeyValueExpr, obj types.Object) string {
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok || kv == published {
@@ -240,7 +242,7 @@ func siblingFromProduct(info *types.Info, defs map[types.Object]ast.Expr, lit *a
 
 // multipliesBy reports an expression multiplying or dividing by the
 // variable, or reading a variable defined so, within depth definitions.
-func multipliesBy(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, obj types.Object, depth int) bool {
+func multipliesBy(info *types.Info, defs helpers.VarsOf, expr ast.Expr, obj types.Object, depth int) bool {
 	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
 		if found {
@@ -255,9 +257,9 @@ func multipliesBy(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Exp
 				}
 			}
 		case *ast.Ident:
-			if def, ok := defs[info.ObjectOf(node)]; ok && depth > 0 && info.ObjectOf(node) != obj {
-				found = multipliesBy(info, defs, def, obj, depth-1)
-			}
+			found = depth > 0 && info.ObjectOf(node) != obj && slices.ContainsFunc(defs.Of(node).Values(), func(value ast.Expr) bool {
+				return multipliesBy(info, defs, value, obj, depth-1)
+			})
 		}
 		return !found
 	})

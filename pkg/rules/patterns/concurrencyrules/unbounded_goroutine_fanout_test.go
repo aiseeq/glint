@@ -222,3 +222,59 @@ func Sum(chunks [][]int) []int {
 		})
 	}
 }
+
+// A list is fixed where the loop reads it: what it is given after the loop does
+// not make it long, a list loaded on one of the paths does.
+func TestUnboundedGoroutineFanoutRule_ListAssignedAgain(t *testing.T) {
+	source := func(body string) map[string]string {
+		return map[string]string{"app/app.go": `package app
+
+import (
+	"context"
+	"sync"
+)
+
+type Hosts struct{ seen []int }
+
+func load() []string { return nil }
+
+func (h *Hosts) fetch(ctx context.Context, host string) int { return len(host) }
+
+func (h *Hosts) Ping(ctx context.Context, all bool) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+` + body + `}
+`}
+	}
+	found := rulestest.RunRuleOnCases(t, NewUnboundedGoroutineFanoutRule(), nil, map[string]map[string]string{
+		"after the loop": source(`	hosts := []string{"a", "b"}
+	for _, host := range hosts {
+		wg.Add(1)
+		go func(host string) { defer wg.Done(); h.seen[0] = h.fetch(ctx, host) }(host)
+	}
+	hosts = load()
+	_ = hosts
+`),
+		"before the loop, on one path": source(`	hosts := []string{"a", "b"}
+	if all {
+		hosts = load()
+	}
+	for _, host := range hosts {
+		wg.Add(1)
+		go func(host string) { defer wg.Done(); h.seen[0] = h.fetch(ctx, host) }(host)
+	}
+`),
+		"a literal on both paths": source(`	hosts := []string{"a", "b"}
+	if all {
+		hosts = []string{"a", "b", "c"}
+	}
+	for _, host := range hosts {
+		wg.Add(1)
+		go func(host string) { defer wg.Done(); h.seen[0] = h.fetch(ctx, host) }(host)
+	}
+`),
+	})
+	assert.Empty(t, found["after the loop"])
+	assert.NotEmpty(t, found["before the loop, on one path"])
+	assert.Empty(t, found["a literal on both paths"])
+}

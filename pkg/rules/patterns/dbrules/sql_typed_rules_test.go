@@ -433,3 +433,40 @@ func (s *Store) UpsertLastWinsUnused(ctx context.Context, rows []Row) error {
 `,
 	}))
 }
+
+// The affected rows are of the statement whose result the variable holds.
+func TestUpsertAffectedCountedAsInserted_ResultAssignedAgain(t *testing.T) {
+	assert.Equal(t, []string{"store/store.go:20"}, rulestest.ProjectRulePlaces(t, NewUpsertAffectedCountedAsInsertedRule(), map[string]string{
+		"db/db.go": dbStubSource,
+		"store/store.go": `package store
+
+import (
+	"context"
+
+	"example.com/rulestest/db"
+)
+
+type Store struct{ db db.DB }
+
+func (s *Store) Sync(ctx context.Context) (inserted, purged int64, err error) {
+	query := "DELETE FROM rows"
+	_, err = s.db.ExecContext(ctx, query)
+	if err != nil {
+		return 0, 0, err
+	}
+	query = "INSERT INTO rows (key) VALUES ('a') ON CONFLICT (key) DO UPDATE SET key = EXCLUDED.key"
+	res, err := s.db.ExecContext(ctx, query)
+	if err == nil {
+		n, _ := res.RowsAffected()
+		inserted += n
+	}
+	res, err = s.db.ExecContext(ctx, "INSERT INTO rows (key) VALUES ('b')")
+	if err == nil {
+		n, _ := res.RowsAffected()
+		inserted += n
+	}
+	return inserted, purged, err
+}
+`,
+	}))
+}

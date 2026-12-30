@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"github.com/aiseeq/glint/pkg/sqlschema"
 )
@@ -31,10 +32,10 @@ const queryGap = " $9 "
 // before it (= and +=), a parameter by what the callers pass. A part the code
 // computes is a parameter-like gap.
 func queryTexts(scope patternkit.FuncScope, fn *ast.FuncDecl, expr ast.Expr) []string {
-	return queryTextsAt(scope, fn, expr, expr.Pos(), 0)
+	return queryTextsAt(scope, fn, expr, 0)
 }
 
-func queryTextsAt(scope patternkit.FuncScope, fn *ast.FuncDecl, expr ast.Expr, at token.Pos, depth int) []string {
+func queryTextsAt(scope patternkit.FuncScope, fn *ast.FuncDecl, expr ast.Expr, depth int) []string {
 	expr = ast.Unparen(expr)
 	if tv, ok := scope.Info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 		return []string{constant.StringVal(tv.Value)}
@@ -44,7 +45,7 @@ func queryTextsAt(scope patternkit.FuncScope, fn *ast.FuncDecl, expr ast.Expr, a
 		if e.Op != token.ADD {
 			return []string{queryGap}
 		}
-		return joinTexts(queryTextsAt(scope, fn, e.X, at, depth), queryTextsAt(scope, fn, e.Y, at, depth))
+		return joinTexts(queryTextsAt(scope, fn, e.X, depth), queryTextsAt(scope, fn, e.Y, depth))
 	case *ast.Ident:
 		v, ok := scope.Info.ObjectOf(e).(*types.Var)
 		if !ok || depth > 2 {
@@ -53,7 +54,7 @@ func queryTextsAt(scope patternkit.FuncScope, fn *ast.FuncDecl, expr ast.Expr, a
 		if index, ok := patternkit.ParamIndex(patternkit.TypedFunc{Info: scope.Info, Decl: fn}, v); ok {
 			return callerTexts(scope, fn, index, depth)
 		}
-		return localTexts(scope, fn, v, at, depth)
+		return localTexts(scope, fn, e, depth)
 	}
 	return []string{queryGap}
 }
@@ -71,31 +72,28 @@ func joinTexts(left, right []string) []string {
 	return texts
 }
 
-// localTexts returns the texts a local variable holds at a position, by its
-// assignments in source order before it: = and := start over, += appends.
-func localTexts(scope patternkit.FuncScope, fn *ast.FuncDecl, v *types.Var, at token.Pos, depth int) []string {
-	texts := []string{queryGap}
-	assigned := false
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Pos() >= at || len(assign.Lhs) != len(assign.Rhs) {
-			return true
+// localTexts returns the texts a local variable may hold where an identifier
+// reads it, by the assignments that reach it in source order: = and := give
+// another text, += appends to those before it.
+func localTexts(scope patternkit.FuncScope, fn *ast.FuncDecl, ident *ast.Ident, depth int) []string {
+	var texts []string
+	for _, def := range helpers.ReachingDefinitionsOf(scope.Info, fn, ident).List {
+		value := []string{queryGap}
+		switch {
+		case len(def.RHS) == 0:
+			value = []string{""}
+		case !def.Range && len(def.RHS) == len(def.LHS):
+			value = queryTextsAt(scope, fn, def.Source(), depth+1)
 		}
-		for i, lhs := range assign.Lhs {
-			id, ok := lhs.(*ast.Ident)
-			if !ok || scope.Info.ObjectOf(id) != v {
-				continue
-			}
-			value := queryTextsAt(scope, fn, assign.Rhs[i], assign.Pos(), depth+1)
-			if assign.Tok == token.ADD_ASSIGN && assigned {
-				texts = joinTexts(texts, value)
-			} else {
-				texts = value
-			}
-			assigned = true
+		if def.Updates() && len(texts) > 0 {
+			texts = joinTexts(texts, value)
+		} else if len(texts) < maxQueryTexts {
+			texts = append(texts, value...)
 		}
-		return true
-	})
+	}
+	if len(texts) == 0 {
+		return []string{queryGap}
+	}
 	return texts
 }
 
@@ -113,7 +111,7 @@ func callerTexts(scope patternkit.FuncScope, fn *ast.FuncDecl, index, depth int)
 		}
 		caller := scope.WithInfo(site.Caller.Info)
 		arg := site.Call.Args[index]
-		for _, text := range queryTextsAt(caller, site.Caller.Decl, arg, arg.Pos(), depth+1) {
+		for _, text := range queryTextsAt(caller, site.Caller.Decl, arg, depth+1) {
 			if text != queryGap && len(texts) < maxQueryTexts && !slices.Contains(texts, text) {
 				texts = append(texts, text)
 			}
@@ -185,7 +183,7 @@ func NewUpsertAffectedCountedAsInsertedRule() *patternkit.TypedFuncRule {
 			if !ok {
 				return true
 			}
-			exec := execAssigning(scope.Info, fn, scope.Info.ObjectOf(result))
+			exec := execOf(scope.Info, fn, result)
 			if exec == nil {
 				return true
 			}
@@ -207,27 +205,19 @@ func NewUpsertAffectedCountedAsInsertedRule() *patternkit.TypedFuncRule {
 	return r
 }
 
-// execAssigning returns the Exec call (Exec, ExecContext, NamedExec,
-// NamedExecContext) whose result the variable holds.
-func execAssigning(info *types.Info, fn *ast.FuncDecl, result types.Object) *ast.CallExpr {
-	var exec *ast.CallExpr
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-			return true
+// execOf returns the Exec call (Exec, ExecContext, NamedExec,
+// NamedExecContext) whose result the variable may hold.
+func execOf(info *types.Info, fn *ast.FuncDecl, result *ast.Ident) *ast.CallExpr {
+	for _, origin := range helpers.ReachingDefinitionsOf(info, fn, result).Origins() {
+		call, ok := ast.Unparen(origin).(*ast.CallExpr)
+		if !ok {
+			continue
 		}
-		id, ok := assign.Lhs[0].(*ast.Ident)
-		if !ok || info.ObjectOf(id) != result {
-			return true
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && strings.Contains(sel.Sel.Name, "Exec") {
+			return call
 		}
-		if call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && strings.Contains(sel.Sel.Name, "Exec") {
-				exec = call
-			}
-		}
-		return true
-	})
-	return exec
+	}
+	return nil
 }
 
 // countedAsInserted reports the affected count added to a counter of

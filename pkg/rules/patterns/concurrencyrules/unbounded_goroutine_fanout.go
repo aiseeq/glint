@@ -2,12 +2,13 @@ package concurrencyrules
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -95,7 +96,7 @@ func (r *UnboundedGoroutineFanoutRule) violationFor(file *core.FileContext, line
 }
 
 // smallFixedRange reports a range over a literal, an array, a count, a
-// channel, or a local variable only ever assigned a literal.
+// channel, or a local variable that holds a literal.
 func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) bool {
 	expr = ast.Unparen(expr)
 	if _, ok := expr.(*ast.CompositeLit); ok {
@@ -109,9 +110,13 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 			return true
 		}
 	case *types.Slice:
-		return isFuncType(under.Elem())
+		if isFuncType(under.Elem()) {
+			return true
+		}
 	case *types.Map:
-		return isFuncType(under.Elem())
+		if isFuncType(under.Elem()) {
+			return true
+		}
 	}
 	ident, ok := expr.(*ast.Ident)
 	if !ok {
@@ -121,7 +126,7 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 	if !ok || variable.Pkg() == nil || variable.Parent() == variable.Pkg().Scope() {
 		return false
 	}
-	return onlyLiteralAssigned(info, fnBody, variable)
+	return holdsLiteral(helpers.ReachingDefinitionsOf(info, fnBody, ident))
 }
 
 // isFuncType reports a function type: a collection of them is a set of tasks
@@ -131,46 +136,13 @@ func isFuncType(t types.Type) bool {
 	return ok
 }
 
-// onlyLiteralAssigned reports a local variable whose every assignment in the
-// function is a composite literal.
-func onlyLiteralAssigned(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
-	literal, other := false, false
-	record := func(value ast.Expr) {
-		if _, ok := ast.Unparen(value).(*ast.CompositeLit); ok {
-			literal = true
-		} else {
-			other = true
-		}
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				ident, ok := ast.Unparen(lhs).(*ast.Ident)
-				if !ok || (info.Defs[ident] != variable && info.Uses[ident] != variable) {
-					continue
-				}
-				if len(node.Rhs) == len(node.Lhs) && node.Tok != token.ADD_ASSIGN {
-					record(node.Rhs[i])
-				} else {
-					other = true
-				}
-			}
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if info.Defs[name] != variable {
-					continue
-				}
-				if i < len(node.Values) {
-					record(node.Values[i])
-				} else {
-					other = true // declared empty and filled later
-				}
-			}
-		}
-		return true
+// holdsLiteral reports a local variable that holds a composite literal on every
+// path.
+func holdsLiteral(defs helpers.Definitions) bool {
+	return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+		_, literal := ast.Unparen(def.Value()).(*ast.CompositeLit)
+		return !literal
 	})
-	return literal && !other
 }
 
 // unboundedSpawn returns the statement starting a goroutine per element of

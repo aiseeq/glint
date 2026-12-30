@@ -163,3 +163,30 @@ ALTER TABLE transfers ADD COLUMN wallet_currency character(3);`,
 	assert.Equal(t, []int{2}, charColumnLines(t, migrations, "migrations/002_widen.up.sql"))
 	assert.Empty(t, charColumnLines(t, migrations, "migrations/002_widen.down.sql"))
 }
+
+// A bind belongs to the statement the variable holds at the call.
+func TestStringLiteralExceedsColumnWidthQueryAssignedAgain(t *testing.T) {
+	got := columnWidthFindings(t, map[string]string{
+		"store/repo.go": `package store
+
+import (
+	"context"
+
+	"example.com/rulestest/db"
+)
+
+type Repo struct{ pool *db.Pool }
+
+func (r *Repo) Expire(ctx context.Context, id int64) error {
+	query := "UPDATE orders SET error_code = $1 WHERE id = $2"
+	if _, err := r.pool.Exec(ctx, query, "expired before delivery window", id); err != nil {
+		return err
+	}
+	query = "UPDATE orders SET id = id WHERE $1 <> '' AND id = $2"
+	_, err := r.pool.Exec(ctx, query, "expired before delivery window", id)
+	return err
+}
+`,
+	})
+	assert.Equal(t, []string{"store/repo.go:13"}, got)
+}

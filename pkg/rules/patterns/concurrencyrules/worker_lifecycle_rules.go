@@ -1050,7 +1050,7 @@ func NewExpiryIssuedNeverEnforcedRule() *patternkit.TypedFuncRule {
 			if fn.Body == nil || patternkit.RequestParam(scope.Info, fn) == nil {
 				return nil
 			}
-			defs := patternkit.SingleDefinitions(scope.Info, fn.Body)
+			defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
 			var findings []patternkit.FuncFinding
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				lit, ok := n.(*ast.CompositeLit)
@@ -1123,16 +1123,14 @@ func namesExpiry(name string) bool {
 }
 
 // clockAdd returns the time.Now().Add(d) call an expression is (through
-// Format, UTC or a local variable's only definition); nil for none.
-func clockAdd(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr) *ast.CallExpr {
+// Format, UTC or the one value of a local variable); nil for none.
+func clockAdd(info *types.Info, defs helpers.VarsOf, expr ast.Expr) *ast.CallExpr {
 	for range 4 {
 		switch e := ast.Unparen(expr).(type) {
 		case *ast.Ident:
-			def, ok := defs[info.ObjectOf(e)]
-			if !ok {
+			if expr = defs.Of(e).Sole(); expr == nil {
 				return nil
 			}
-			expr = def
 		case *ast.CallExpr:
 			sel, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
 			if !ok {

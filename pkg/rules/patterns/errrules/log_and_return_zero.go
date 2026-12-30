@@ -541,7 +541,7 @@ func (r *LogAndReturnZeroRule) checkSwallowedWrites(ctx *core.FileContext, body 
 			if errName == "" {
 				continue
 			}
-			if call := errorSourceCall(nil, nil, ifStmt, list[:i], errName); call != nil {
+			if call := errSourceExpr(ctx, body, ifStmt, errName); call != nil {
 				report(ifStmt, call, list[i+1:])
 			}
 		}

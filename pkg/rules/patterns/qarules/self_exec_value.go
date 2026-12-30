@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -485,11 +486,70 @@ type selfExecAssignAt struct {
 	index  int
 }
 
-// localAssigns returns the assignments of the variable a name of a body
+// localAssigns returns the assignments that may reach the name of a variable in
+// a body, all of them where that is not known. An append to the variable itself
+// is not one: the assignments before it count instead.
+func (a *selfExecAnalysis) localAssigns(b *selfExecBody, id *ast.Ident, key any) []selfExecAssignAt {
+	all := a.assignsOf(b, id, key)
+	if len(all) == 0 {
+		return nil
+	}
+	reaching := a.reaching(b, id)
+	if reaching == nil {
+		return all
+	}
+	return slices.DeleteFunc(all, func(at selfExecAssignAt) bool { return !reaching[at.assign.decl] })
+}
+
+// reaching returns the statements that may give a name of a body its value,
+// nil where not all of them are known.
+func (a *selfExecAnalysis) reaching(b *selfExecBody, id *ast.Ident) map[ast.Node]bool {
+	if known, ok := a.assignsReaching[id]; ok {
+		return known
+	}
+	if a.assignsReaching == nil {
+		a.assignsReaching = map[*ast.Ident]map[ast.Node]bool{}
+	}
+	a.assignsReaching[id] = nil
+	info := b.info
+	if info == nil && b.ctx != nil {
+		info = helpers.VarInfo(b.ctx)
+	}
+	if info == nil || b.decl == nil {
+		return nil
+	}
+	vars := helpers.VarsOf{Info: info, Fn: b.decl}
+	found := map[ast.Node]bool{}
+	seen := map[*ast.Ident]bool{id: true}
+	for names := []*ast.Ident{id}; len(names) > 0; {
+		name := names[0]
+		names = names[1:]
+		defs := vars.Of(name)
+		if !defs.Complete {
+			return nil
+		}
+		for _, def := range defs.List {
+			found[def.Node] = true
+			call, ok := ast.Unparen(def.Value()).(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 || !helpers.IsIdentNamed(call.Fun, "append") {
+				continue
+			}
+			base, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+			if ok && !seen[base] && info.Uses[base] == info.Uses[id] {
+				seen[base] = true
+				names = append(names, base)
+			}
+		}
+	}
+	a.assignsReaching[id] = found
+	return found
+}
+
+// assignsOf returns the assignments of the variable a name of a body
 // names. In a test file the variable is the declaration in scope at the
 // name, so another variable of the same name does not count; a name that
 // names no local variable there has none.
-func (a *selfExecAnalysis) localAssigns(b *selfExecBody, id *ast.Ident, key any) []selfExecAssignAt {
+func (a *selfExecAnalysis) assignsOf(b *selfExecBody, id *ast.Ident, key any) []selfExecAssignAt {
 	var found []selfExecAssignAt
 	if b.info != nil || b.decl == nil {
 		for _, assign := range a.facts(b).assigns {
@@ -978,7 +1038,7 @@ func (a *selfExecAnalysis) tempName(b *selfExecBody, expr ast.Expr) bool {
 	if key == nil {
 		return false
 	}
-	value, count := a.assignedOnce(b, key)
+	value, count := a.assignedOnceAt(b, file, key)
 	created, ok := value.(*ast.CallExpr)
 	if count != 1 || !ok {
 		return false

@@ -256,16 +256,14 @@ func newStageIndex(decls map[*types.Func]patternkit.TypedFuncDecl) *stageIndex {
 //
 // settled_at then belongs to COMPLETED, though the names differ.
 func (index *stageIndex) addUpsertStamps(decl patternkit.TypedFuncDecl) {
-	queries := namedStrings(decl.Decl)
+	queries := namedStringsIn(decl.Info, decl.Decl)
 	ast.Inspect(decl.Decl.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || !runsQuery(call) {
 			return true
 		}
 		for i, arg := range call.Args {
-			if ident, ok := arg.(*ast.Ident); ok && queries[ident.Name] != nil {
-				arg = queries[ident.Name]
-			}
+			arg = queries.value(arg)
 			literals := patternkit.SqlLiterals(arg)
 			if !patternkit.IsStringOrConcat(arg) || len(literals) != 1 {
 				continue
@@ -393,7 +391,7 @@ func (index *stageIndex) stageOf(column string) string {
 // boundUpdates returns the UPDATEs a function runs that set a status, with
 // the value bound to it when the call running the statement is found.
 func boundUpdates(decl patternkit.TypedFuncDecl) []stageWrite {
-	queries := namedStrings(decl.Decl)
+	queries := namedStringsIn(decl.Info, decl.Decl)
 	var writes []stageWrite
 	seen := make(map[ast.Expr]bool)
 	ast.Inspect(decl.Decl.Body, func(n ast.Node) bool {
@@ -402,9 +400,7 @@ func boundUpdates(decl patternkit.TypedFuncDecl) []stageWrite {
 			return true
 		}
 		for i, arg := range call.Args {
-			if ident, ok := arg.(*ast.Ident); ok && queries[ident.Name] != nil {
-				arg = queries[ident.Name]
-			}
+			arg = queries.value(arg)
 			if !patternkit.IsStringOrConcat(arg) {
 				continue
 			}

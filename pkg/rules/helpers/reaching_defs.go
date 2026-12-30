@@ -83,6 +83,18 @@ func (d Definitions) Values() []ast.Expr {
 	return values
 }
 
+// Origins returns Values and the calls whose first result the variable may get:
+// rows, err := db.Query(q).
+func (d Definitions) Origins() []ast.Expr {
+	var origins []ast.Expr
+	for _, def := range d.List {
+		if origin := def.Source(); origin != nil && !def.Range && !def.Updates() && (def.Index == 0 || len(def.RHS) == len(def.LHS)) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
+}
+
 // Before returns the writes that stand before the place, the nearest first:
 // what a reader takes the value from. A loop also brings writes from below.
 func (d Definitions) Before(at ast.Node) []Definition {
@@ -106,6 +118,17 @@ func (d Definition) Source() ast.Expr {
 		return d.RHS[0]
 	}
 	return nil
+}
+
+// VarsOf tells what the variables of a function may hold.
+type VarsOf struct {
+	Info *types.Info
+	Fn   ast.Node // see ReachingDefinitions
+}
+
+// Of returns what a variable may hold where an identifier reads it.
+func (f VarsOf) Of(ident *ast.Ident) Definitions {
+	return ReachingDefinitionsOf(f.Info, f.Fn, ident)
 }
 
 // ReachingDefinitionsOf is ReachingDefinitions for the variable an identifier
