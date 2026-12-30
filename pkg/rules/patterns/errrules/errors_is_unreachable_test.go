@@ -784,6 +784,14 @@ type valueErr struct{ code int }
 
 func (e valueErr) Error() string { return "value" }
 
+type codeErr = valueErr
+
+type kindErr[T any] struct{ kind T }
+
+func (e kindErr[T]) Error() string { return "kind" }
+
+func kind[T any](v T) error { return kindErr[T]{v} }
+
 func declared() error { return valueErr{1} }
 
 func reload() error { return ErrPointer }
@@ -801,6 +809,8 @@ var (
 	ErrDeclared          = declared()
 	ErrEmpty           = &emptyErr{}
 	ErrAlias           = ErrPointer
+	ErrCode       error  = codeErr{1}
+	ErrKind       error  = kindErr[int]{1}
 )
 `
 	tests := map[string]struct {
@@ -826,7 +836,14 @@ var (
 		return found
 	}
 	return nil`, "ErrText", true},
-		"another text": {`return errors.New("other")`, "ErrValue", true},
+		"the type under its other name":        {"return valueErr{1}", "ErrCode", false},
+		"the other name of the type":           {"return codeErr{1}", "ErrValue", false},
+		"converted to the other name":          {"return codeErr(valueErr{1})", "ErrValue", false},
+		"a type under its other name, another": {"return codeErr{1}", "ErrPointer", true},
+		"instance of a generic type":           {"return kindErr[int]{1}", "ErrKind", false},
+		"instance made by a generic function":  {"return kind(1)", "ErrKind", false},
+		"generic type and another":             {"return kind(1)", "ErrValue", true},
+		"another text":                         {`return errors.New("other")`, "ErrValue", true},
 	}
 	sources := map[string]map[string]string{}
 	for name, test := range tests {
@@ -979,6 +996,12 @@ import (
 type Pool struct{ DB *sql.DB }
 
 var ErrNoRows = fmt.Errorf("no rows in result set: %w", sql.ErrNoRows)
+
+type CodeErr struct{ Code int }
+
+func (CodeErr) Error() string { return "code" }
+
+var ErrCode error = CodeErr{1}
 `,
 		"feed/go.mod": "module example.com/feed\n\ngo 1.24\n",
 		"feed/feed.go": `package feed
@@ -1029,6 +1052,10 @@ func Switched() bool {
 	}
 	return false
 }
+
+func code() error { return driver.CodeErr{1} }
+
+func Code() bool { return errors.Is(code(), driver.ErrCode) }
 `,
 	}
 	for name, project := range map[string]*core.GoProjectContext{

@@ -251,8 +251,19 @@ func (s *errorSet) mayEqual(declared types.Type) bool {
 	return s.concrete[typeKey(declared)]
 }
 
-// typeKey names a type the same in every module, see canonical.
-func typeKey(t types.Type) string { return types.TypeString(t, nil) }
+// typeKey names a type by its declaration, the same in every module (see
+// canonical), under any alias and for every instance of a generic type: the
+// type arguments of a value made in a generic function are not known.
+func typeKey(t types.Type) string {
+	t = types.Unalias(t)
+	if pointer, ok := t.(*types.Pointer); ok {
+		return "*" + typeKey(pointer.Elem())
+	}
+	if named, ok := t.(*types.Named); ok {
+		return namedKey(named)
+	}
+	return types.TypeString(t, nil)
+}
 
 // errorFlow follows what the project's functions return as errors.
 type errorFlow struct {
