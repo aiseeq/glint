@@ -174,8 +174,8 @@ type errorSet struct {
 	libraries map[*types.Package]bool // packages outside the project the error may come from
 	unknown   bool
 	opaque    bool // an error type with its own Unwrap or Is
-	// concrete are the types without Unwrap or Is a value was made of: it
-	// equals a sentinel declared as a value of the same type.
+	// concrete are the types without Unwrap or Is a value was made of: it may
+	// equal a sentinel declared as a value of the same type.
 	concrete map[types.Type]bool
 	// notFoundText marks an error made by errors.New or fmt.Errorf whose text
 	// says "not found": a not-found no caller can tell apart.
@@ -278,6 +278,11 @@ func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 	for _, pkg := range ctx.Packages {
 		if pkg != nil && pkg.Package != nil {
 			flow.project[pkg.Package.PkgPath] = true
+			for _, file := range pkg.Files {
+				if file.GoAST != nil && pkg.Package.TypesInfo != nil && !file.IsTestFile() {
+					flow.collectAliases(file.GoAST, pkg.Package.TypesInfo)
+				}
+			}
 		}
 	}
 	flow.order = patternkit.ProjectFuncDecls(ctx)
@@ -293,7 +298,6 @@ func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 		for _, method := range patternkit.ImplementedMethods(ctx, obj) {
 			flow.impls[method] = append(flow.impls[method], obj)
 		}
-		flow.collectAliases(fn.File.GoAST, fn.Info)
 	}
 	return flow
 }
@@ -910,7 +914,12 @@ func (f *errorFlow) exprErrors(fn patternkit.TypedFunc, expr ast.Expr, at ast.No
 	case *ast.UnaryExpr:
 		if e.Op == token.AND {
 			set := f.exprErrors(fn, e.X, at, depth)
-			clear(set.concrete) // a new pointer equals no sentinel
+			// The pointer to a new value is not the one a sentinel holds; to
+			// an empty struct it may be, the language leaves that open.
+			clear(set.concrete)
+			if t := fn.Info.TypeOf(e); t != nil && !set.opaque && pointsToEmptyStruct(t) {
+				set.concrete[t] = true
+			}
 			return set
 		}
 	case *ast.CompositeLit:
@@ -923,6 +932,16 @@ func (f *errorFlow) exprErrors(fn patternkit.TypedFunc, expr ast.Expr, at ast.No
 		return set
 	}
 	return unknownErrors()
+}
+
+// pointsToEmptyStruct reports a pointer to a struct without fields.
+func pointsToEmptyStruct(t types.Type) bool {
+	pointer, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	pointed, ok := pointer.Elem().Underlying().(*types.Struct)
+	return ok && pointed.NumFields() == 0
 }
 
 // identErrors returns what a variable may hold at a node: a sentinel, a
@@ -1100,7 +1119,7 @@ func (f *errorFlow) reachingDefs(fn patternkit.TypedFunc, v *types.Var, at ast.N
 			if direct := directDefs(fn.Info, stmt, v); len(direct) > 0 {
 				return append(defs, direct...), true
 			}
-			if _, ok := stmt.(*ast.RangeStmt); ok && patternkit.MentionsVar(fn.Info, stmt, v) && patternkit.AssignsVar(fn.Info, stmt, v) {
+			if _, ok := stmt.(*ast.RangeStmt); ok && patternkit.AssignsVar(fn.Info, stmt, v) {
 				return defs, false
 			}
 			if rangedIn(fn.Info, stmt, v) {
@@ -1199,11 +1218,8 @@ func assignedAgainInLoop(fn patternkit.TypedFunc, v *types.Var, at ast.Node) boo
 			return true
 		}
 		ast.Inspect(body, func(m ast.Node) bool {
-			switch stmt := m.(type) {
-			case *ast.AssignStmt:
-				found = found || stmt.Pos() > at.Pos() && patternkit.AssignsVar(fn.Info, stmt, v)
-			case *ast.RangeStmt:
-				found = found || stmt.Pos() > at.Pos() && patternkit.RangeAssigns(fn.Info, stmt, v)
+			if stmt, ok := m.(ast.Stmt); ok && stmt.Pos() > at.Pos() && patternkit.AssignsVar(fn.Info, stmt, v) {
+				found = true
 			}
 			return !found
 		})

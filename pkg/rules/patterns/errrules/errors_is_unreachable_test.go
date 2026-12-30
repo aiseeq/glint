@@ -771,6 +771,10 @@ func TestErrorsIsTargetUnreachableConcreteSentinel(t *testing.T) {
 
 import "errors"
 
+type emptyErr struct{}
+
+func (*emptyErr) Error() string { return "empty" }
+
 type pointerErr struct{ code int }
 
 func (e *pointerErr) Error() string { return "pointer" }
@@ -781,15 +785,22 @@ func (e valueErr) Error() string { return "value" }
 
 func declared() error { return valueErr{1} }
 
+func reload() error { return ErrPointer }
+
+`
+	// A file that declares sentinels alone has no function.
+	const sentinels = `package jobs
+
+import "errors"
+
 var (
 	ErrText              = errors.New("text")
 	ErrPointer           = &pointerErr{1}
 	ErrValue      error  = valueErr{1}
 	ErrDeclared          = declared()
+	ErrEmpty           = &emptyErr{}
+	ErrAlias           = ErrPointer
 )
-
-func reload() error { return ErrPointer }
-
 `
 	tests := map[string]struct {
 		work, sentinel string
@@ -800,12 +811,15 @@ func reload() error { return ErrPointer }
 		return found
 	}
 	return nil`, "ErrPointer", false},
-		"equal value":                  {"return valueErr{1}", "ErrValue", false},
-		"value set through its fields": {"var made valueErr\n\tmade.code = 1\n\treturn made", "ErrValue", false},
-		"sentinel of an unknown type":  {"return valueErr{1}", "ErrDeclared", false},
-		"new pointer":                  {"return &pointerErr{1}", "ErrPointer", true},
-		"value of another type":        {"return valueErr{1}", "ErrPointer", true},
-		"text and a value":             {"return valueErr{1}", "ErrText", true},
+		"equal value":                    {"return valueErr{1}", "ErrValue", false},
+		"value set through its fields":   {"var made valueErr\n\tmade.code = 1\n\treturn made", "ErrValue", false},
+		"sentinel of an unknown type":    {"return valueErr{1}", "ErrDeclared", false},
+		"new pointer":                    {"return &pointerErr{1}", "ErrPointer", true},
+		"new pointer to an empty struct": {"return &emptyErr{}", "ErrEmpty", false},
+		"alias of the sentinel":          {"return reload()", "ErrAlias", false},
+		"new pointer to an equal value":  {"return &valueErr{1}", "ErrValue", true},
+		"value of another type":          {"return valueErr{1}", "ErrPointer", true},
+		"text and a value":               {"return valueErr{1}", "ErrText", true},
 		"text and a filled pointer": {`var found *pointerErr
 	if errors.As(reload(), &found) {
 		return found
@@ -815,7 +829,7 @@ func reload() error { return ErrPointer }
 	}
 	sources := map[string]map[string]string{}
 	for name, test := range tests {
-		sources[name] = map[string]string{"jobs/jobs.go": head + "func work() error {\n\t" + test.work + "\n}\n\nfunc Check() bool { return errors.Is(work(), " + test.sentinel + ") }\n"}
+		sources[name] = map[string]string{"jobs/errors.go": sentinels, "jobs/jobs.go": head + "func work() error {\n\t" + test.work + "\n}\n\nfunc Check() bool { return errors.Is(work(), " + test.sentinel + ") }\n"}
 	}
 	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
 	for name, test := range tests {
