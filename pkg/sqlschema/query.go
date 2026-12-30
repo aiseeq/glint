@@ -163,6 +163,11 @@ func (s *Schema) collect(stmt *pgquery.Node) *queryRefs {
 				table = nil
 			}
 			refs.sources = append(refs.sources, source{name: alias, table: table})
+		case *pgquery.JoinExpr:
+			// (a JOIN b ON ...) AS j: j alone is the joined row.
+			if alias := node.GetAlias().GetAliasname(); alias != "" {
+				refs.outputs[strings.ToLower(alias)] = true
+			}
 		case *pgquery.RangeSubselect, *pgquery.RangeFunction, *pgquery.RangeTableFunc, *pgquery.JsonTable:
 			refs.opaque = true
 		case *pgquery.ColumnRef:

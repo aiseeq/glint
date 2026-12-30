@@ -94,6 +94,8 @@ func TestCheckQueryWholeRow(t *testing.T) {
 		{"SELECT L::text, count(l) FROM ledger AS l", nil},
 		{"SELECT a.id, row_to_json(l) FROM accounts a LEFT JOIN ledger l ON l.account_id = a.id WHERE l IS NOT NULL", nil},
 		{"DELETE FROM ledger l WHERE id = $1 RETURNING to_jsonb(l)", nil},
+		{"SELECT to_jsonb(j) FROM (ledger l JOIN accounts a ON a.id = l.account_id) AS j", nil},
+		{"SELECT to_jsonb(j), reff FROM (ledger l JOIN accounts a ON a.id = l.account_id) AS j", []string{"unknown_column:reff"}},
 		// An alias hides the name of its table.
 		{"SELECT to_jsonb(ledger) FROM ledger l", []string{"unknown_column:ledger"}},
 		{"SELECT to_jsonb(g) FROM ledger l", []string{"unknown_column:g"}},
