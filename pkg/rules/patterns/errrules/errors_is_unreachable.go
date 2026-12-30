@@ -268,8 +268,7 @@ func typeKey(t types.Type) string {
 
 // errorFlow follows what the project's functions return as errors.
 type errorFlow struct {
-	imports    map[string]map[string]bool // by package path, see importsByPath
-	reachesSQL map[string]bool            // what importsSQL found
+	reachesSQL map[string]bool // packages by path, see packagesReachingSQL
 	ctx        *core.GoProjectContext
 	funcs      map[*types.Func]patternkit.TypedFunc
 	order      []patternkit.TypedFunc
@@ -293,8 +292,7 @@ type declaredValue struct {
 func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 	flow := &errorFlow{
 		ctx:        ctx,
-		imports:    importsByPath(ctx),
-		reachesSQL: map[string]bool{},
+		reachesSQL: packagesReachingSQL(ctx),
 		funcs:      map[*types.Func]patternkit.TypedFunc{},
 		project:    map[string]bool{},
 		impls:      map[*types.Func][]*types.Func{},
@@ -428,7 +426,7 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 	}
 	if library {
 		for lib := range set.libraries {
-			if lib.Path() != patternkit.SqlxPath && f.importsSQL(lib.Path()) {
+			if lib.Path() != patternkit.SqlxPath && f.reachesSQL[lib.Path()] {
 				return "", false
 			}
 		}
@@ -460,7 +458,7 @@ func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
 		return false
 	}
 	if path := held.Pkg().Path(); !f.project[path] {
-		return isNoRows(sentinel) && f.importsSQL(path)
+		return isNoRows(sentinel) && f.reachesSQL[path]
 	}
 	value, ok := f.declared[held]
 	if !ok || depth > maxErrorTrace {
@@ -483,46 +481,28 @@ func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
 	return false
 }
 
-// importsSQL reports a library that reaches database/sql through its imports:
-// it may return ErrNoRows from a path the analysis does not model. The imports
-// are those of the loaded package: a compiled types.Package lists only the
-// packages its declarations name.
-func (f *errorFlow) importsSQL(path string) bool {
-	reaches, seen := f.reachesSQL[path]
-	if seen {
-		return reaches
-	}
-	f.reachesSQL[path] = false // until known: Go packages import in no cycle
-	for imported := range f.imports[path] {
-		if imported == "database/sql" || f.importsSQL(imported) {
-			f.reachesSQL[path] = true
-			return true
-		}
-	}
-	return false
-}
-
-// importsByPath maps every loaded package, libraries too, to the paths it
-// imports.
-func importsByPath(ctx *core.GoProjectContext) map[string]map[string]bool {
+// packagesReachingSQL returns the paths of the loaded packages, libraries too,
+// that reach database/sql through their imports: such a library may return
+// ErrNoRows from a path the analysis does not model. The imports are those of
+// the loaded package: a compiled types.Package lists only the packages its
+// declarations name. Modules of one repository load a package each on their
+// own: one that reaches it in any of them counts.
+func packagesReachingSQL(ctx *core.GoProjectContext) map[string]bool {
 	var roots []*packages.Package
 	for _, pkg := range ctx.Packages {
 		if pkg != nil && pkg.Package != nil {
 			roots = append(roots, pkg.Package)
 		}
 	}
-	imports := map[string]map[string]bool{}
-	packages.Visit(roots, func(pkg *packages.Package) bool {
-		// Modules of one repository load a package each on their own.
-		if imports[pkg.PkgPath] == nil {
-			imports[pkg.PkgPath] = map[string]bool{}
-		}
+	reaches := map[string]bool{}
+	packages.Visit(roots, nil, func(pkg *packages.Package) { // after what it imports
 		for _, imported := range pkg.Imports {
-			imports[pkg.PkgPath][imported.PkgPath] = true
+			if imported.PkgPath == "database/sql" || reaches[imported.PkgPath] {
+				reaches[pkg.PkgPath] = true
+			}
 		}
-		return true
-	}, nil)
-	return imports
+	})
+	return reaches
 }
 
 func isNoRows(v *types.Var) bool {
