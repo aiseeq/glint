@@ -18,14 +18,14 @@ var emptySQLAliasPrefix = regexp.MustCompile(`(?i)(^|\bAND\s*|\()\s*\.`)
 // collectSQLPredicateIndex is shared by the SQL and Go copy rules.
 func collectSQLPredicateIndex(files []*core.FileContext, values map[string]string) map[string][]predicateConstant {
 	index := make(map[string][]predicateConstant)
-	functions := make(map[string]*ast.FuncDecl)
+	functions := make(map[string]sqlTextFunc)
 	for _, ctx := range files {
 		if !patternkit.ProductionGoFile(ctx) {
 			continue
 		}
 		for _, decl := range ctx.GoAST.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				functions[fn.Name.Name] = fn
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				functions[fn.Name.Name] = sqlTextFunc{ctx, fn}
 			}
 		}
 	}
@@ -39,9 +39,9 @@ func collectSQLPredicateIndex(files []*core.FileContext, values map[string]strin
 				if !predicateName.MatchString(x.Name.Name) || x.Body == nil {
 					continue
 				}
-				indexReturnedPredicateSources(index, x.Name.Name, ctx, returnedSQLStrings(x, values))
+				indexReturnedPredicateSources(index, x.Name.Name, ctx, returnedSQLStrings(sqlTextFunc{ctx, x}, values))
 				context := &sqlStringContext{functions: functions, seen: map[string]bool{x.Name.Name: true}}
-				indexContextPredicateSources(index, x.Name.Name, ctx, returnedSQLStringsWithContext(x, values, nil, context))
+				indexContextPredicateSources(index, x.Name.Name, ctx, returnedSQLStringsWithContext(sqlTextFunc{ctx, x}, values, nil, context))
 			case *ast.GenDecl:
 				indexSQLPredicateValueDecl(index, ctx, x, values)
 			}
@@ -56,7 +56,7 @@ func indexReturnedPredicateSources(index map[string][]predicateConstant, name st
 			continue
 		}
 		value := formatVerb.ReplaceAllLiteralString(returned.expression, "$9")
-		addPredicateIndex(index, name, ctx, returned.node, value, true)
+		addPredicateIndex(index, name, ctx, returned.node, value, true, returned.variant)
 	}
 }
 
@@ -66,7 +66,7 @@ func indexContextPredicateSources(index map[string][]predicateConstant, name str
 			continue
 		}
 		value := normalizeSQLPredicateSource(returned.expression)
-		addPredicateIndex(index, name, ctx, returned.node, value, false)
+		addPredicateIndex(index, name, ctx, returned.node, value, false, returned.variant)
 	}
 }
 
@@ -89,16 +89,16 @@ func indexSQLPredicateValueDecl(index map[string][]predicateConstant, ctx *core.
 				continue
 			}
 			if value, ok := constString(spec.Values[i], values); ok {
-				addPredicateIndex(index, name.Name, ctx, spec.Values[i], value, true)
+				addPredicateIndex(index, name.Name, ctx, spec.Values[i], value, true, 0)
 			}
 		}
 	}
 }
 
-func addPredicateIndex(index map[string][]predicateConstant, name string, ctx *core.FileContext, at ast.Node, value string, legacy bool) {
+func addPredicateIndex(index map[string][]predicateConstant, name string, ctx *core.FileContext, at ast.Node, value string, legacy bool, variant int) {
 	for norm, entries := range collectPredicateAtoms(name, ctx, at, value) {
 		for i := range entries {
-			entries[i].legacy = legacy
+			entries[i].legacy, entries[i].variant = legacy, variant
 		}
 		index[norm] = append(index[norm], entries...)
 	}
@@ -126,7 +126,7 @@ func sqlPredicateSources(index map[string][]predicateConstant) []sqlPredicateSou
 	byLocation := make(map[string]*sqlPredicateSource)
 	for norm, entries := range index {
 		for _, entry := range entries {
-			key := fmt.Sprintf("%s\x00%s\x00%d\x00%t", entry.name, entry.path, entry.line, entry.legacy)
+			key := fmt.Sprintf("%s\x00%s\x00%d\x00%t\x00%d", entry.name, entry.path, entry.line, entry.legacy, entry.variant)
 			source := byLocation[key]
 			if source == nil {
 				source = &sqlPredicateSource{name: entry.name, path: entry.path, line: entry.line, norms: make(map[string]bool)}

@@ -57,7 +57,9 @@ type predicateConstant struct {
 	name, location, path string
 	line                 int
 	expansionCount       int
-	legacy               bool
+	// variant tells apart the texts one return of a function gives.
+	variant int
+	legacy  bool
 }
 type thresholdConstant struct {
 	name, value, path string
@@ -171,7 +173,7 @@ func indexPredicateFunctions(r *SQLLiteralCopiesConstantRule, files []*core.File
 			if !ok || !predicateName.MatchString(fn.Name.Name) || fn.Body == nil {
 				continue
 			}
-			for _, returned := range returnedSQLStrings(fn, r.values) {
+			for _, returned := range returnedSQLStrings(sqlTextFunc{ctx, fn}, r.values) {
 				if returned.node == nil || returned.expression == "" {
 					continue
 				}
@@ -187,157 +189,6 @@ func indexPredicateFunctions(r *SQLLiteralCopiesConstantRule, files []*core.File
 	}
 }
 
-type returnedSQLString struct {
-	node            ast.Node
-	expression      string
-	predicateSource bool
-}
-
-type sqlStringContext struct {
-	functions map[string]*ast.FuncDecl
-	seen      map[string]bool
-}
-
-func returnedSQLStrings(fn *ast.FuncDecl, values map[string]string) []returnedSQLString {
-	return returnedSQLStringsWithContext(fn, values, nil, nil)
-}
-
-func returnedSQLStringsWithContext(fn *ast.FuncDecl, values, args map[string]string, context *sqlStringContext) []returnedSQLString {
-	locals := make(map[string]string)
-	maps.Copy(locals, args)
-	if fn.Type.Params != nil {
-		addUnknownStringParams(locals, fn.Type.Params.List, context)
-	}
-	var results []returnedSQLString
-	for _, stmt := range fn.Body.List {
-		inspectSQLStringStatement(stmt, locals, values, &results, context)
-	}
-	return results
-}
-
-func addUnknownStringParams(locals map[string]string, fields []*ast.Field, context *sqlStringContext) {
-	if context == nil {
-		return
-	}
-	for _, field := range fields {
-		ident, ok := field.Type.(*ast.Ident)
-		if !ok || ident.Name != "string" {
-			continue
-		}
-		for _, name := range field.Names {
-			if _, exists := locals[name.Name]; exists {
-				continue
-			}
-			locals[name.Name] = ""
-		}
-	}
-}
-
-// inspectSQLStringStatement computes the text of a query along the statements
-// of a helper: locals holds what each name is worth so far, for the arguments of
-// one call. It evaluates the code rather than asks which assignment reaches a
-// place (helpers.ReachingDefinitions), and is rough: the names have no scope, the
-// branches share them and += is taken for =, so a name keeps the text it got
-// last, in whatever block that was.
-func inspectSQLStringStatement(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
-	switch x := stmt.(type) {
-	case *ast.DeclStmt:
-		decl, ok := x.Decl.(*ast.GenDecl)
-		if ok {
-			for _, raw := range decl.Specs {
-				if spec, ok := raw.(*ast.ValueSpec); ok {
-					assignSQLStringValues(spec.Names, spec.Values, locals, values, context)
-				}
-			}
-		}
-	case *ast.AssignStmt:
-		for i, lhs := range x.Lhs {
-			id, ok := lhs.(*ast.Ident)
-			if ok && i < len(x.Rhs) {
-				if value, ok := staticString(x.Rhs[i], locals, values, context); ok {
-					locals[id.Name] = value
-				}
-			}
-		}
-	case *ast.ReturnStmt:
-		collectSQLStringReturn(x, locals, values, results, context)
-	default:
-		inspectSQLStringControl(stmt, locals, values, results, context)
-	}
-}
-
-func assignSQLStringValues(names []*ast.Ident, exprs []ast.Expr, locals, values map[string]string, context *sqlStringContext) {
-	for i, name := range names {
-		if i < len(exprs) {
-			if value, ok := staticString(exprs[i], locals, values, context); ok {
-				locals[name.Name] = value
-			}
-		}
-	}
-}
-
-func inspectSQLStringControl(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
-	inspectInit := func(init ast.Stmt) {
-		if init != nil {
-			inspectSQLStringStatement(init, locals, values, results, context)
-		}
-	}
-	inspectChildren := func(children []ast.Stmt) {
-		for _, child := range children {
-			inspectSQLStringStatement(child, locals, values, results, context)
-		}
-	}
-	switch x := stmt.(type) {
-	case *ast.IfStmt:
-		// Alias prefixes are indexed with the empty alias; return branches are
-		// still visited so boolean options can contribute each SQL expression.
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-		if x.Else != nil {
-			inspectSQLStringStatement(x.Else, locals, values, results, context)
-		}
-	case *ast.ForStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-	case *ast.RangeStmt:
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-	case *ast.SwitchStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-	case *ast.TypeSwitchStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-	case *ast.SelectStmt:
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-	case *ast.CaseClause:
-		inspectChildren(x.Body)
-	case *ast.CommClause:
-		inspectChildren(x.Body)
-	case *ast.BlockStmt:
-		inspectChildren(x.List)
-	}
-}
-
-func collectSQLStringReturn(ret *ast.ReturnStmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
-	if len(ret.Results) == 0 || !returnHasNilError(ret) {
-		return
-	}
-	expr := ret.Results[0]
-	if tuple, ok := ast.Unparen(expr).(*ast.CallExpr); ok && isSprintf(tuple) {
-		if value, ok := staticString(tuple, locals, values, context); ok {
-			*results = append(*results, returnedSQLString{node: tuple, expression: value, predicateSource: true})
-		} else if len(tuple.Args) > 0 {
-			if format, ok := staticString(tuple.Args[0], locals, values, context); ok {
-				*results = append(*results, returnedSQLString{node: tuple, expression: formatVerb.ReplaceAllLiteralString(format, "$9"), predicateSource: true})
-			}
-		}
-		return
-	}
-	if value, ok := staticString(expr, locals, values, context); ok {
-		*results = append(*results, returnedSQLString{node: expr, expression: value})
-	}
-}
-
 func returnHasNilError(ret *ast.ReturnStmt) bool {
 	if len(ret.Results) < 2 {
 		return true
@@ -349,99 +200,6 @@ func returnHasNilError(ret *ast.ReturnStmt) bool {
 func isSprintf(call *ast.CallExpr) bool {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	return ok && sel.Sel.Name == "Sprintf"
-}
-
-func staticString(expr ast.Expr, locals, values map[string]string, context *sqlStringContext) (string, bool) {
-	switch x := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		if value, ok := locals[x.Name]; ok {
-			return value, true
-		}
-		return constString(x, values)
-	case *ast.SelectorExpr:
-		return constString(x, values)
-	case *ast.BasicLit:
-		return constString(x, values)
-	case *ast.BinaryExpr:
-		if x.Op != token.ADD {
-			return "", false
-		}
-		a, ok := staticString(x.X, locals, values, context)
-		if !ok {
-			return "", false
-		}
-		b, ok := staticString(x.Y, locals, values, context)
-		return a + b, ok
-	case *ast.CallExpr:
-		if isSprintf(x) && len(x.Args) > 0 {
-			format, ok := staticString(x.Args[0], locals, values, context)
-			if !ok {
-				return "", false
-			}
-			args := make([]any, 0, len(x.Args)-1)
-			verbs := formatVerb.FindAllString(format, -1)
-			for i, arg := range x.Args[1:] {
-				value, ok := staticString(arg, locals, values, context)
-				if !ok {
-					return "", false
-				}
-				if i < len(verbs) && strings.HasSuffix(verbs[i], "d") {
-					format = strings.Replace(format, verbs[i], value, 1)
-					continue
-				}
-				args = append(args, value)
-			}
-			return fmt.Sprintf(format, args...), true
-		}
-		if context != nil {
-			return staticStringProjectCall(x, locals, values, context)
-		}
-	}
-	return "", false
-}
-
-func staticStringProjectCall(call *ast.CallExpr, locals, values map[string]string, context *sqlStringContext) (string, bool) {
-	callee, ok := ast.Unparen(call.Fun).(*ast.Ident)
-	if !ok || context.functions[callee.Name] == nil || context.seen[callee.Name] {
-		return "", false
-	}
-	fn := context.functions[callee.Name]
-	bindings, ok := bindSQLStringArguments(call, fn, locals, values, context)
-	if !ok {
-		return "", false
-	}
-	context.seen[callee.Name] = true
-	defer delete(context.seen, callee.Name)
-	for _, returned := range returnedSQLStringsWithContext(fn, values, bindings, context) {
-		if returned.expression != "" {
-			return returned.expression, true
-		}
-	}
-	return "", false
-}
-
-func bindSQLStringArguments(call *ast.CallExpr, fn *ast.FuncDecl, locals, values map[string]string, context *sqlStringContext) (map[string]string, bool) {
-	bindings := make(map[string]string)
-	argIndex := 0
-	if fn.Type.Params != nil {
-		for _, field := range fn.Type.Params.List {
-			for _, name := range field.Names {
-				if argIndex >= len(call.Args) {
-					return nil, false
-				}
-				value, ok := staticString(call.Args[argIndex], locals, values, context)
-				if !ok {
-					return nil, false
-				}
-				bindings[name.Name] = value
-				argIndex++
-			}
-		}
-	}
-	if argIndex != len(call.Args) {
-		return nil, false
-	}
-	return bindings, true
 }
 
 func isSQLArithmeticExpression(value string) bool {
