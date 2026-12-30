@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/cfg"
@@ -36,35 +37,28 @@ type flow struct {
 	// received holds the statements of the cases of a select: the graph lists
 	// them before the select chooses, where only their channels are evaluated.
 	received map[ast.Node]bool
-	// at is the place, or the closure that holds it; the node of the graph with
-	// it stands at index in block.
+	// at is the place, or the closure that holds it, and node what the graph
+	// evaluates with it: the node at index in block or, where left is set, the
+	// left side of the range or of the case of a select the block is of.
 	at    ast.Node
+	node  ast.Node
 	block *cfg.Block
 	index int
+	left  bool
+	// waits is set by reaching: between a write and the place the function
+	// calls another or waits for one.
+	waits bool
 }
 
 func (w *defsWalk) answer(fn, at ast.Node) Definitions {
 	if !w.enter(fn, at) {
 		return Definitions{}
 	}
-	home, inner := w.flows[0], w.flows[1:]
-	last := len(w.flows) - 1
-	entered := w.reaching(w.flows[last])
-	if len(inner) > 0 && (entered || w.callsItself()) {
-		for _, f := range inner {
-			w.addAll(f) // An earlier run of the closure wrote them.
-		}
-	}
-	fromOutside := entered
-	for _, f := range slices.Backward(w.flows[:last]) {
-		if fromOutside {
-			w.addAfter(f)
-		}
-		entered = entered && w.reaching(f)
-	}
+	home := w.flows[0]
+	entered := w.collect()
 	outside := w.v.Pos() < home.fn.Pos() || w.v.Pos() >= home.fn.End()
 	entry := entered && (outside || declaresInSignature(w.info, home.fn, w.v))
-	if len(inner) > 0 || IsPackageLevel(w.v) {
+	if len(w.flows) > 1 || IsPackageLevel(w.v) {
 		w.scan(home.fn, token.NoPos, false) // When a closure runs is not known.
 	} else {
 		w.scanBefore(home)
@@ -72,8 +66,48 @@ func (w *defsWalk) answer(fn, at ast.Node) Definitions {
 	slices.SortFunc(w.list, func(x, y Definition) int {
 		return cmp.Or(cmp.Compare(x.Node.Pos(), y.Node.Pos()), cmp.Compare(x.Index, y.Index))
 	})
-	complete := !w.hidden && !IsPackageLevel(w.v) && !(entry && outside) && (entry || !entered && len(w.list) > 0)
+	complete := !w.hidden && !IsPackageLevel(w.v) && !outside && (entry || !entered && len(w.list) > 0)
 	return Definitions{List: w.list, Entry: entry, Complete: complete}
+}
+
+// collect adds the writes that reach the place through the functions around it
+// and reports that what the variable held where the first of them began may too.
+func (w *defsWalk) collect() bool {
+	last := w.flows[len(w.flows)-1]
+	entered := w.reaching(last)
+	if len(w.flows) == 1 {
+		return entered
+	}
+	if entered || w.callsItself() {
+		for _, f := range w.flows[1:] {
+			w.addAll(f) // An earlier run of the closure wrote them.
+		}
+	}
+	if !entered && last.waits && w.writtenByOthers() {
+		w.hidden = true
+	}
+	fromOutside := entered
+	for _, f := range slices.Backward(w.flows[:len(w.flows)-1]) {
+		if fromOutside {
+			w.addAfter(f)
+		}
+		entered = entered && w.reaching(f)
+	}
+	return entered
+}
+
+// writtenByOthers reports a write that another run of the closures around the
+// place, or the code that goes on after they are made, may do while the one with
+// the place waits.
+func (w *defsWalk) writtenByOthers() bool {
+	others := &defsWalk{info: w.info, v: w.v, flows: w.flows, seen: maps.Clone(w.seen)}
+	for _, f := range w.flows[1:] {
+		others.addAll(f)
+	}
+	for _, f := range w.flows[:len(w.flows)-1] {
+		others.addAfter(f)
+	}
+	return len(others.list) > 0
 }
 
 // enter fills flows. It reports false for a place that is no code a function
@@ -90,6 +124,9 @@ func (w *defsWalk) enter(fn, at ast.Node) bool {
 			}
 			fns = append(fns, n)
 		}
+		if stmt, ok := n.(*ast.AssignStmt); ok && discardsClosure(stmt) {
+			w.hidden = true // The place never runs.
+		}
 		return true
 	})
 	for i, n := range fns {
@@ -101,6 +138,7 @@ func (w *defsWalk) enter(fn, at ast.Node) bool {
 		if f == nil {
 			return false
 		}
+		w.hidden = w.hidden || !f.block.Live
 		w.flows = append(w.flows, f)
 	}
 	return len(w.flows) > 0
@@ -127,10 +165,12 @@ func (w *defsWalk) flowOf(fn, at ast.Node) *flow {
 	}
 	f := &flow{fn: fn, at: at, preds: map[*cfg.Block][]*cfg.Block{}, received: map[ast.Node]bool{}}
 	f.graph = cfg.New(body, func(call *ast.CallExpr) bool { return CallNoReturn(w.info, call) == CallReturns })
-	var first ast.Node // the first node inside of the place
 	for _, block := range f.graph.Blocks {
 		if clause, ok := block.Stmt.(*ast.CommClause); ok && clause.Comm != nil {
 			f.received[clause.Comm] = true
+		}
+		if left := leftSide(block, at); left != nil {
+			f.node, f.block, f.index, f.left = left, block, 0, true
 		}
 		if block.Live {
 			for _, next := range block.Succs {
@@ -140,15 +180,39 @@ func (w *defsWalk) flowOf(fn, at ast.Node) *flow {
 		for i, n := range block.Nodes {
 			holds := n.Pos() <= at.Pos() && at.End() <= n.End()
 			inside := at.Pos() <= n.Pos() && n.End() <= at.End()
-			if (first == nil || n.Pos() < first.Pos()) && (holds || inside) {
-				first, f.block, f.index = n, block, i
+			if (holds || inside) && !f.left && (f.node == nil || n.Pos() < f.node.Pos()) {
+				f.node, f.block, f.index = n, block, i // the first node inside of the place
 			}
 		}
 	}
-	if first == nil {
+	if f.node == nil {
 		return nil
 	}
 	return f
+}
+
+// leftSide returns the operand on the left of a range or of a case of a select
+// that holds the place, where the block is what they run: the operand is
+// evaluated there, each time before the block stores in it. The graph lists it
+// earlier, before the loop and before the channels of the select.
+func leftSide(block *cfg.Block, at ast.Node) ast.Node {
+	var left []ast.Expr
+	switch stmt := block.Stmt.(type) {
+	case *ast.RangeStmt:
+		if block.Kind == cfg.KindRangeBody {
+			left = []ast.Expr{stmt.Key, stmt.Value}
+		}
+	case *ast.CommClause:
+		if assign, ok := stmt.Comm.(*ast.AssignStmt); ok && block.Kind == cfg.KindSelectCaseBody {
+			left = assign.Lhs
+		}
+	}
+	for _, operand := range left {
+		if operand != nil && operand.Pos() <= at.Pos() && at.End() <= operand.End() {
+			return operand
+		}
+	}
+	return nil
 }
 
 func (w *defsWalk) add(defs ...Definition) {
@@ -175,22 +239,14 @@ func (w *defsWalk) declares(defs []Definition) bool {
 }
 
 // backward visits what runs before the place: each node after those that
-// follow it. A true of visit ends the way there. n is nil at the head of a
-// block, where a range and a case of a select write. It reports a way from the
-// entry of the function.
-func (f *flow) backward(w *defsWalk, visit func(n ast.Node, defs []Definition) bool) bool {
+// follow it. A true of visit ends the way there. At the head of a block, where a
+// range and a case of a select write, n is the block's statement and head is
+// set. It reports a way from the entry of the function.
+func (f *flow) backward(w *defsWalk, visit func(n ast.Node, head bool, defs []Definition) bool) bool {
 	entered := false
 	seen := map[*cfg.Block]bool{}
 	var queue []*cfg.Block
-	walk := func(block *cfg.Block, nodes []ast.Node) {
-		for _, n := range slices.Backward(nodes) {
-			if visit(n, w.written(f, n)) {
-				return
-			}
-		}
-		if visit(nil, w.writtenAtHead(block)) {
-			return
-		}
+	leave := func(block *cfg.Block) {
 		if block == f.graph.Blocks[0] {
 			entered = true
 		}
@@ -201,7 +257,21 @@ func (f *flow) backward(w *defsWalk, visit func(n ast.Node, defs []Definition) b
 			}
 		}
 	}
-	walk(f.block, f.block.Nodes[:f.index])
+	walk := func(block *cfg.Block, nodes []ast.Node) {
+		for _, n := range slices.Backward(nodes) {
+			if visit(n, false, w.written(f, n)) {
+				return
+			}
+		}
+		if !visit(block.Stmt, true, w.writtenAtHead(block)) {
+			leave(block)
+		}
+	}
+	if f.left {
+		leave(f.block)
+	} else {
+		walk(f.block, f.block.Nodes[:f.index])
+	}
 	for len(queue) > 0 {
 		block := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
@@ -213,21 +283,110 @@ func (f *flow) backward(w *defsWalk, visit func(n ast.Node, defs []Definition) b
 // reaching adds the writes of a function that reach the place in it and
 // reports that the value the variable had at its entry may too.
 func (w *defsWalk) reaching(f *flow) bool {
-	return f.backward(w, func(_ ast.Node, defs []Definition) bool {
+	f.waits = w.waits(f.node, f.at)
+	return f.backward(w, func(n ast.Node, head bool, defs []Definition) bool {
 		w.add(defs...)
-		return ends(defs)
+		if ends(defs) {
+			return true
+		}
+		if rng, ok := n.(*ast.RangeStmt); ok && head {
+			f.waits = f.waits || w.pulls(rng)
+		} else if !head {
+			f.waits = f.waits || w.waits(n, nil)
+		}
+		return false
 	})
+}
+
+// waits reports a node that lets other code run: a call, a send, a receive. The
+// calls around the place run after it.
+func (w *defsWalk) waits(root, at ast.Node) bool {
+	found := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.DeferStmt: // The call itself runs when the function returns.
+			for _, part := range append([]ast.Expr{node.Call.Fun}, node.Call.Args...) {
+				found = found || w.waits(part, at)
+			}
+			return false
+		case *ast.SendStmt:
+			found = true
+		case *ast.UnaryExpr:
+			found = found || node.Op == token.ARROW
+		case *ast.CallExpr:
+			around := at != nil && node.Pos() <= at.Pos() && at.End() <= node.End()
+			found = found || !around && !w.computes(node)
+		}
+		return !found
+	})
+	return found
+}
+
+// computes reports a conversion and a call of a builtin: they run no other code.
+func (w *defsWalk) computes(call *ast.CallExpr) bool {
+	switch w.named(call.Fun).(type) {
+	case *types.TypeName, *types.Builtin:
+		return true
+	}
+	switch ast.Unparen(call.Fun).(type) {
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
+		return true
+	}
+	return false
+}
+
+// pulls reports a range that waits at each turn: over a channel, over a function,
+// over what has no known type.
+func (w *defsWalk) pulls(stmt *ast.RangeStmt) bool {
+	typ := w.info.TypeOf(stmt.X)
+	if typ == nil {
+		return true
+	}
+	switch typ.Underlying().(type) {
+	case *types.Chan, *types.Signature:
+		return true
+	}
+	return false
 }
 
 // scanBefore scans the code that may run before the place while the variable
 // is there.
 func (w *defsWalk) scanBefore(f *flow) {
-	w.scan(f.block.Nodes[f.index], f.at.Pos(), false)
-	f.backward(w, func(n ast.Node, defs []Definition) bool {
-		if n != nil {
+	w.scan(f.node, f.at.Pos(), false)
+	w.scanBeside(f.node, f.at)
+	f.backward(w, func(n ast.Node, head bool, defs []Definition) bool {
+		if !head {
 			w.scan(n, token.NoPos, false)
 		}
 		return w.declares(defs)
+	})
+}
+
+// scanBeside scans the calls that stand after the place in one statement with
+// it: the order of a call and the read of a variable is not specified. Not those
+// around the place, which wait for it, nor the other side of a condition.
+func (w *defsWalk) scanBeside(root, at ast.Node) {
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil || n.End() <= at.Pos() {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.BinaryExpr:
+			if (node.Op == token.LAND || node.Op == token.LOR) && at.End() <= node.X.End() {
+				w.scanBeside(node.X, at)
+				return false
+			}
+		case *ast.CallExpr:
+			if node.Pos() >= at.End() {
+				w.scan(node, token.NoPos, false)
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -264,7 +423,11 @@ func (w *defsWalk) addAfter(f *flow) {
 			}
 		}
 	}
-	walk(f.block, f.block.Nodes[f.index:])
+	if f.left {
+		queue = append(queue, f.block)
+	} else {
+		walk(f.block, f.block.Nodes[f.index:])
+	}
 	for len(queue) > 0 {
 		block := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
@@ -374,6 +537,9 @@ func (w *defsWalk) scan(root ast.Node, until token.Pos, foreign bool) {
 		w.hidden = w.hidden || w.handsOut(n)
 		if foreign {
 			if defs := w.closureWrites(n); len(defs) > 0 {
+				for i := range defs {
+					defs[i].Elsewhere = true
+				}
 				w.add(defs...)
 				w.hidden = true
 			}

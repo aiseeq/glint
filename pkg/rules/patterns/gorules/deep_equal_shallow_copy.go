@@ -29,7 +29,7 @@ func NewDeepEqualShallowCopyRule() *patternkit.TypedFuncRule {
 			return nil
 		}
 		analyzer := &deepEqualFlow{info: scope.Info}
-		(&patternkit.FlowWalker[[]deepEqualPath, struct{}]{Rule: analyzer}).Walk(fn.Body, []deepEqualPath{{copies: map[types.Object]deepEqualCopy{}, conditions: map[types.Object]bool{}, switches: map[string]string{}, aliases: map[types.Object]string{}}}, struct{}{})
+		(&patternkit.FlowWalker[[]deepEqualPath, struct{}]{Rule: analyzer}).Walk(fn.Body, []deepEqualPath{{copies: map[types.Object]deepEqualCopy{}, conditions: map[types.Object]bool{}, switches: map[string]string{}, aliases: map[types.Object]string{}, closures: map[types.Object]*ast.FuncLit{}}}, struct{}{})
 		return analyzer.findings
 	}
 	return r
@@ -48,13 +48,13 @@ type deepEqualPath struct {
 	conditions map[types.Object]bool
 	switches   map[string]string
 	aliases    map[types.Object]string
+	closures   map[types.Object]*ast.FuncLit
 }
 
 type deepEqualFlow struct {
 	info     *types.Info
 	findings []patternkit.FuncFinding
 	seen     map[token.Pos]bool
-	closures map[types.Object]*ast.FuncLit
 }
 
 func (a *deepEqualFlow) CloneState(paths []deepEqualPath) []deepEqualPath {
@@ -289,9 +289,9 @@ func (a *deepEqualFlow) inspectValueSpec(value *ast.ValueSpec, paths []deepEqual
 }
 
 // copyAssignedClosure gives a variable the closure another one holds, as the
-// walk over the paths comes to the assignment. The walk keeps each path with its
+// walk over one path comes to the assignment. The walk keeps each path with its
 // conditions and copies, which helpers.ReachingDefinitions does not tell.
-func (a *deepEqualFlow) copyAssignedClosure(target types.Object, expr ast.Expr) {
+func (a *deepEqualFlow) copyAssignedClosure(target types.Object, expr ast.Expr, path *deepEqualPath) {
 	source, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
 		return
@@ -300,8 +300,8 @@ func (a *deepEqualFlow) copyAssignedClosure(target types.Object, expr ast.Expr) 
 	if sourceObj == nil {
 		return
 	}
-	if closure := a.closures[sourceObj]; closure != nil {
-		a.closures[target] = closure
+	if closure := path.closures[sourceObj]; closure != nil {
+		path.closures[target] = closure
 	}
 }
 
@@ -323,15 +323,12 @@ func (a *deepEqualFlow) assign(lhs, rhs []ast.Expr, paths []deepEqualPath) {
 			if obj == nil {
 				continue
 			}
-			if a.closures == nil {
-				a.closures = make(map[types.Object]*ast.FuncLit)
-			}
-			delete(a.closures, obj)
+			delete(p.closures, obj)
 			if i < len(rhs) {
 				if literal, ok := ast.Unparen(rhs[i]).(*ast.FuncLit); ok {
-					a.closures[obj] = literal
+					p.closures[obj] = literal
 				} else {
-					a.copyAssignedClosure(obj, rhs[i])
+					a.copyAssignedClosure(obj, rhs[i], p)
 				}
 			}
 			delete(p.aliases, obj)
@@ -532,7 +529,7 @@ func (a *deepEqualFlow) callCanAccessOriginal(call *ast.CallExpr, copyObj types.
 		return a.closureCapturesOriginal(literal, copy.originalRoot)
 	}
 	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
-		if obj := a.info.Uses[id]; obj != nil && a.closureCapturesOriginal(a.closures[obj], copy.originalRoot) {
+		if obj := a.info.Uses[id]; obj != nil && a.closureCapturesOriginal(path.closures[obj], copy.originalRoot) {
 			return true
 		}
 	}
@@ -849,7 +846,7 @@ func cloneDeepEqualPaths(paths []deepEqualPath) []deepEqualPath {
 	return out
 }
 func cloneDeepEqualPath(p deepEqualPath) deepEqualPath {
-	q := deepEqualPath{copies: make(map[types.Object]deepEqualCopy, len(p.copies)), conditions: make(map[types.Object]bool, len(p.conditions)), switches: make(map[string]string, len(p.switches)), aliases: make(map[types.Object]string, len(p.aliases))}
+	q := deepEqualPath{copies: make(map[types.Object]deepEqualCopy, len(p.copies)), conditions: make(map[types.Object]bool, len(p.conditions)), switches: make(map[string]string, len(p.switches)), aliases: make(map[types.Object]string, len(p.aliases)), closures: maps.Clone(p.closures)}
 	maps.Copy(q.copies, p.copies)
 	maps.Copy(q.conditions, p.conditions)
 	maps.Copy(q.switches, p.switches)
@@ -869,6 +866,9 @@ func deepEqualPathKey(p deepEqualPath) string {
 	}
 	for obj, alias := range p.aliases {
 		parts = append(parts, "alias:"+objectKey(obj)+"="+alias)
+	}
+	for obj, closure := range p.closures {
+		parts = append(parts, "closure:"+objectKey(obj)+"="+strconv.Itoa(int(closure.Pos())))
 	}
 	sort.Strings(parts)
 	return patternkit.FlowPathKey(parts...)

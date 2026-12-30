@@ -89,8 +89,9 @@ type processAliases struct {
 // declaredWithoutValue the zero value of a declaration without one.
 //
 // It is not helpers.ReachingDefinitions: a handle or a PID is looked for in the
-// variables of the package and of its functions at once, to one fixed point, and
-// a variable counts as an alias only when each of its writes gives one.
+// variables of the package first and then, starting from those, in the ones of
+// each function to a fixed point, and a variable counts as an alias only when
+// each of its writes, wherever it stands, gives one.
 type aliasWrites map[types.Object][]ast.Expr
 
 // declaredWithoutValue is the write of a declaration without value: a value

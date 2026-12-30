@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -68,6 +67,7 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 		}
 		return patternkit.AnalyzeGoFunctions(file, func(fn *ast.FuncDecl) []*core.Violation {
 			var violations []*core.Violation
+			scannedColumn := scannedColumns(info, fn)
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) < 2 {
@@ -80,7 +80,7 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 				if !patternkit.DateOnlyLayout(info, call.Args[0]) {
 					return true
 				}
-				column := scannedColumn(info, fn, call.Args[1], nil)
+				column := scannedColumn(call.Args[1])
 				if column == "" {
 					return true
 				}
@@ -109,38 +109,38 @@ func (r *SQLDateStringParsedAsDateRule) AnalyzeGoProject(ctx *core.GoProjectCont
 	})
 }
 
-// scannedColumn returns the column of the db tag of the string field a value
-// reads: the field itself, through * of a pointer field, or through a local
-// variable that holds it on every path: one cut to its first ten bytes is no
-// longer what the driver gave. seen holds the variables followed to expr.
-func scannedColumn(info *types.Info, fn *ast.FuncDecl, expr ast.Expr, seen []*ast.Ident) string {
-	expr = ast.Unparen(expr)
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = ast.Unparen(star.X)
-	}
-	if id, ok := expr.(*ast.Ident); ok {
-		if slices.Contains(seen, id) {
-			return ""
+// scannedColumns returns a function that gives the column of the db tag of the
+// string field a value reads: the field itself, through * of a pointer field, or
+// through a local variable that holds it on every path: one cut to its first ten
+// bytes is no longer what the driver gave.
+func scannedColumns(info *types.Info, fn *ast.FuncDecl) func(ast.Expr) string {
+	var held func(*ast.Ident) string
+	column := func(expr ast.Expr) string {
+		expr = ast.Unparen(expr)
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = ast.Unparen(star.X)
 		}
-		defs := helpers.ReachingDefinitionsOf(info, fn, id)
-		column := ""
+		switch e := expr.(type) {
+		case *ast.Ident:
+			return held(e)
+		case *ast.SelectorExpr:
+			return stringFieldColumn(info, e)
+		}
+		return ""
+	}
+	held = helpers.Answers(helpers.VarsOf{Info: info, Fn: fn}, func(defs helpers.Definitions) string {
+		all := ""
 		if !defs.Always(func(def helpers.Definition) bool {
-			read := ""
-			if value := def.Value(); value != nil {
-				read = scannedColumn(info, fn, value, append(seen, id))
-			}
-			same := column == "" || read == column
-			column = read
+			read := column(def.Value())
+			same := all == "" || read == all
+			all = read
 			return read != "" && same
 		}) {
 			return ""
 		}
-		return column
-	}
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		return stringFieldColumn(info, sel)
-	}
-	return ""
+		return all
+	})
+	return column
 }
 
 // stringFieldColumn returns the column of the db tag of a string field, "" for

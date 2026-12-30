@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -45,7 +44,7 @@ func (r *SQLXInBindvarCountRule) RequiresSSA() bool { return false }
 func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
 	return rules.AnalyzeTypedRunFiles(ctx, r.Name(), func(file *core.FileContext, info *types.Info) []*core.Violation {
 		var violations []*core.Violation
-		query := staticQuery{info: info, file: file.GoAST}
+		query := staticQuery{info: info, file: file.GoAST, known: map[*ast.Ident]staticText{}}
 		ast.Inspect(file.GoAST, func(node ast.Node) bool {
 			if decl, ok := node.(ast.Decl); ok && (query.decl == nil || decl.Pos() >= query.decl.End()) {
 				query.decl = decl
@@ -58,7 +57,7 @@ func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 			if !ok || fn.Name() != "In" || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.SqlxPath {
 				return true
 			}
-			text, ok := query.text(call.Args[0], nil)
+			text, ok := query.text(call.Args[0])
 			if !ok {
 				return true
 			}
@@ -81,17 +80,28 @@ func (r *SQLXInBindvarCountRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([
 	})
 }
 
+// maxStaticQuery bounds the text a query is put together to: q += q in a row
+// doubles it each time.
+const maxStaticQuery = 1 << 16
+
 // staticQuery reads the text of a query out of the code.
 type staticQuery struct {
 	info *types.Info
 	file *ast.File
 	decl ast.Decl // the declaration the query is read in
+	// known holds the answer for each place a variable is read, none for the ones
+	// being worked out.
+	known map[*ast.Ident]staticText
+}
+
+type staticText struct {
+	text  string
+	known bool
 }
 
 // text returns the text of a string made of literals, constants and variables
-// that can hold only one such string where they are read. seen holds the
-// variables followed to expr.
-func (q staticQuery) text(expr ast.Expr, seen []*ast.Ident) (string, bool) {
+// that can hold only one such string where they are read.
+func (q staticQuery) text(expr ast.Expr) (string, bool) {
 	expr = ast.Unparen(expr)
 	if tv, ok := q.info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 		return constant.StringVal(tv.Value), true
@@ -99,21 +109,30 @@ func (q staticQuery) text(expr ast.Expr, seen []*ast.Ident) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BinaryExpr:
 		if e.Op == token.ADD {
-			left, lok := q.text(e.X, seen)
-			right, rok := q.text(e.Y, seen)
-			return left + right, lok && rok
+			left, lok := q.text(e.X)
+			if !lok || len(left) > maxStaticQuery {
+				return "", false
+			}
+			right, rok := q.text(e.Y)
+			return left + right, rok
 		}
 	case *ast.Ident:
 		v, ok := q.info.Uses[e].(*types.Var)
-		if !ok || !isStringType(v.Type()) || slices.Contains(seen, e) {
+		if !ok || !isStringType(v.Type()) {
 			return "", false
 		}
+		if found, ok := q.known[e]; ok {
+			return found.text, found.known
+		}
+		q.known[e] = staticText{}
 		value := helpers.ReachingDefinitionsOf(q.info, q.decl, e).Sole()
 		if helpers.IsPackageLevel(v) {
 			value = q.packageValue(v)
 		}
 		if value != nil {
-			return q.text(value, append(seen, e))
+			text, ok := q.text(value)
+			q.known[e] = staticText{text, ok}
+			return text, ok
 		}
 	}
 	return "", false

@@ -1068,3 +1068,55 @@ func F(ctx context.Context) error {
 }
 `}))
 }
+
+// The second round of a loop checks what the end of the first one read; a
+// closure and a statement below the check have not given it anything yet.
+func TestNotFoundAnsweredAsServerError_ResultReadByLoop(t *testing.T) {
+	assert.Equal(t, []string{"p/p.go:21"}, rulestest.ProjectRulePlaces(t, NewNotFoundAnsweredAsServerErrorRule(), map[string]string{"p/p.go": `package p
+
+import (
+	"context"
+	"errors"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Result struct{ Error error }
+
+func (r Result) IsSuccess() bool { return r.Error == nil }
+
+func read(context.Context) Result { return Result{errors.New("storage failure")} }
+
+func ok() Result { return Result{} }
+
+func Loop(ctx context.Context) error {
+	r := ok()
+	for i := 0; i < 2; i++ {
+		if !r.IsSuccess() {
+			return ErrNotFound
+		}
+		r = read(ctx)
+	}
+	return nil
+}
+
+func Closure(ctx context.Context) error {
+	r := ok()
+	if !r.IsSuccess() {
+		return ErrNotFound
+	}
+	again := func() { r = read(ctx) }
+	again()
+	return r.Error
+}
+
+func Below(ctx context.Context) error {
+	r := ok()
+	if !r.IsSuccess() {
+		return ErrNotFound
+	}
+	r = read(ctx)
+	return r.Error
+}
+`}))
+}

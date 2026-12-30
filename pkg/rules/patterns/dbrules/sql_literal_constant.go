@@ -236,7 +236,9 @@ func addUnknownStringParams(locals map[string]string, fields []*ast.Field, conte
 // inspectSQLStringStatement computes the text of a query along the statements
 // of a helper: locals holds what each name is worth so far, for the arguments of
 // one call. It evaluates the code rather than asks which assignment reaches a
-// place (helpers.ReachingDefinitions): the text may be built up by several.
+// place (helpers.ReachingDefinitions), and is rough: the names have no scope, the
+// branches share them and += is taken for =, so a name keeps the text it got
+// last, in whatever block that was.
 func inspectSQLStringStatement(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
 	switch x := stmt.(type) {
 	case *ast.DeclStmt:

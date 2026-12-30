@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -828,4 +829,29 @@ func workerStep() Unit { return Unit{Name: "worker", Count: 30, Pending: 2} }
 
 func Steps() []Unit { return []Unit{workerStep(), {Name: "depot", Count: 1}} }
 `)
+}
+
+// A cache made by the call that has the parameter answers for that value of it
+// alone.
+func TestMemoIgnoresParameter_CacheOfCall(t *testing.T) {
+	const src = `package app
+
+type table struct{ known map[string]int }
+
+func compute(scale int, key string) int { return scale * len(key) }
+
+func (t *table) lengths(scale int) func(string) int {
+	known := CACHE
+	return func(key string) int {
+		if found, ok := known[key]; ok {
+			return found
+		}
+		known[key] = compute(scale, key)
+		return known[key]
+	}
+}
+`
+	for cache, want := range map[string]int{"map[string]int{}": 0, "make(map[string]int)": 0, "t.known": 1} {
+		assert.Len(t, patterntest.TypedFuncFindings(t, NewMemoIgnoresParameterRule(), map[string]string{"app/app.go": strings.Replace(src, "CACHE", cache, 1)}), want, cache)
+	}
 }

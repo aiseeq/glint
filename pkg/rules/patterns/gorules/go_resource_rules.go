@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -666,8 +667,9 @@ func fixedTempNameRenamed(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 
 // tempPath is a temp file name with a fixed suffix.
 type tempPath struct {
-	// text is the expression that gives the name: it tells one file from
-	// another, whichever variable holds it.
+	// text is the expression that gives the name, with the assignments its
+	// variables hold there: it tells one file from another, whichever variable
+	// holds the name.
 	text string
 	site ast.Node // where the name is given
 }
@@ -680,7 +682,7 @@ func tempPaths(call *ast.CallExpr, vars helpers.VarsOf) []tempPath {
 		var paths []tempPath
 		for _, def := range vars.Of(ident).List {
 			if value := def.Value(); value != nil && fixedTempName(value, vars.Info) {
-				paths = append(paths, tempPath{text: types.ExprString(value), site: def.Node})
+				paths = append(paths, tempPath{text: nameText(value, vars), site: def.Node})
 			}
 		}
 		return paths
@@ -688,7 +690,28 @@ func tempPaths(call *ast.CallExpr, vars helpers.VarsOf) []tempPath {
 	if !fixedTempName(path, vars.Info) {
 		return nil
 	}
-	return []tempPath{{text: types.ExprString(path), site: call}}
+	return []tempPath{{text: nameText(path, vars), site: call}}
+}
+
+// nameText returns an expression with the place each value of its variables comes
+// from: dst+".tmp" names another file after dst is assigned again.
+func nameText(expr ast.Expr, vars helpers.VarsOf) string {
+	var text strings.Builder
+	text.WriteString(types.ExprString(expr))
+	ast.Inspect(expr, func(n ast.Node) bool {
+		ident, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if v, ok := vars.Info.Uses[ident].(*types.Var); ok && !v.IsField() {
+			fmt.Fprintf(&text, " %d:", v.Pos())
+			for _, def := range vars.Of(ident).List {
+				fmt.Fprintf(&text, "%d,", def.Node.Pos())
+			}
+		}
+		return true
+	})
+	return text.String()
 }
 
 // fixedTempName reports a name made of another name and a constant temp

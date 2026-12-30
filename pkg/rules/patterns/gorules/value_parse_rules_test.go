@@ -1,6 +1,7 @@
 package gorules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -364,4 +365,32 @@ func main() {
 }
 `,
 	}))
+}
+
+// Text cut out of a page stays that through any number of variables, and only
+// where every path gives it.
+func TestDecimalInputSeparatorNormalizedByReplace_ScrapedThroughVariables(t *testing.T) {
+	const src = `package p
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var lastPrice = regexp.MustCompile("<b>([0-9.,]+)</b>")
+
+func Price(page, typed string, b bool) (float64, error) {
+	match := lastPrice.FindStringSubmatch(page)
+	field := match[1]
+	BODY
+	raw := strings.TrimSpace(field)
+	text := raw
+	cleaned := strings.ReplaceAll(text, ",", "")
+	return strconv.ParseFloat(cleaned, 64)
+}
+`
+	for body, want := range map[string]int{"": 0, "if b { field = typed }": 1} {
+		assert.Len(t, patterntest.TypedFuncFindings(t, NewDecimalInputSeparatorNormalizedByReplaceRule(), map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
+	}
 }

@@ -233,7 +233,7 @@ func memoIgnoresParameter(scope patternkit.FuncScope, fn *ast.FuncDecl) []patter
 		if !ok || cacheIsParam(fn, cache) {
 			return true // a cache the caller passes in lives as long as the caller decides
 		}
-		if returnsStickyError(info, fn, ifStmt.Cond, ret, cache) {
+		if cacheOfCall(info, fn.Body, cache) || returnsStickyError(info, fn, ifStmt.Cond, ret, cache) {
 			return true
 		}
 		known := depsOf(ifStmt.Cond, deps, info)
@@ -357,6 +357,30 @@ func cacheIsParam(fn *ast.FuncDecl, cache string) bool {
 		}
 	}
 	return false
+}
+
+// cacheOfCall reports a cache the function makes for itself, known :=
+// map[K]V{}: a closure that fills it lives with one set of parameters. One taken
+// from elsewhere, known := s.known, outlives the call.
+func cacheOfCall(info *types.Info, body *ast.BlockStmt, cache string) bool {
+	root, _, _ := strings.Cut(cache, ".")
+	fresh := func(value ast.Expr) bool {
+		switch node := ast.Unparen(value).(type) {
+		case *ast.CompositeLit:
+			return true
+		case *ast.CallExpr:
+			ident, ok := ast.Unparen(node.Fun).(*ast.Ident)
+			if !ok {
+				return false
+			}
+			_, builtin := info.Uses[ident].(*types.Builtin)
+			return builtin && ident.Name == "make"
+		}
+		return false
+	}
+	return helpers.ContainsNode[*ast.AssignStmt](body, func(assign *ast.AssignStmt) bool {
+		return assign.Tok == token.DEFINE && len(assign.Lhs) == 1 && len(assign.Rhs) == 1 && helpers.IsIdentNamed(assign.Lhs[0], root) && fresh(assign.Rhs[0])
+	})
 }
 
 // passesStep reports a parameter passed on as p+1 or p-1.

@@ -1,6 +1,7 @@
 package moneyrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
@@ -132,4 +133,33 @@ func share(items []int, pct int) int {
 }
 `,
 	}))
+}
+
+// A rate that is one where the currencies are the same and rounded elsewhere is
+// not rounded after use, also where a function of the project names the one.
+func TestPublishedValueRoundedAfterUse_FixedByFunction(t *testing.T) {
+	const src = `package quote
+
+import "github.com/shopspring/decimal"
+
+type Quote struct{ Rate, Payout decimal.Decimal }
+
+type book struct{ last decimal.Decimal }
+
+func (b *book) Last() decimal.Decimal { return b.last }
+
+func Identity() decimal.Decimal { return decimal.New(1, 0) }
+
+func Report(b *book, amount, leg decimal.Decimal, same bool) *Quote {
+	rate := FIRST
+	if !same {
+		rate = leg.Round(8)
+	}
+	payout := amount.Mul(rate)
+	return &Quote{Rate: rate.Round(8), Payout: payout.Round(2)}
+}
+`
+	for first, want := range map[string]int{"Identity()": 0, "b.Last()": 1, "leg.Neg()": 1} {
+		assert.Len(t, patterntest.TypedFuncFindings(t, NewPublishedValueRoundedAfterUseRule(), map[string]string{"quote/rate.go": strings.Replace(src, "FIRST", first, 1)}), want, first)
+	}
 }

@@ -865,7 +865,7 @@ func (r *FallbackReturnRule) detectLiteralReturn(ctx *core.FileContext, ifStmt *
 	}
 	errorChannels := zeroResultPositionsOnSuccess(ctx, ifStmt)
 	trueIsOrdinary := soleBoolAlsoTrueOnSuccess(ctx, ifStmt)
-	produced := namesAssignedFromCalls(ifStmt.Body)
+	produced := producedByCalls(ctx, ifStmt.Body)
 	var violations []*core.Violation
 	patternkit.ForEachOwnStatement(ifStmt.Body, func(stmt ast.Stmt) {
 		ret, ok := stmt.(*ast.ReturnStmt)
@@ -996,7 +996,7 @@ func successfulResultPositions(ctx *core.FileContext, body *ast.BlockStmt, branc
 		returns++
 		for i, result := range ret.Results {
 			seen[i] = true
-			if isDefinitelyNonZeroReturnValue(ctx, body, result) {
+			if isDefinitelyNonZeroReturnValue(ctx, result) {
 				allZero[i] = false
 			}
 		}
@@ -1039,7 +1039,7 @@ func inErrorReturnBranch(ctx *core.FileContext, functionBody *ast.BlockStmt, ret
 
 // isDefinitelyNonZeroReturnValue reports a known nonzero result; unknown
 // values remain possible error channels.
-func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, body *ast.BlockStmt, expr ast.Expr) bool {
+func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, expr ast.Expr) bool {
 	if ctx.GoTypesInfo == nil {
 		return false
 	}
@@ -1047,18 +1047,17 @@ func isDefinitelyNonZeroReturnValue(ctx *core.FileContext, body *ast.BlockStmt, 
 		return !isZeroConstantValue(info.Value)
 	}
 	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		return alwaysCallResult(ctx.GoTypesInfo, body, ident)
+		return alwaysCallResult(ctx, ident)
 	}
 	return true
 }
 
 // alwaysCallResult reports a variable that holds a call result on every path to
 // the identifier.
-func alwaysCallResult(info *types.Info, body *ast.BlockStmt, ident *ast.Ident) bool {
-	defs := helpers.ReachingDefinitionsOf(info, body, ident)
-	return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
+func alwaysCallResult(ctx *core.FileContext, ident *ast.Ident) bool {
+	return helpers.ReachingDefinitionsOf(ctx.GoTypesInfo, helpers.DeclAround(ctx.GoAST, ident), ident).Always(func(def helpers.Definition) bool {
 		_, call := ast.Unparen(def.Source()).(*ast.CallExpr)
-		return def.Range || !call
+		return call && !def.Range
 	})
 }
 
@@ -1127,7 +1126,7 @@ func functionHasErrorResult(ctx *core.FileContext, branch *ast.IfStmt) bool {
 }
 
 // isNonZeroFallbackValue accepts typed constants and nonempty composite literals, not call results.
-func isNonZeroFallbackValue(ctx *core.FileContext, expr ast.Expr, produced map[string]bool) bool {
+func isNonZeroFallbackValue(ctx *core.FileContext, expr ast.Expr, produced func(*ast.Ident) bool) bool {
 	if ctx.GoTypesInfo == nil || !isLiteralOrConstantExpr(ctx, expr, produced) {
 		return false
 	}
@@ -1170,12 +1169,12 @@ func isZeroConstantValue(value constant.Value) bool {
 }
 
 // isLiteralOrConstantExpr reports typed constants and composite literals, excluding produced variables.
-func isLiteralOrConstantExpr(ctx *core.FileContext, expr ast.Expr, produced map[string]bool) bool {
+func isLiteralOrConstantExpr(ctx *core.FileContext, expr ast.Expr, produced func(*ast.Ident) bool) bool {
 	if ctx.GoTypesInfo == nil {
 		return false
 	}
 	expr = ast.Unparen(expr)
-	if ident, ok := expr.(*ast.Ident); ok && produced[ident.Name] {
+	if ident, ok := expr.(*ast.Ident); ok && produced(ident) {
 		return false
 	}
 	if value, ok := ctx.GoTypesInfo.Types[expr]; ok && value.Value != nil {
@@ -1204,7 +1203,7 @@ func (r *FallbackReturnRule) detectReplacedResult(ctx *core.FileContext, ifStmt 
 	if readsIdentOutsideLoggers(body, errName) || r.bodyReassignsErrFromCall(body, errName) {
 		return nil
 	}
-	produced := namesAssignedFromCalls(body)
+	produced := producedByCalls(ctx, body)
 	var violations []*core.Violation
 	patternkit.ForEachOwnStatement(body, func(stmt ast.Stmt) {
 		assign, ok := stmt.(*ast.AssignStmt)
@@ -1299,39 +1298,29 @@ func isReportCall(call *ast.CallExpr) bool {
 	return helpers.IsLoggerCall(call) || patternkit.IsFmtPrint(call)
 }
 
-// namesAssignedFromCalls returns the variables the block assigns from a call:
-// the results of another attempt.
-func namesAssignedFromCalls(body *ast.BlockStmt) map[string]bool {
-	names := make(map[string]bool)
-	patternkit.ForEachOwnStatement(body, func(stmt ast.Stmt) {
-		assign, ok := stmt.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 {
-			return
-		}
-		call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
-		if !ok || isFallbackConstructor(call) {
-			return
-		}
-		for _, lhs := range assign.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok {
-				names[ident.Name] = true
-			}
-		}
-	})
-	return names
+// producedByCalls returns a function that reports a variable that may hold, where
+// it is read, what a call in the block gave: the result of another attempt.
+func producedByCalls(ctx *core.FileContext, body *ast.BlockStmt) func(*ast.Ident) bool {
+	vars := helpers.VarsOf{Info: helpers.VarInfo(ctx), Fn: helpers.DeclAround(ctx.GoAST, body)}
+	return func(ident *ast.Ident) bool {
+		return slices.ContainsFunc(vars.Of(ident).List, func(def helpers.Definition) bool {
+			call, ok := ast.Unparen(def.Source()).(*ast.CallExpr)
+			return ok && !def.Range && !isFallbackConstructor(call) && body.Pos() <= def.Node.Pos() && def.Node.End() <= body.End()
+		})
+	}
 }
 
 // isReplacementValue reports a value no new call produced: a literal, a
 // composite, a constant or another variable, a field, a zero or no-op
 // constructor, a conversion of one of those.
-func isReplacementValue(expr ast.Expr, produced map[string]bool) bool {
+func isReplacementValue(expr ast.Expr, produced func(*ast.Ident) bool) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.BasicLit, *ast.CompositeLit:
 		return true
 	case *ast.Ident:
-		return !produced[e.Name]
+		return !produced(e)
 	case *ast.SelectorExpr:
-		if root, ok := e.X.(*ast.Ident); ok && produced[root.Name] {
+		if root, ok := e.X.(*ast.Ident); ok && produced(root) {
 			return false
 		}
 		return true

@@ -117,6 +117,7 @@ func NewDecimalInputSeparatorNormalizedByReplaceRule() *patternkit.TypedFuncRule
 			return nil
 		}
 		assigned := helpers.VarsOf{Info: scope.Info, Fn: fn}
+		scraped := scrapedText(assigned)
 		var findings []patternkit.FuncFinding
 		reported := make(map[ast.Node]bool)
 		for _, parse := range numberParses(scope.Info, fn.Body) {
@@ -125,7 +126,7 @@ func NewDecimalInputSeparatorNormalizedByReplaceRule() *patternkit.TypedFuncRule
 				return ok && removesSeparator(scope.Info, call)
 			})
 			replace, ok := hit.(*ast.CallExpr)
-			if !ok || reported[hit] || scrapedText(scope.Info, assigned, replace.Args[0], 2) {
+			if !ok || reported[hit] || scraped(replace.Args[0]) {
 				continue
 			}
 			reported[hit] = true
@@ -153,23 +154,30 @@ func removesSeparator(info *types.Info, call *ast.CallExpr) bool {
 	return ok && replacement == ""
 }
 
-// scrapedText reports text taken out of a page by a regular expression,
-// whichever path is taken: a machine-rendered number in the one notation of its
-// source, not typed input.
-func scrapedText(info *types.Info, assigned helpers.VarsOf, expr ast.Expr, depth int) bool {
-	return helpers.ContainsNode[ast.Expr](expr, func(part ast.Expr) bool {
-		switch node := part.(type) {
-		case *ast.CallExpr:
-			fn := patternkit.StaticFunc(info, node)
-			return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "regexp" && strings.HasPrefix(fn.Name(), "Find")
-		case *ast.Ident:
-			return depth > 0 && assigned.Of(node).Always(func(def helpers.Definition) bool {
-				source := def.Source()
-				return source != nil && scrapedText(info, assigned, source, depth-1)
-			})
-		}
-		return false
+// scrapedText returns a function that reports text taken out of a page by a
+// regular expression, whichever path is taken: a machine-rendered number in the
+// one notation of its source, not typed input.
+func scrapedText(assigned helpers.VarsOf) func(ast.Expr) bool {
+	var held func(*ast.Ident) bool
+	scraped := func(expr ast.Expr) bool {
+		return helpers.ContainsNode[ast.Expr](expr, func(part ast.Expr) bool {
+			switch node := part.(type) {
+			case *ast.CallExpr:
+				fn := patternkit.StaticFunc(assigned.Info, node)
+				return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "regexp" && strings.HasPrefix(fn.Name(), "Find")
+			case *ast.Ident:
+				return held(node)
+			}
+			return false
+		})
+	}
+	held = helpers.Answers(assigned, func(defs helpers.Definitions) bool {
+		return defs.Always(func(def helpers.Definition) bool {
+			source := def.Source()
+			return source != nil && scraped(source)
+		})
 	})
+	return scraped
 }
 
 // NewParseTruncatesInputAtSeparatorRule creates
@@ -529,7 +537,7 @@ func NewAmbiguousDateLayoutsFirstMatchRule() *patternkit.TypedFuncRule {
 			if !ok || loop.Value == nil || !parsesDateWithin(scope.Info, loop.Body) {
 				return true
 			}
-			list := rangedStringList(scope.Info, fn.Body, loop.X)
+			list := rangedStringList(scope.Info, fn, loop.X)
 			if list == nil {
 				return true
 			}
@@ -552,7 +560,7 @@ func parsesDateWithin(info *types.Info, body *ast.BlockStmt) bool {
 
 // rangedStringList returns the []string literal a loop ranges over: written
 // in place, or the value of a local variable.
-func rangedStringList(info *types.Info, body *ast.BlockStmt, x ast.Expr) *ast.CompositeLit {
+func rangedStringList(info *types.Info, fn *ast.FuncDecl, x ast.Expr) *ast.CompositeLit {
 	if lit, ok := ast.Unparen(x).(*ast.CompositeLit); ok {
 		return lit
 	}
@@ -560,7 +568,7 @@ func rangedStringList(info *types.Info, body *ast.BlockStmt, x ast.Expr) *ast.Co
 	if !ok {
 		return nil
 	}
-	lit, _ := ast.Unparen(helpers.ReachingDefinitionsOf(info, body, ident).Sole()).(*ast.CompositeLit)
+	lit, _ := ast.Unparen(helpers.ReachingDefinitionsOf(info, fn, ident).Sole()).(*ast.CompositeLit)
 	return lit
 }
 

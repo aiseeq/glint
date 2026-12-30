@@ -1,6 +1,7 @@
 package dbrules
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -126,4 +127,52 @@ func Many(ids []int) {
 }
 `)
 	assert.Equal(t, []int{19}, rulestest.ViolationLines(violations))
+}
+
+// A closure that waits reads next what the loop over it, or another call of it,
+// has stored: the query is not known.
+func TestSQLXInBindvarCount_Interrupted(t *testing.T) {
+	violations, _ := sqlxInBindvarViolations(t, `package storage
+
+import "github.com/jmoiron/sqlx"
+
+func Each(ids []int) {
+	q := ""
+	iter := func(yield func(int) bool) {
+		q = "SELECT * FROM things WHERE id IN (?) AND a=?"
+		yield(0)
+		_, _, _ = sqlx.In(q, ids)
+	}
+	for range iter {
+		q = "SELECT * FROM things WHERE id IN (?)"
+	}
+}
+
+func Straight(ids []int) {
+	q := ""
+	run := func() {
+		q = "SELECT * FROM things WHERE id IN (?) AND a=?"
+		_, _, _ = sqlx.In(q, ids)
+	}
+	run()
+	q = "SELECT * FROM things WHERE id IN (?)"
+	_ = q
+}
+`)
+	assert.Equal(t, []int{21}, rulestest.ViolationLines(violations))
+}
+
+// A query doubled over and over is read in one pass, and not at all once it is
+// longer than any query.
+func TestSQLXInBindvarCount_Doubled(t *testing.T) {
+	const steps = 60
+	for first, want := range map[string]int{`""`: 1, `"id = ? OR "`: 0} {
+		src := "package storage\n\nimport \"github.com/jmoiron/sqlx\"\n\nfunc F(ids []int) {\n\tq0 := " + first + "\n"
+		for i := 1; i <= steps; i++ {
+			src += fmt.Sprintf("\tq%d := q%d + q%d\n", i, i-1, i-1)
+		}
+		src += fmt.Sprintf("\t_, _, _ = sqlx.In(q%d, ids)\n}\n", steps)
+		violations, _ := sqlxInBindvarViolations(t, src)
+		assert.Len(t, violations, want, first)
+	}
 }

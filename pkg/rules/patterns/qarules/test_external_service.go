@@ -932,6 +932,7 @@ func (r *TestExternalServiceRule) outboundCalls(
 	file *core.FileContext, imports map[string]string, fn *ast.FuncDecl, outbound map[string]outboundPackage, scope liveCallScope,
 ) []*core.Violation {
 	var violations []*core.Violation
+	vars := helpers.VarsOf{Info: helpers.VarInfo(file), Fn: fn}
 	reported := map[string]bool{}
 
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -950,7 +951,7 @@ func (r *TestExternalServiceRule) outboundCalls(
 			entry    liveEntry
 		)
 		found := false
-		for _, candidate := range calleeCandidates(fn.Body, call, scope.packageValues) {
+		for _, candidate := range calleeCandidates(vars, call, scope.packageValues) {
 			if sel, ident, path, evidence, entry, found = qualifiedEntry(candidate, imports, outbound); found {
 				break
 			}
@@ -1002,6 +1003,7 @@ func (r *TestExternalServiceRule) inPackageCalls(
 	file *core.FileContext, fn *ast.FuncDecl, own outboundPackage, scope liveCallScope,
 ) []*core.Violation {
 	var violations []*core.Violation
+	vars := helpers.VarsOf{Info: helpers.VarInfo(file), Fn: fn}
 	reported := map[string]bool{}
 
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -1036,7 +1038,7 @@ func (r *TestExternalServiceRule) inPackageCalls(
 			ident *ast.Ident
 			entry liveEntry
 		)
-		for _, candidate := range calleeCandidates(fn.Body, call, scope.packageValues) {
+		for _, candidate := range calleeCandidates(vars, call, scope.packageValues) {
 			if id, isIdent := candidate.(*ast.Ident); isIdent {
 				if e, isEntry := own.entries[id.Name]; isEntry {
 					ident, entry = id, e

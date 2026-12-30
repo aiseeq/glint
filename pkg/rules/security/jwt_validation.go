@@ -145,16 +145,20 @@ func jwtParses(vars helpers.VarsOf, body *ast.BlockStmt, pkg string) []jwtParse 
 		return nil, false
 	}
 	parserOptions := func(expr ast.Expr) [][]ast.Expr {
-		parsers := []ast.Expr{expr}
-		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			parsers = vars.Of(ident).Values()
-		}
 		var lists [][]ast.Expr
-		for _, parser := range parsers {
+		values := vars.Once()
+		var collect func(ast.Expr)
+		collect = func(parser ast.Expr) {
 			if options, ok := builtOptions(parser); ok {
 				lists = append(lists, options)
 			}
+			if ident, ok := ast.Unparen(parser).(*ast.Ident); ok {
+				for _, value := range values(ident) {
+					collect(value)
+				}
+			}
 		}
+		collect(expr)
 		return lists
 	}
 	var parses []jwtParse

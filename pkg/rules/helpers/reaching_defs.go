@@ -23,6 +23,9 @@ type Definition struct {
 	// Range marks a variable a range stores its keys (Index 0) or elements
 	// (Index 1) in.
 	Range bool
+	// Elsewhere marks a write of a closure the place is not in: when the closure
+	// runs, and whether it does, is not known.
+	Elsewhere bool
 }
 
 // Value returns the expression whose value the variable gets, nil where there
@@ -56,9 +59,11 @@ type Definitions struct {
 	// variable.
 	Entry bool
 	// Complete tells that nothing but List and Entry reaches the place. It is
-	// false where the variable may be written out of sight: by a closure, whose
-	// writes are in List all the same, or through its address; and where the
-	// place never runs.
+	// false for a package variable, which any code may write; for a variable
+	// declared outside of the node the search was given; where a write is out of
+	// sight: by a closure made before, whose writes are in List all the same, by
+	// other code while the closure with the place waits, or through the address;
+	// and where the place never runs.
 	Complete bool
 }
 
@@ -151,6 +156,35 @@ func (f VarsOf) Once() func(ident *ast.Ident) []ast.Expr {
 	}
 }
 
+// DeclAround returns the declaration of a file that holds a node, nil for none:
+// the function to ask ReachingDefinitions about.
+func DeclAround(file *ast.File, node ast.Node) ast.Node {
+	for _, decl := range file.Decls {
+		if decl.Pos() <= node.Pos() && node.End() <= decl.End() {
+			return decl
+		}
+	}
+	return nil
+}
+
+// Answers returns a function that works out, by answer, what a rule wants to
+// know of a variable where an identifier reads it, once for each identifier: a
+// search that needs the answer for the variables a value comes from takes no
+// longer where their branches meet again. A variable whose answer hangs on
+// itself (x, y = y, x in a loop) has the zero answer.
+func Answers[T any](vars VarsOf, answer func(Definitions) T) func(ident *ast.Ident) T {
+	known := map[*ast.Ident]T{}
+	return func(ident *ast.Ident) T {
+		if found, ok := known[ident]; ok {
+			return found
+		}
+		var zero T
+		known[ident] = zero
+		known[ident] = answer(vars.Of(ident))
+		return known[ident]
+	}
+}
+
 // ReachingDefinitionsOf is ReachingDefinitions for the variable an identifier
 // names, at the identifier. The answer is empty, and not complete, for any
 // other name.
@@ -166,8 +200,9 @@ func ReachingDefinitionsOf(info *types.Info, fn ast.Node, ident *ast.Ident) Defi
 }
 
 // ReachingDefinitions returns the writes of a variable that may reach a node
-// of fn: a function outside of any other, or its body, where what a variable
-// declared outside of the body holds is not complete. The order the code runs
+// of fn: a function outside of any other. Of a body alone or of a closure, what
+// a variable declared outside of it holds is never complete: a return may write
+// it, and so may the code around. The order the code runs
 // in is that of its control flow graph.
 func ReachingDefinitions(info *types.Info, fn ast.Node, v *types.Var, at ast.Node) Definitions {
 	if info == nil || fn == nil || v == nil || at == nil || at.Pos() < fn.Pos() || at.End() > fn.End() {

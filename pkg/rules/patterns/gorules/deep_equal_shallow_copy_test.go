@@ -13,6 +13,8 @@ func TestDeepEqualShallowCopyRepros(t *testing.T) {
 		body string
 		want bool
 	}{
+		{name: "closure replaced on one path", body: `func f(s *state, b bool) bool { before := *s; mutate := func() { s.marks["x"] = true }; if b { mutate = func() {} }; mutate(); return reflect.DeepEqual(before, *s) }`, want: true},
+		{name: "closure replaced on every path", body: `func f(s *state, b bool) bool { before := *s; mutate := func() { s.marks["x"] = true }; if b { mutate = func() {} } else { mutate = unrelated }; mutate(); return reflect.DeepEqual(before, *s) }`},
 		{name: "pointer map", body: `func f(s *state) bool { before := *s; s.marks["x"] = true; return reflect.DeepEqual(before, *s) }`, want: true},
 		{name: "slice field", body: `func f(s list) bool { before := s; s.values[0]++; return reflect.DeepEqual(before, s) }`, want: true},
 		{name: "nested map field", body: `func f(s nested) bool { before := s; s.inner.marks["x"] = true; return reflect.DeepEqual(before, s) }`, want: true},

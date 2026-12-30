@@ -71,7 +71,7 @@ func (r *UnboundedGoroutineFanoutRule) AnalyzeGoProject(ctx *core.GoProjectConte
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				loop, ok := n.(*ast.RangeStmt)
-				if !ok || smallFixedRange(info, fn.Body, loop.X) {
+				if !ok || smallFixedRange(info, fn, loop.X) {
 					return true
 				}
 				if spawn := unboundedSpawn(info, fn.Body, loop.Body); spawn != nil {
@@ -97,7 +97,7 @@ func (r *UnboundedGoroutineFanoutRule) violationFor(file *core.FileContext, line
 
 // smallFixedRange reports a range over a literal, an array, a count, a
 // channel, or a local variable that holds a literal.
-func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) bool {
+func smallFixedRange(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
 	expr = ast.Unparen(expr)
 	if _, ok := expr.(*ast.CompositeLit); ok {
 		return true
@@ -126,35 +126,75 @@ func smallFixedRange(info *types.Info, fnBody *ast.BlockStmt, expr ast.Expr) boo
 	if !ok || variable.Pkg() == nil || variable.Parent() == variable.Pkg().Scope() {
 		return false
 	}
-	return !filledInLoop(info, fnBody, variable) && helpers.ReachingDefinitionsOf(info, fnBody, ident).Always(func(def helpers.Definition) bool {
+	return !mayGrow(info, fn.Body, variable) && helpers.ReachingDefinitionsOf(info, fn, ident).Always(func(def helpers.Definition) bool {
 		_, literal := ast.Unparen(def.Value()).(*ast.CompositeLit)
 		return literal
 	})
 }
 
-// filledInLoop reports a map a loop adds entries to: how many there are is up
-// to the loop, not to the literal the map began as.
-func filledInLoop(info *types.Info, fnBody *ast.BlockStmt, variable *types.Var) bool {
+// mayGrow reports a map that may hold more entries than the literal it began as
+// and the statements that name one more: a loop or a closure stores in it, or
+// other code gets the map itself. Reading it and deleting from it do not.
+func mayGrow(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 	if _, ok := variable.Type().Underlying().(*types.Map); !ok {
 		return false
 	}
-	fills := func(body *ast.BlockStmt) bool {
-		return helpers.ContainsNode[*ast.AssignStmt](body, func(assign *ast.AssignStmt) bool {
-			return slices.ContainsFunc(assign.Lhs, func(lhs ast.Expr) bool {
-				entry, ok := ast.Unparen(lhs).(*ast.IndexExpr)
-				return ok && patternkit.IsIdentOf(info, entry.X, variable)
-			})
+	is := func(expr ast.Expr) bool { return patternkit.IsIdentOf(info, expr, variable) }
+	entry := func(expr ast.Expr) bool {
+		index, ok := ast.Unparen(expr).(*ast.IndexExpr)
+		return ok && is(index.X)
+	}
+	kept := map[ast.Expr]bool{} // the reads of the variable that leave its size alone
+	grows := false
+	var visit func(root ast.Node, repeated bool)
+	visit = func(root ast.Node, repeated bool) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.ForStmt, *ast.FuncLit:
+				if n != root {
+					visit(n, true)
+					return false
+				}
+			case *ast.RangeStmt:
+				kept[ast.Unparen(node.X)] = true
+				if n != root {
+					visit(n, true)
+					return false
+				}
+			case *ast.AssignStmt:
+				grows = grows || repeated && slices.ContainsFunc(node.Lhs, entry)
+				for _, lhs := range node.Lhs {
+					kept[ast.Unparen(lhs)] = true
+				}
+			case *ast.IncDecStmt:
+				grows = grows || repeated && entry(node.X)
+			case *ast.IndexExpr:
+				kept[ast.Unparen(node.X)] = true
+			case *ast.CallExpr:
+				if readsMap(info, node) {
+					kept[ast.Unparen(node.Args[0])] = true
+				}
+			case *ast.Ident:
+				grows = grows || info.Uses[node] == variable && !kept[node]
+			}
+			return !grows
 		})
 	}
-	return helpers.ContainsNode[ast.Node](fnBody, func(n ast.Node) bool {
-		switch loop := n.(type) {
-		case *ast.ForStmt:
-			return fills(loop.Body)
-		case *ast.RangeStmt:
-			return fills(loop.Body)
-		}
+	visit(body, false)
+	return grows
+}
+
+// readsMap reports a call that adds nothing to the map it gets first: len,
+// delete, clear, maps.Keys, maps.Values.
+func readsMap(info *types.Info, call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
 		return false
-	})
+	}
+	if ident, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+		_, builtin := info.Uses[ident].(*types.Builtin)
+		return builtin && ident.Name != "append"
+	}
+	return patternkit.IsPkgFunc(info, call, "maps", "Keys") || patternkit.IsPkgFunc(info, call, "maps", "Values")
 }
 
 // isFuncType reports a function type: a collection of them is a set of tasks

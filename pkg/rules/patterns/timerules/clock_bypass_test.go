@@ -387,3 +387,38 @@ func Day(loc *time.Location) string {
 		assert.Len(t, rulestest.ProjectRulePlaces(t, NewDateFromLocalClockRule(), files), want, branch)
 	}
 }
+
+// time.Since measures how long the function runs only where its argument came
+// from the clock on every path; a moment the caller gave is one to compare.
+func TestClockBypass_StartFromCaller(t *testing.T) {
+	const src = `package service
+
+import "time"
+
+type Clock interface{ Now() time.Time }
+type Service struct{ clock Clock }
+
+func (s *Service) Read() { _ = s.clock.Now() }
+
+func Took(start time.Time, reset bool) bool {
+	BODY
+	return time.Since(start) > time.Hour
+}
+`
+	const other = `package service
+
+func (s *Service) ReadToo() { _ = s.clock.Now() }
+`
+	for body, want := range map[string]int{
+		"if reset { start = time.Now() }":                                     2,
+		"start = time.Now()":                                                  0,
+		"start = time.Now(); if reset { start = time.Now() }":                 0,
+		"start = time.Now(); again := func() { start = time.Now() }; again()": 0,
+	} {
+		violations, err := NewClockBypassRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+			"service/took.go": strings.Replace(src, "BODY", body, 1), "service/other.go": other,
+		}))
+		require.NoError(t, err)
+		assert.Len(t, violations, want, body)
+	}
+}

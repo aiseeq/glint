@@ -358,3 +358,23 @@ func Days(cfg *config.Config, asked int) int {
 		assert.Len(t, runConfigValueFallbackRule(t, strings.Replace(src, "BODY", body, 1)), want, body)
 	}
 }
+
+// A package variable is read from the configuration where it is declared.
+func TestConfigValueFallback_PackageVariable(t *testing.T) {
+	const src = `package service
+
+import "example.com/rulestest/config"
+
+var cfg = &config.Config{}
+
+var days = VALUE
+
+func init() {
+	if days <= 0 {
+		days = 14
+	}
+}
+`
+	assert.Len(t, runConfigValueFallbackRule(t, strings.Replace(src, "VALUE", "cfg.Report.WindowDays", 1)), 1)
+	assert.Empty(t, runConfigValueFallbackRule(t, strings.Replace(src, "VALUE", "7", 1)))
+}

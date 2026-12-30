@@ -525,9 +525,12 @@ func F(dst string, data []byte) error {
 }
 `
 	for body, want := range map[string]int{
-		`a, b := dst+".tmp", dst+".part"; os.WriteFile(a, data, 0o600); return os.Rename(b, dst)`:     0,
-		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); a = dst + ".tmp"; return os.Rename(a, dst)`: 1,
-		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); return os.Rename(dst+".tmp", dst)`:          1,
+		`a, b := dst+".tmp", dst+".part"; os.WriteFile(a, data, 0o600); return os.Rename(b, dst)`:                                 0,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); a = dst + ".tmp"; return os.Rename(a, dst)`:                             1,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); return os.Rename(dst+".tmp", dst)`:                                      1,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); { dst := dst + ".other"; b := dst + ".tmp"; return os.Rename(b, dst) }`: 0,
+		`a := dst + ".tmp"; os.WriteFile(a, data, 0o600); dst += ".other"; return os.Rename(dst+".tmp", dst)`:                     0,
+		`dst += ".other"; a := dst + ".tmp"; os.WriteFile(a, data, 0o600); return os.Rename(dst+".tmp", dst)`:                     1,
 	} {
 		assert.Len(t, rulestest.ProjectRulePlaces(t, NewFixedTempNameRenamedRule(), map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
 	}
@@ -553,4 +556,26 @@ func Title(s string, strict bool) string {
 `
 	assert.Empty(t, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "ELSE", `else { title = filter.ReplaceAllString(s, "-") }`, 1)))
 	assert.Equal(t, []int{13}, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "ELSE", "", 1)))
+}
+
+// A return stores in the named result what the deferred cut reads.
+func TestStringTruncationSplitsRune_ResultOfReturn(t *testing.T) {
+	const src = `package p
+
+import "regexp"
+
+var filter = regexp.MustCompile("[^a-z]+")
+
+func Title(s string) (title string) {
+	title = filter.ReplaceAllString(s, "")
+	defer func() {
+		if len(title) > 50 {
+			println(title[:50])
+		}
+	}()
+	return RESULT
+}
+`
+	assert.Equal(t, []int{11}, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "RESULT", "s", 1)))
+	assert.Empty(t, rulestest.GoProjectRuleLines(t, NewStringTruncationSplitsRuneRule(), "text.go", strings.Replace(src, "RESULT", "filter.ReplaceAllString(s, \"-\")", 1)))
 }

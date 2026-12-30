@@ -1,6 +1,7 @@
 package errrules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
@@ -103,4 +104,32 @@ func GetRealIP() (string, error) {
 }
 `
 	assert.Equal(t, []int{16}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/svc.go", source))
+}
+
+// A stand-in is told by what the variable holds where it is stored, not by a
+// call whose result it gets later.
+func TestFallbackReturn_StandInAssignedLater(t *testing.T) {
+	const source = `package svc
+
+type repo struct{}
+
+func (repo) Count() (int, error) { return 0, nil }
+func (repo) Backup() int         { return 1 }
+
+func Total(r repo) int {
+	tmp := 0
+	count, err := r.Count()
+	if err != nil {
+		BODY
+	}
+	return count
+}
+`
+	for body, want := range map[string]int{
+		"count = tmp; tmp = r.Backup(); _ = tmp": 1,
+		"count = tmp":                            1,
+		"tmp = r.Backup(); count = tmp":          0,
+	} {
+		assert.Len(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/svc.go", strings.Replace(source, "BODY", body, 1)), want, body)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -373,7 +374,10 @@ func resultFailureOrigin(fn patternkit.TypedFunc, check *ast.IfStmt) *ast.CallEx
 	if !ok {
 		return nil
 	}
-	for _, def := range helpers.ReachingDefinitionsOf(fn.Info, fn.Decl, result).Before(result) {
+	for _, def := range slices.Backward(helpers.ReachingDefinitionsOf(fn.Info, fn.Decl, result).List) {
+		if def.Elsewhere && def.Node.Pos() > result.Pos() {
+			continue
+		}
 		if origin, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok && !def.Range && callUsesContext(fn, origin) {
 			return origin
 		}

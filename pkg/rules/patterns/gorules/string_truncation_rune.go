@@ -6,7 +6,6 @@ import (
 	"go/types"
 	"regexp"
 	"regexp/syntax"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -80,6 +79,7 @@ func (r *StringTruncationSplitsRuneRule) AnalyzeGoProject(ctx *core.GoProjectCon
 				continue
 			}
 			compared, ellipsized := sliceUses(fn.Body)
+			cutsASCII := asciiValues(file.GoAST, helpers.VarsOf{Info: info, Fn: fn})
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				slice, ok := n.(*ast.SliceExpr)
 				if !ok || slice.High == nil || slice.Slice3 || !zeroOrAbsent(slice.Low) || !patternkit.IsStringType(info.TypeOf(slice.X)) {
@@ -87,7 +87,7 @@ func (r *StringTruncationSplitsRuneRule) AnalyzeGoProject(ctx *core.GoProjectCon
 				}
 				limit := limitOf(slice.High)
 				if !limits[limitKey(slice.X, limit)] || compared[slice] || machineText(slice.X) ||
-					!textLimit(limit, ellipsized[slice]) || asciiBefore(file.GoAST, fn.Body, slice, info) {
+					!textLimit(limit, ellipsized[slice]) || cutsASCII(slice.X) {
 					return true
 				}
 				line := file.LineFor(slice)
@@ -265,43 +265,37 @@ func looksAtRunes(body *ast.BlockStmt, info *types.Info) bool {
 	return found
 }
 
-// asciiBefore reports a sliced variable that holds ASCII only at the cut: a
-// regexp removed every character outside a set of ASCII characters, and the
-// steps after it (ASCII replacements, case changes, trims) kept it ASCII. Each
-// byte of such a string is a whole character.
-func asciiBefore(file *ast.File, body *ast.BlockStmt, slice *ast.SliceExpr, info *types.Info) bool {
-	return asciiValue(file, body, slice.X, info, maxASCIITrace)
-}
-
-// maxASCIITrace bounds the assignments followed back from a cut.
-const maxASCIITrace = 8
-
-// asciiValue reports an expression whose value is ASCII, a variable by every
-// value that may reach it.
-func asciiValue(file *ast.File, body *ast.BlockStmt, expr ast.Expr, info *types.Info, depth int) bool {
-	if depth == 0 {
+// asciiValues returns a function that reports an expression whose value is ASCII,
+// a variable by every value that may reach it: a regexp removed every character
+// outside a set of ASCII characters, and the steps after it (ASCII replacements,
+// case changes, trims) kept it ASCII. Each byte of such a string is a whole
+// character.
+func asciiValues(file *ast.File, vars helpers.VarsOf) func(ast.Expr) bool {
+	var held func(*ast.Ident) bool
+	var ascii func(ast.Expr) bool
+	ascii = func(expr ast.Expr) bool {
+		switch value := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			return held(value)
+		case *ast.CallExpr:
+			return asciiCall(file, value, vars.Info, ascii)
+		}
 		return false
 	}
-	switch value := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		defs := helpers.ReachingDefinitionsOf(info, body, value)
-		return defs.Complete && !defs.Entry && len(defs.List) > 0 && !slices.ContainsFunc(defs.List, func(def helpers.Definition) bool {
-			return !asciiValue(file, body, def.Value(), info, depth-1)
-		})
-	case *ast.CallExpr:
-		return asciiCall(file, body, value, info, depth)
-	}
-	return false
+	held = helpers.Answers(vars, func(defs helpers.Definitions) bool {
+		return defs.Always(func(def helpers.Definition) bool { return ascii(def.Value()) })
+	})
+	return ascii
 }
 
 // asciiCall reports a call whose result is ASCII: a regexp replacement that
 // removes non-ASCII or replaces with ASCII in ASCII input, or a strings
 // function that keeps ASCII input ASCII.
-func asciiCall(file *ast.File, body *ast.BlockStmt, call *ast.CallExpr, info *types.Info, depth int) bool {
+func asciiCall(file *ast.File, call *ast.CallExpr, info *types.Info, ascii func(ast.Expr) bool) bool {
 	if len(call.Args) == 0 {
 		return false
 	}
-	input := func() bool { return asciiValue(file, body, call.Args[0], info, depth-1) }
+	input := func() bool { return ascii(call.Args[0]) }
 	if patternkit.IsPackageFuncCall(file, info, call, "strings", "ToLower", "ToUpper", "TrimSpace", "Trim", "TrimLeft", "TrimRight", "TrimPrefix", "TrimSuffix") {
 		return input()
 	}

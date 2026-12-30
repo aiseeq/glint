@@ -237,7 +237,7 @@ func (r *ConfigValueFallbackRule) checkReturnIf(ctx *core.FileContext, info *typ
 		if !ok {
 			return nil
 		}
-		source, ok := r.sourceOf(info, vars, target)
+		source, ok := r.sourceOf(ctx.GoAST, info, vars, target)
 		if !ok || tests.usedInLogic(source.field) {
 			return nil
 		}
@@ -268,7 +268,7 @@ func (r *ConfigValueFallbackRule) checkReturnIf(ctx *core.FileContext, info *typ
 	if !ok {
 		return nil
 	}
-	source, ok := r.sourceOf(info, vars, target)
+	source, ok := r.sourceOf(ctx.GoAST, info, vars, target)
 	if !ok || tests.usedInLogic(source.field) {
 		return nil
 	}
@@ -404,7 +404,7 @@ func (r *ConfigValueFallbackRule) checkIf(ctx *core.FileContext, info *types.Inf
 	if !ok {
 		return nil
 	}
-	source, ok := r.sourceOf(info, vars, target)
+	source, ok := r.sourceOf(ctx.GoAST, info, vars, target)
 	if !ok {
 		return nil
 	}
@@ -445,11 +445,16 @@ func (r *ConfigValueFallbackRule) report(ctx *core.FileContext, ifStmt *ast.IfSt
 }
 
 // sourceOf returns the configuration field behind the tested expression: the
-// field itself, or a variable that may hold what one gives.
-func (r *ConfigValueFallbackRule) sourceOf(info *types.Info, vars helpers.VarsOf, target ast.Expr) (configSource, bool) {
+// field itself, or a variable that may hold what one gives, a package variable of
+// the file by what it is declared with.
+func (r *ConfigValueFallbackRule) sourceOf(file *ast.File, info *types.Info, vars helpers.VarsOf, target ast.Expr) (configSource, bool) {
 	switch t := target.(type) {
 	case *ast.Ident:
-		for _, value := range vars.Of(t).Values() {
+		values := vars.Of(t).Values()
+		if declared, ok := packageVarInit(file, info.Uses[t], info); ok {
+			values = append(values, declared)
+		}
+		for _, value := range values {
 			if source, ok := configFieldIn(info, value); ok {
 				return source, true
 			}

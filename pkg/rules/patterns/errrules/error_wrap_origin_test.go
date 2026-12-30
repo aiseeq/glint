@@ -334,10 +334,16 @@ func F(b bool) error {
 }
 `
 	for body, want := range map[string]int{
-		`err := os.Remove("x"); if b { err = own() }`:                      1,
-		`err := os.Remove("x"); if b { err = own() } else { err = own() }`: 0,
-		`err := own(); _ = func() { err = os.Remove("x") }`:                0,
-		`err := os.Remove("x"); _ = func() { err = own() }`:                1,
+		`err := os.Remove("x"); if b { err = own() }`:                                          1,
+		`err := os.Remove("x"); if b { err = own() } else { err = own() }`:                     0,
+		`err := own(); _ = func() { err = os.Remove("x") }`:                                    0,
+		`err := os.Remove("x"); _ = func() { err = own() }`:                                    1,
+		`err := own(); again := func() { err = os.Remove("x") }; _ = again`:                    0,
+		`err := own(); again := func() { err = os.Remove("x") }; defer again()`:                0,
+		`err := own(); again := func() { err = os.Remove("x") }; again()`:                      1,
+		`err := own(); again := func() { err = os.Remove("x") }; if b { run := again; run() }`: 1,
+		`err := own(); again := func() int { err = os.Remove("x"); return 0 }; _ = again()`:    1,
+		`err := own(); func() { err = os.Remove("x") }()`:                                      1,
 	} {
 		assert.Len(t, errorWrapFindings(t, map[string]string{"p/p.go": strings.Replace(src, "BODY", body, 1)}), want, body)
 	}

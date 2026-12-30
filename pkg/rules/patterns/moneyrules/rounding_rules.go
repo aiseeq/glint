@@ -176,6 +176,7 @@ func NewPublishedValueRoundedAfterUseRule() *patternkit.TypedFuncRule {
 			return nil
 		}
 		defs := helpers.VarsOf{Info: scope.Info, Fn: fn}
+		constantDecimal := constantDecimals(defs)
 		var findings []patternkit.FuncFinding
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			lit, ok := n.(*ast.CompositeLit)
@@ -193,8 +194,8 @@ func NewPublishedValueRoundedAfterUseRule() *patternkit.TypedFuncRule {
 				}
 				obj := scope.Info.ObjectOf(value)
 				if defs.Of(value).Always(func(def helpers.Definition) bool {
-					// A constant rounds to itself.
-					return isRoundCall(def.Value()) || def.Value() != nil && constantDecimal(scope.Info, defs, def.Value(), 0)
+					// A number the code names rounds to itself.
+					return isRoundCall(def.Value()) || constantDecimal(def.Value()) || namesNumber(scope.Info, def.Value())
 				}) {
 					continue
 				}
@@ -223,6 +224,21 @@ func isRoundCall(expr ast.Expr) bool {
 		return strings.HasPrefix(fun.Name, "round") || strings.HasPrefix(fun.Name, "Round")
 	}
 	return false
+}
+
+// namesNumber reports a call of a function that takes nothing, func Identity()
+// decimal.Decimal: it computes from nothing the caller has.
+func namesNumber(info *types.Info, expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	fn := patternkit.StaticFunc(info, call)
+	if fn == nil {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Recv() == nil
 }
 
 // siblingFromProduct returns the field of the literal, other than published,

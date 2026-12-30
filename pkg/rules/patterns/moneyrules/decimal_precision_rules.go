@@ -44,6 +44,7 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 	}
 	info := scope.Info
 	defs := helpers.VarsOf{Info: info, Fn: fn}
+	constantDecimal, unitScale := constantDecimals(defs), unitScales(defs)
 	var findings []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -56,12 +57,12 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		}
 		for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
 			ratio, amount := pair[0], pair[1]
-			if !looksLikeMoney(types.ExprString(amount)) || constantDecimal(info, defs, amount, 0) {
+			if !looksLikeMoney(types.ExprString(amount)) || constantDecimal(amount) {
 				continue
 			}
-			quotients := decimalQuotients(info, defs, ratio, 0)
+			quotients := decimalQuotients(info, defs.Once(), ratio)
 			rounded := slices.IndexFunc(quotients, func(div *ast.CallExpr) bool {
-				return !constantDecimal(info, defs, div.Args[0], 0) && !unitScale(info, defs, div.Args[0], 0) &&
+				return !constantDecimal(div.Args[0]) && !unitScale(div.Args[0]) &&
 					!patternkit.HasTokenIn(types.ExprString(div), timeFractionTokens)
 			})
 			if rounded < 0 {
@@ -81,28 +82,43 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 // It weighs an amount inside a return calculation, not a share of it.
 var timeFractionTokens = patternkit.WordSet("day", "hour", "minute", "second", "year", "period", "duration", "elapsed")
 
-// unitScale reports a divisor that is a power of ten built at run time:
-// decimal.New(1, int32(decimals)), pow10Of(decimals), ten.Pow(exp).
-// Dividing raw token units by it is a change of unit.
-func unitScale(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
-	if depth > 3 {
-		return false
-	}
-	switch e := ast.Unparen(expr).(type) {
-	case *ast.CallExpr:
-		if patternkit.CalleeIn(e, info, patternkit.ShopspringDecimalPath, "New") && len(e.Args) == 2 {
-			if tv, ok := info.Types[e.Args[0]]; ok && tv.Value != nil && tv.Value.String() == "1" {
+// unitScales returns a function that reports a divisor that is a power of ten
+// built at run time: decimal.New(1, int32(decimals)), pow10Of(decimals),
+// ten.Pow(exp). Dividing raw token units by it is a change of unit.
+func unitScales(defs helpers.VarsOf) func(ast.Expr) bool {
+	return everyValue(defs, func(expr ast.Expr) bool {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		if patternkit.CalleeIn(call, defs.Info, patternkit.ShopspringDecimalPath, "New") && len(call.Args) == 2 {
+			if tv, ok := defs.Info.Types[call.Args[0]]; ok && tv.Value != nil && tv.Value.String() == "1" {
 				return true
 			}
 		}
-		return patternkit.HasWordFrom(helpers.CalleeName(e), map[string]bool{"pow": true, "pow10": true})
-	case *ast.Ident:
-		return defs.Of(e).Always(func(def helpers.Definition) bool {
-			value := def.Value()
-			return value != nil && unitScale(info, defs, value, depth+1)
-		})
+		return patternkit.HasWordFrom(helpers.CalleeName(call), map[string]bool{"pow": true, "pow10": true})
+	})
+}
+
+// everyValue returns a function that reports an expression match accepts, or a
+// local variable that holds one on every path.
+func everyValue(defs helpers.VarsOf, match func(ast.Expr) bool) func(ast.Expr) bool {
+	var held func(*ast.Ident) bool
+	accepts := func(expr ast.Expr) bool {
+		expr = ast.Unparen(expr)
+		if expr == nil {
+			return false
+		}
+		if match(expr) {
+			return true
+		}
+		ident, ok := expr.(*ast.Ident)
+		return ok && held(ident)
 	}
-	return false
+	held = helpers.Answers(defs, func(found helpers.Definitions) bool {
+		return found.Always(func(def helpers.Definition) bool { return accepts(def.Value()) })
+	})
+	return accepts
 }
 
 // decimalMethodCall reports a call of the named method of decimal.Decimal.
@@ -120,11 +136,8 @@ func decimalMethodCall(info *types.Info, call *ast.CallExpr, name string) bool {
 }
 
 // decimalQuotients returns the Div calls an expression may be: the call itself
-// or those a local variable may hold.
-func decimalQuotients(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) []*ast.CallExpr {
-	if depth > 3 {
-		return nil
-	}
+// or those a local variable may hold, by what values gives.
+func decimalQuotients(info *types.Info, values func(*ast.Ident) []ast.Expr, expr ast.Expr) []*ast.CallExpr {
 	var quotients []*ast.CallExpr
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
@@ -132,49 +145,45 @@ func decimalQuotients(info *types.Info, defs helpers.VarsOf, expr ast.Expr, dept
 			quotients = append(quotients, e)
 		}
 	case *ast.Ident:
-		for _, value := range defs.Of(e).Values() {
-			quotients = append(quotients, decimalQuotients(info, defs, value, depth+1)...)
+		for _, value := range values(e) {
+			quotients = append(quotients, decimalQuotients(info, values, value)...)
 		}
 	}
 	return quotients
 }
 
-// constantDecimal reports a decimal fixed by the code: a constructor of
-// constants (decimal.NewFromInt(100)), a package-level variable
+// constantDecimals returns a function that reports a decimal fixed by the code: a
+// constructor of constants (decimal.NewFromInt(100)), a package-level variable
 // (decimalHundred), or a local that holds one of them on every path. Dividing by a
 // constant scale or multiplying by one is a change of unit, not a ratio.
-func constantDecimal(info *types.Info, defs helpers.VarsOf, expr ast.Expr, depth int) bool {
-	if depth > 3 {
-		return false
-	}
-	expr = ast.Unparen(expr)
-	if tv, ok := info.Types[expr]; ok && tv.Value != nil {
-		return true
-	}
-	switch e := expr.(type) {
-	case *ast.CallExpr:
-		fn := patternkit.StaticFunc(info, e)
-		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.ShopspringDecimalPath {
-			return false
+func constantDecimals(defs helpers.VarsOf) func(ast.Expr) bool {
+	info := defs.Info
+	return everyValue(defs, func(expr ast.Expr) bool {
+		if tv, ok := info.Types[expr]; ok && tv.Value != nil {
+			return true
 		}
-		if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
-			return false
-		}
-		for _, arg := range e.Args {
-			if tv, ok := info.Types[arg]; !ok || tv.Value == nil {
+		switch e := expr.(type) {
+		case *ast.CallExpr:
+			fn := patternkit.StaticFunc(info, e)
+			if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != patternkit.ShopspringDecimalPath {
 				return false
 			}
+			if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+				return false
+			}
+			for _, arg := range e.Args {
+				if tv, ok := info.Types[arg]; !ok || tv.Value == nil {
+					return false
+				}
+			}
+			return true
+		case *ast.Ident:
+			return packageLevelVar(info.ObjectOf(e))
+		case *ast.SelectorExpr:
+			return packageLevelVar(info.ObjectOf(e.Sel))
 		}
-		return true
-	case *ast.Ident:
-		return packageLevelVar(info.ObjectOf(e)) || defs.Of(e).Always(func(def helpers.Definition) bool {
-			value := def.Value()
-			return value != nil && constantDecimal(info, defs, value, depth+1)
-		})
-	case *ast.SelectorExpr:
-		return packageLevelVar(info.ObjectOf(e.Sel))
-	}
-	return false
+		return false
+	})
 }
 
 // packageLevelVar reports a variable declared at the top level of a package.

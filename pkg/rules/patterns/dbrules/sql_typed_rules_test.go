@@ -1,8 +1,10 @@
 package dbrules
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
@@ -501,4 +503,21 @@ func TestSQLDateStringParsedAsDate_ThroughManyVariables(t *testing.T) {
 		"store/a.go": "package store\n\nimport \"time\"\n\ntype R struct{ Date string `db:\"close_date\"` }\n\n" +
 			"func F(r R) (time.Time, error) {\n\ta := r.Date; b := a; c := b; d := c; e := d; f := e\n\treturn time.Parse(\"2006-01-02\", f)\n}\n",
 	}))
+}
+
+// The column is looked up once for each place a variable is read, however often
+// the branches meet again.
+func TestSQLDateStringParsedAsDate_ManyBranches(t *testing.T) {
+	src := "package p\n\nimport \"time\"\n\ntype Row struct {\n\tDate string `db:\"close_date\"`\n}\n\nfunc F(r Row, b bool) (time.Time, error) {\n\tx0 := r.Date\n"
+	const steps = 60
+	for i := 1; i <= steps; i++ {
+		src += fmt.Sprintf("\tx%d := x%d\n\tif b { x%d = x%d }\n", i, i-1, i, i-1)
+	}
+	src += fmt.Sprintf("\treturn time.Parse(\"2006-01-02\", x%d)\n}\n", steps)
+	started := time.Now()
+	places := rulestest.ProjectRulePlaces(t, NewSQLDateStringParsedAsDateRule(), map[string]string{
+		"p/p.go": src, "store/migrations/001_init.up.sql": "CREATE TABLE things (close_date DATE);",
+	})
+	assert.Equal(t, []string{fmt.Sprintf("p/p.go:%d", 11+2*steps)}, places)
+	assert.Less(t, time.Since(started), 30*time.Second)
 }

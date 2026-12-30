@@ -2223,3 +2223,39 @@ func TestDeepEqualLiveString(t *testing.T) { a, b := New(), New(); _ = reflect.D
 	})
 	assert.ElementsMatch(t, []string{"provider/client_test.go:9", "provider/client_test.go:10"}, found, "%v", msgs)
 }
+
+// The constructor a variable gets after the call is not the one called.
+func TestTestExternalServiceRule_ConstructorByPlace(t *testing.T) {
+	const client = `package provider
+
+import "net/http"
+
+type Client struct{ Base string }
+
+func New() *Client      { return &Client{Base: "https://api.example.org"} }
+func (c *Client) Send() { _, _ = http.Get(c.Base) }
+`
+	const src = `package provider
+
+import "testing"
+
+func TestSend(t *testing.T) {
+	local := func() *Client { return &Client{Base: "http://127.0.0.1"} }
+	BODY
+}
+`
+	for body, want := range map[string]int{
+		"f := local; f().Send(); f = New; _ = f":                   0,
+		"f := local; f = New; f().Send()":                          1,
+		"f := local; if t.Failed() { f = New }; f().Send()":        1,
+		"f := local; for range 2 { f().Send(); f = New }":          1,
+		"f := local; set := func() { f = New }; set(); f().Send()": 1,
+		"f := New; f = local; f().Send()":                          0,
+	} {
+		violations, err := NewTestExternalServiceRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+			"provider/client.go": client, "provider/client_test.go": strings.Replace(src, "BODY", body, 1),
+		}))
+		require.NoError(t, err)
+		assert.Len(t, violations, want, body)
+	}
+}

@@ -546,6 +546,9 @@ func isStandardClockCall(info *types.Info, call *ast.CallExpr) bool {
 	}
 }
 
+// elapsedStartVariables returns the calls that measure how long the function
+// runs: time.Since of a variable each value of which is a time.Now() of the
+// function, and those calls of time.Now().
 func elapsedStartVariables(fn *ast.FuncDecl, info *types.Info) map[*ast.CallExpr]bool {
 	vars := helpers.VarsOf{Info: info, Fn: fn}
 	measured := make(map[*ast.CallExpr]bool)
@@ -558,11 +561,19 @@ func elapsedStartVariables(fn *ast.FuncDecl, info *types.Info) map[*ast.CallExpr
 		if !ok {
 			return true
 		}
-		for _, value := range vars.Of(id).Values() {
-			if start, ok := ast.Unparen(value).(*ast.CallExpr); ok && isNamedStandardCall(info, start, "Now") {
-				measured[start] = true
-				measured[call] = true
+		defs := vars.Of(id)
+		var starts []*ast.CallExpr
+		for _, def := range defs.List {
+			if start, ok := ast.Unparen(def.Value()).(*ast.CallExpr); ok && isNamedStandardCall(info, start, "Now") {
+				starts = append(starts, start)
 			}
+		}
+		if defs.Entry || len(starts) == 0 || len(starts) != len(defs.List) {
+			return true
+		}
+		measured[call] = true
+		for _, start := range starts {
+			measured[start] = true
 		}
 		return true
 	})

@@ -311,5 +311,7 @@ func f(raw string, strict bool) {
 	const pinned, open = `jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))`, `jwt.NewParser()`
 	assert.Empty(t, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+open+"\np = "+pinned+"\np.Parse(raw, key)\n}"))
 	assert.Empty(t, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+pinned+"\np.Parse(raw, key)\np = "+open+"\n_ = p\n}"))
+	assert.Equal(t, []int{7}, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+open+"\nq := p\nq.Parse(raw, key)\n}"))
+	assert.Empty(t, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+pinned+"\nq := p\nq.Parse(raw, key)\n}"))
 	assert.Equal(t, []int{7}, ruleLines(t, NewJWTParseValidationRule(), head+"p := "+open+"\nif strict { p = "+pinned+" }\np.Parse(raw, key)\n}"))
 }

@@ -250,8 +250,8 @@ func backup() int { return 1 }
 		return true
 	})
 	if assert.NotNil(t, returned) {
-		assert.False(t, isLiteralOrConstantExpr(ctx, returned, map[string]bool{"Default": true}))
-		assert.True(t, isLiteralOrConstantExpr(ctx, returned, nil))
+		assert.False(t, isLiteralOrConstantExpr(ctx, returned, func(*ast.Ident) bool { return true }))
+		assert.True(t, isLiteralOrConstantExpr(ctx, returned, func(*ast.Ident) bool { return false }))
 	}
 }
 

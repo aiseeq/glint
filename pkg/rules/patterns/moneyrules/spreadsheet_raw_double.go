@@ -55,7 +55,7 @@ func NewSpreadsheetRawDoubleParsedAsExactDecimalRule() *patternkit.TypedFuncRule
 			if hasSpreadsheetNormalization(decl.Info, decl.Decl.Body) {
 				directNormalizers[obj.Origin()] = true
 			}
-			if hasSpreadsheetPrecisionFormat(decl.Info, decl.Decl.Body) {
+			if hasSpreadsheetPrecisionFormat(decl.Info, decl.Decl) {
 				roundingPackages[obj.Pkg()] = true
 				roundingFuncs[obj.Origin()] = true
 			}
@@ -546,16 +546,16 @@ func hasSpreadsheetNormalization(info *types.Info, body *ast.BlockStmt) bool {
 	})
 }
 
-func hasSpreadsheetPrecisionFormat(info *types.Info, body *ast.BlockStmt) bool {
-	return helpers.ContainsNode[*ast.CallExpr](body, func(call *ast.CallExpr) bool {
+func hasSpreadsheetPrecisionFormat(info *types.Info, fn *ast.FuncDecl) bool {
+	return helpers.ContainsNode[*ast.CallExpr](fn.Body, func(call *ast.CallExpr) bool {
 		return isSpreadsheetPrecisionFormat(info, call)
-	}) || hasDecimalSignificantRounding(info, body)
+	}) || hasDecimalSignificantRounding(info, fn)
 }
 
-func hasDecimalSignificantRounding(info *types.Info, body *ast.BlockStmt) bool {
-	vars := helpers.VarsOf{Info: info, Fn: body}
+func hasDecimalSignificantRounding(info *types.Info, fn *ast.FuncDecl) bool {
+	vars := helpers.VarsOf{Info: info, Fn: fn}
 	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if ok && isDecimalSignificantRound(info, call, vars) {
 			found = true

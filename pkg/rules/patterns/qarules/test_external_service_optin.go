@@ -1120,86 +1120,36 @@ func hostName(rawURL string) string {
 }
 
 // calleeCandidates is what a call's function may be: the expression itself
-// and, while it is a plain name, every value bound to that name where the
-// call can see it — in the test body, at the top of its package or in its
-// init — followed
-// through names bound to names. A constructor taken as a value (f := New;
-// f()) is the same call as the constructor. Test files carry no type
-// information, so names are matched syntactically by scope: a definition
-// counts when its block encloses the call, an assignment when its function
-// does. A stray binding of the same name can only add a candidate, which
-// keeps the rule on the side of reporting.
-func calleeCandidates(body *ast.BlockStmt, call *ast.CallExpr, packageValues func(string) []ast.Expr) []ast.Expr {
-	bindings := visibleBindings(body, call.Pos())
+// and, while it is a plain name, every value it may hold at the call — in the
+// test, at the top of its package or in its init — followed through names
+// bound to names. A constructor taken as a value (f := New; f()) is the same
+// call as the constructor.
+func calleeCandidates(vars helpers.VarsOf, call *ast.CallExpr, packageValues func(string) []ast.Expr) []ast.Expr {
 	var candidates []ast.Expr
-	seen := map[string]bool{}
+	local := vars.Once()
+	seen := map[string]bool{} // the package variables followed
 	var expand func(ast.Expr)
 	expand = func(e ast.Expr) {
 		e = ast.Unparen(e)
 		candidates = append(candidates, e)
 		id, ok := e.(*ast.Ident)
-		if !ok || seen[id.Name] {
+		if !ok {
+			return
+		}
+		if v, ok := vars.Info.Uses[id].(*types.Var); ok && !helpers.IsPackageLevel(v) {
+			for _, value := range local(id) {
+				expand(value)
+			}
+			return
+		}
+		if packageValues == nil || seen[id.Name] {
 			return
 		}
 		seen[id.Name] = true
-		for _, value := range bindings[id.Name] {
+		for _, value := range packageValues(id.Name) {
 			expand(value)
-		}
-		if packageValues != nil {
-			for _, value := range packageValues(id.Name) {
-				expand(value)
-			}
 		}
 	}
 	expand(call.Fun)
 	return candidates
-}
-
-// visibleBindings maps a name to the values body binds to it that a call at
-// pos can see. A definition counts when its scope — a block, a case or comm
-// clause, the implicit block of if, for, range, switch and select —
-// encloses the call. An assignment counts anywhere in
-// body: a closure or a branch may run it before the call.
-//
-// It is not helpers.ReachingDefinitions: that answer, narrower by the order of
-// the code, would drop candidates, and the rule needs all there may be.
-func visibleBindings(body *ast.BlockStmt, pos token.Pos) map[string][]ast.Expr {
-	bindings := map[string][]ast.Expr{}
-	encloses := func(n ast.Node) bool { return n.Pos() <= pos && pos < n.End() }
-	var scopes, stack []ast.Node
-	ast.Inspect(body, func(n ast.Node) bool {
-		if n == nil {
-			top := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if len(scopes) > 0 && scopes[len(scopes)-1] == top {
-				scopes = scopes[:len(scopes)-1]
-			}
-			return true
-		}
-		stack = append(stack, n)
-		switch n := n.(type) {
-		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.IfStmt, *ast.ForStmt,
-			*ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			scopes = append(scopes, n)
-		case *ast.AssignStmt:
-			if len(n.Lhs) != len(n.Rhs) || (n.Tok == token.DEFINE && !encloses(scopes[len(scopes)-1])) {
-				return true
-			}
-			for i, lhs := range n.Lhs {
-				if l, isIdent := lhs.(*ast.Ident); isIdent {
-					bindings[l.Name] = append(bindings[l.Name], n.Rhs[i])
-				}
-			}
-		case *ast.ValueSpec:
-			if encloses(scopes[len(scopes)-1]) {
-				for i, name := range n.Names {
-					if i < len(n.Values) {
-						bindings[name.Name] = append(bindings[name.Name], n.Values[i])
-					}
-				}
-			}
-		}
-		return true
-	})
-	return bindings
 }

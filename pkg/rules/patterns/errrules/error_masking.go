@@ -695,7 +695,7 @@ func errOrigins(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, er
 	before := defs.Before(checked)
 	var origins []errOrigin
 	for _, def := range append(before, defs.List[len(before):]...) {
-		if def.Range {
+		if def.Range || writtenByUncalled(body, def.Node, checked) {
 			continue
 		}
 		if call, ok := ast.Unparen(def.Source()).(*ast.CallExpr); ok {
@@ -703,6 +703,52 @@ func errOrigins(ctx *core.FileContext, body *ast.BlockStmt, stmt *ast.IfStmt, er
 		}
 	}
 	return origins
+}
+
+// writtenByUncalled reports a write in a closure that a variable holds and nothing
+// before the place names again, but to defer it or to throw it away: it has not
+// run by then.
+func writtenByUncalled(body *ast.BlockStmt, write ast.Node, at *ast.Ident) bool {
+	holder := closureHolder(body, write, at)
+	if holder == nil {
+		return false
+	}
+	is := func(expr ast.Expr) bool { return helpers.IsIdentNamed(expr, holder.Name) }
+	named := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.DeferStmt:
+			return !is(node.Call.Fun)
+		case *ast.AssignStmt:
+			thrownAway := len(node.Lhs) == 1 && helpers.IsIdentNamed(node.Lhs[0], "_") && is(node.Rhs[0])
+			return !thrownAway
+		case *ast.Ident:
+			named = named || is(node) && node.Pos() > write.End() && node.Pos() < at.Pos()
+		}
+		return !named
+	})
+	return !named
+}
+
+// closureHolder returns the name an assignment gives the outermost closure with
+// the write that the place is not in, nil for a closure called or passed on
+// where it stands.
+func closureHolder(body *ast.BlockStmt, write ast.Node, at *ast.Ident) *ast.Ident {
+	holds := func(n, inner ast.Node) bool { return n.Pos() <= inner.Pos() && inner.End() <= n.End() }
+	var holder *ast.Ident
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil || holder != nil || !holds(n, write) {
+			return false
+		}
+		if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && len(assign.Rhs) == 1 {
+			if lit, ok := ast.Unparen(assign.Rhs[0]).(*ast.FuncLit); ok && !holds(lit, at) {
+				holder = helpers.IdentOf(assign.Lhs[0])
+			}
+		}
+		_, closure := n.(*ast.FuncLit)
+		return !closure || holds(n, at)
+	})
+	return holder
 }
 
 // everyOrigin reports an error that comes from calls match accepts, whichever

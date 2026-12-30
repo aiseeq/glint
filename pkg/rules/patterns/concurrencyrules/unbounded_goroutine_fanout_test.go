@@ -310,3 +310,41 @@ func fan(ctx context.Context, hosts []string) {
 		assert.Equal(t, want, rulestest.ProjectRulePlaces(t, NewUnboundedGoroutineFanoutRule(), map[string]string{"p/p.go": strings.Replace(src, "FILL", fill, 1)}), fill)
 	}
 }
+
+// However entries get into the map, their number is not that of the literal.
+func TestUnboundedGoroutineFanout_MapThatMayGrow(t *testing.T) {
+	const src = `package p
+
+import (
+	"context"
+	"sync"
+)
+
+func run(context.Context, string) {}
+
+func fill(map[string]int) {}
+
+func fan(ctx context.Context, hosts []string) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	uniq := map[string]int{"main": 1}
+	FILL
+	for h := range uniq {
+		wg.Add(1)
+		go func() { defer wg.Done(); run(ctx, h) }()
+	}
+}
+`
+	places := []string{"p/p.go:19"}
+	for fill, want := range map[string][]string{
+		`for _, h := range hosts { uniq[h]++ }`:                                     places,
+		`for _, h := range hosts { uniq[h] += 2 }`:                                  places,
+		`alias := uniq; for _, h := range hosts { alias[h] = 1 }`:                   places,
+		`add := func(h string) { uniq[h] = 1 }; for _, h := range hosts { add(h) }`: places,
+		`fill(uniq)`: places,
+		`uniq["main"]++; uniq["spare"] = len(uniq); delete(uniq, "main")`: nil,
+		`for _, h := range hosts { _ = uniq[h]; delete(uniq, h) }`:        nil,
+	} {
+		assert.Equal(t, want, rulestest.ProjectRulePlaces(t, NewUnboundedGoroutineFanoutRule(), map[string]string{"p/p.go": strings.Replace(src, "FILL", fill, 1)}), fill)
+	}
+}

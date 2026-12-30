@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/format"
 	"go/importer"
@@ -21,7 +22,7 @@ import (
 func defsOf(t *testing.T, decls string) (list []string, got Definitions) {
 	t.Helper()
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "case.go", "package p\nfunc use(...any) {}\nfunc cond() bool { return false }\n"+decls, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, "case.go", "package p\nfunc use(...any) int { return 0 }\nfunc cond() bool { return false }\n"+decls, parser.SkipObjectResolution)
 	require.NoError(t, err)
 	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	conf := types.Config{Importer: importer.Default(), Error: func(err error) {
@@ -220,6 +221,54 @@ func TestReachingDefinitions_Order(t *testing.T) {
 	assert.Equal(t, 1, got.List[0].Index, "the element is stored after the key")
 }
 
+// A closure stops where it calls or waits: what the others write by then, it
+// reads next.
+func TestReachingDefinitions_Interrupted(t *testing.T) {
+	const calls = `; func call(...any) {}`
+	checkDefs(t, map[string]defsCase{
+		"a closure called by a second name": {src: `func f() { x := 0; var h, g func(bool); h = func(b bool) { x = 1; if b { g(false); use(x) }; x = 2 }; g = h; h(true) }`,
+			list: []string{"x = 1"}, hidden: true},
+		"an iterator, the loop writes": {src: `func f() { x := 0; iter := func(yield func(int) bool) { x = 1; yield(0); use(x) }; for range iter { x = 2 } }`,
+			list: []string{"x = 1"}, hidden: true},
+		"two goroutines in turn": {src: `func f() { x := 0; c := make(chan int); go func() { x = 1; c <- 1; <-c; use(x) }(); <-c; x = 2; c <- 1 }`,
+			list: []string{"x = 1"}, hidden: true},
+		"a call in the statement of the place": {src: `func f() { x := 0; go func() { x = 1; use(x, func() int { call(); return 1 }(), 2) }(); x = 2 }` + calls,
+			list: []string{"x = 1"}, hidden: true},
+		"nothing between":                {src: `func f() { x := 0; go func() { x = 1; y := int64(x); _ = y; use(x) }(); x = 2 }`, list: []string{"x = 1"}},
+		"no other write":                 {src: `func f() { x := 0; x = 3; go func() { x = 1; call(); use(x) }() }` + calls, list: []string{"x = 1"}},
+		"a deferred call runs later":     {src: `func f() { x := 0; go func() { x = 1; defer call(); use(x) }(); x = 2 }` + calls, list: []string{"x = 1"}},
+		"a variable of the closure":      {src: `func f() { go func() { x := 0; x = 1; call(); use(x) }() }` + calls, list: []string{"x = 1"}},
+		"a call outside of any closure":  {src: `func f() { x := 0; x = 1; call(); use(x); x = 2 }` + calls, list: []string{"x = 1"}},
+		"a range over a channel between": {src: `func f(c chan int) { x := 0; go func() { x = 1; for range c {}; use(x) }(); x = 2 }`, list: []string{"x = 1"}, hidden: true},
+	})
+}
+
+// The left side of a range is evaluated at each turn, that of a case of a
+// select after the channels of all the cases.
+func TestReachingDefinitions_LeftSide(t *testing.T) {
+	checkDefs(t, map[string]defsCase{
+		"key of a range":                  {src: `func f(l, m []int) { x := 0; for m[use(x)] = range l { x = 1 } }`, list: []string{"x := 0", "x = 1"}},
+		"element of a range":              {src: `func f(l, m []int) { x := 0; for _, m[use(x)] = range l { x = 1 } }`, list: []string{"x := 0", "x = 1"}},
+		"before the range stores":         {src: `func f(l, m []int) { x := 0; for x, m[use(x)] = range l { x = 1 } }`, list: []string{"x := 0", "x = 1"}},
+		"range of a closure that writes":  {src: `func f(m []int) { x := 0; for m[use(x)] = range func() []int { x = 1; return m }() {} }`, list: []string{"x := 0", "x = 1"}, hidden: true},
+		"case of a select":                {src: `func f(c chan int, m []int) { x := 0; select { case m[use(x)] = <-func() chan int { x = 1; return c }(): } }`, list: []string{"x := 0", "x = 1"}, hidden: true},
+		"channel of a later case":         {src: `func f(c chan int, m []int) { x := 0; select { case m[use(x)] = <-c: case <-func() chan int { x = 1; return nil }(): } }`, list: []string{"x := 0", "x = 1"}, hidden: true},
+		"case of a select, no write":      {src: `func f(c chan int, m []int) { x := 0; select { case m[use(x)] = <-c: x = 1 } }`, list: []string{"x := 0"}},
+		"a call further in the statement": {src: `func f(m []int) { x := 0; m[use(x)] = func() int { x = 1; return 1 }() }`, list: []string{"x := 0", "x = 1"}, hidden: true},
+		"an argument of the same call":    {src: `func f(m []int) { x := 0; use(x, func() { x = 1 }) }`, list: []string{"x := 0"}},
+		"the other side of a condition":   {src: `func f(p *int) { x := 0; _ = use(x) == 0 && func() bool { x = 1; return true }() }`, list: []string{"x := 0"}},
+	})
+}
+
+// A place nothing runs holds nothing.
+func TestReachingDefinitions_NeverRuns(t *testing.T) {
+	checkDefs(t, map[string]defsCase{
+		"after a return":        {src: `func f() { return; x := 1; use(x) }`, list: []string{"x := 1"}, hidden: true},
+		"a closure after one":   {src: `func f() { x := 1; return; func() { x = 2; use(x) }() }`, list: []string{"x = 2"}, hidden: true},
+		"a closure thrown away": {src: `func f() { x := 1; _ = func() { use(x) } }`, list: []string{"x := 1"}, hidden: true},
+	})
+}
+
 func TestReachingDefinitions_Value(t *testing.T) {
 	value := func(src string) []string {
 		_, got := defsOf(t, src)
@@ -275,6 +324,46 @@ func TestReachingDefinitions_Origins(t *testing.T) {
 	assert.Empty(t, origins(`func f() { var x int; use(x) }`))
 }
 
+// Answers asks once for each place a variable is read, however many branches lead
+// to it, and ends where two variables hold each other.
+func TestAnswers(t *testing.T) {
+	src := "package p\nfunc cond() bool { return false }\nfunc f() int {\n x0 := 1\n"
+	const steps = 40
+	for i := 1; i <= steps; i++ {
+		src += fmt.Sprintf(" x%d := x%d\n if cond() { x%d = x%d }\n", i, i-1, i, i-1)
+	}
+	src += fmt.Sprintf(" a, b := 1, 2\n for cond() { a, b = b, a }\n return x%d + a\n}\n", steps)
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "case.go", src, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	_, err = new(types.Config).Check("p", fset, []*ast.File{file}, info)
+	require.NoError(t, err)
+	fn, ok := file.Decls[1].(*ast.FuncDecl)
+	require.True(t, ok)
+
+	asked := 0
+	var number func(*ast.Ident) bool
+	number = Answers(VarsOf{Info: info, Fn: fn}, func(defs Definitions) bool {
+		asked++
+		return defs.Always(func(def Definition) bool {
+			ident, ok := def.Value().(*ast.Ident)
+			return !ok || number(ident)
+		})
+	})
+	ret, ok := fn.Body.List[len(fn.Body.List)-1].(*ast.ReturnStmt)
+	require.True(t, ok)
+	sum, ok := ret.Results[0].(*ast.BinaryExpr)
+	require.True(t, ok)
+	x, ok := sum.X.(*ast.Ident)
+	require.True(t, ok)
+	a, ok := sum.Y.(*ast.Ident)
+	require.True(t, ok)
+	assert.True(t, number(x))
+	assert.Equal(t, 2*steps+1, asked)
+	assert.False(t, number(a), "each holds the other")
+}
+
 func TestReachingDefinitions_Always(t *testing.T) {
 	small := func(src string) bool {
 		_, got := defsOf(t, src)
@@ -316,21 +405,22 @@ func TestVarsOf(t *testing.T) {
 func TestReachingDefinitions_Body(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "case.go", `package p
-func f(a int) {
+func f(a int) (c int) {
 	b := 1
-	use(a, b)
+	c = 2
+	defer use(a, b, c)
+	return 3
 }
-func use(...int) {}`, 0)
+func use(...int) int { return 0 }`, 0)
 	require.NoError(t, err)
 	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	_, err = new(types.Config).Check("p", fset, []*ast.File{file}, info)
 	require.NoError(t, err)
 	fn, ok := file.Decls[0].(*ast.FuncDecl)
 	require.True(t, ok)
-	stmt, ok := fn.Body.List[1].(*ast.ExprStmt)
+	stmt, ok := fn.Body.List[2].(*ast.DeferStmt)
 	require.True(t, ok)
-	call, ok := stmt.X.(*ast.CallExpr)
-	require.True(t, ok)
+	call := stmt.Call
 	ask := func(arg int) Definitions {
 		ident, ok := call.Args[arg].(*ast.Ident)
 		require.True(t, ok)
@@ -341,6 +431,9 @@ func use(...int) {}`, 0)
 	assert.False(t, param.Complete)
 	assert.Empty(t, param.List)
 	assert.NotNil(t, ask(1).Sole())
+	result := ask(2)
+	assert.Len(t, result.List, 1)
+	assert.False(t, result.Complete, "declared outside of the body")
 }
 
 // The walk is linear in the size of the function.
