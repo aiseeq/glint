@@ -233,83 +233,137 @@ func addUnknownStringParams(locals map[string]string, fields []*ast.Field, conte
 	}
 }
 
+// inspectSQLStringStatement computes the text of a query along the statements
+// of a helper: locals holds what each name is worth so far, for the arguments of
+// one call. It is a rough reading, not one of each path: a name assigned again in
+// a branch keeps the text it got last, and an assignment of a text the code does
+// not tell leaves the one before it.
 func inspectSQLStringStatement(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
+	inspectScope := func(stmts ...ast.Stmt) {
+		inspectSQLStringScope(stmts, locals, values, results, context)
+	}
 	switch x := stmt.(type) {
-	case *ast.DeclStmt:
-		decl, ok := x.Decl.(*ast.GenDecl)
-		if ok {
-			for _, raw := range decl.Specs {
-				if spec, ok := raw.(*ast.ValueSpec); ok {
-					assignSQLStringValues(spec.Names, spec.Values, locals, values, context)
-				}
-			}
-		}
-	case *ast.AssignStmt:
-		for i, lhs := range x.Lhs {
-			id, ok := lhs.(*ast.Ident)
-			if ok && i < len(x.Rhs) {
-				if value, ok := staticString(x.Rhs[i], locals, values, context); ok {
-					locals[id.Name] = value
-				}
-			}
-		}
+	case *ast.DeclStmt, *ast.AssignStmt:
+		maps.Copy(locals, assignedSQLStrings(stmt, locals, values, context))
 	case *ast.ReturnStmt:
 		collectSQLStringReturn(x, locals, values, results, context)
-	default:
-		inspectSQLStringControl(stmt, locals, values, results, context)
-	}
-}
-
-func assignSQLStringValues(names []*ast.Ident, exprs []ast.Expr, locals, values map[string]string, context *sqlStringContext) {
-	for i, name := range names {
-		if i < len(exprs) {
-			if value, ok := staticString(exprs[i], locals, values, context); ok {
-				locals[name.Name] = value
-			}
-		}
-	}
-}
-
-func inspectSQLStringControl(stmt ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
-	inspectInit := func(init ast.Stmt) {
-		if init != nil {
-			inspectSQLStringStatement(init, locals, values, results, context)
-		}
-	}
-	inspectChildren := func(children []ast.Stmt) {
-		for _, child := range children {
-			inspectSQLStringStatement(child, locals, values, results, context)
-		}
-	}
-	switch x := stmt.(type) {
 	case *ast.IfStmt:
 		// Alias prefixes are indexed with the empty alias; return branches are
 		// still visited so boolean options can contribute each SQL expression.
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
-		if x.Else != nil {
-			inspectSQLStringStatement(x.Else, locals, values, results, context)
-		}
+		inspectScope(x.Init, x.Body, x.Else)
 	case *ast.ForStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
+		inspectScope(x.Init, x.Body)
 	case *ast.RangeStmt:
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
+		inspectScope(x.Body)
 	case *ast.SwitchStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
+		inspectScope(x.Init, x.Body)
 	case *ast.TypeSwitchStmt:
-		inspectInit(x.Init)
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
+		inspectScope(x.Init, x.Body)
 	case *ast.SelectStmt:
-		inspectSQLStringStatement(x.Body, locals, values, results, context)
+		inspectScope(x.Body)
 	case *ast.CaseClause:
-		inspectChildren(x.Body)
+		inspectScope(x.Body...)
 	case *ast.CommClause:
-		inspectChildren(x.Body)
+		inspectScope(x.Body...)
 	case *ast.BlockStmt:
-		inspectChildren(x.List)
+		inspectScope(x.List...)
 	}
+}
+
+// inspectSQLStringScope runs the statements of a block: a name declared there
+// hides the one outside it until the end of the block.
+func inspectSQLStringScope(stmts []ast.Stmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {
+	outside := make(map[string]string)
+	declared := make(map[string]bool)
+	for _, stmt := range stmts {
+		texts := assignedSQLStrings(stmt, locals, values, context)
+		names := declaredNames(stmt)
+		for _, name := range names {
+			if text, ok := locals[name]; ok && !declared[name] {
+				outside[name] = text
+			}
+			if !declared[name] {
+				delete(locals, name)
+			}
+			declared[name] = true
+		}
+		if len(names) > 0 {
+			maps.Copy(locals, texts)
+			continue
+		}
+		inspectSQLStringStatement(stmt, locals, values, results, context)
+	}
+	for name := range declared {
+		delete(locals, name)
+	}
+	maps.Copy(locals, outside)
+}
+
+// declaredNames returns the names a statement declares in the block it is in.
+func declaredNames(stmt ast.Stmt) []string {
+	var names []string
+	switch node := stmt.(type) {
+	case *ast.AssignStmt:
+		for _, lhs := range node.Lhs {
+			if name, ok := lhs.(*ast.Ident); ok && node.Tok == token.DEFINE {
+				names = append(names, name.Name)
+			}
+		}
+	case *ast.DeclStmt:
+		for _, spec := range valueSpecs(node) {
+			for _, name := range spec.Names {
+				names = append(names, name.Name)
+			}
+		}
+	}
+	return names
+}
+
+func valueSpecs(stmt *ast.DeclStmt) []*ast.ValueSpec {
+	var specs []*ast.ValueSpec
+	if decl, ok := stmt.Decl.(*ast.GenDecl); ok {
+		for _, raw := range decl.Specs {
+			if spec, ok := raw.(*ast.ValueSpec); ok {
+				specs = append(specs, spec)
+			}
+		}
+	}
+	return specs
+}
+
+// assignedSQLStrings returns the texts an assignment or a declaration gives to
+// names, for the values the code tells.
+func assignedSQLStrings(stmt ast.Stmt, locals, values map[string]string, context *sqlStringContext) map[string]string {
+	texts := make(map[string]string)
+	switch node := stmt.(type) {
+	case *ast.AssignStmt:
+		for i, lhs := range node.Lhs {
+			name, ok := lhs.(*ast.Ident)
+			if !ok || i >= len(node.Rhs) {
+				continue
+			}
+			text, ok := staticString(node.Rhs[i], locals, values, context)
+			if !ok {
+				continue
+			}
+			if _, err := strconv.ParseFloat(text, 64); err != nil && node.Tok == token.ADD_ASSIGN {
+				text = locals[name.Name] + text // a number is added, not appended
+			}
+			texts[name.Name] = text
+		}
+	case *ast.DeclStmt:
+		for _, spec := range valueSpecs(node) {
+			for i, name := range spec.Names {
+				if i >= len(spec.Values) {
+					continue
+				}
+				if text, ok := staticString(spec.Values[i], locals, values, context); ok {
+					texts[name.Name] = text
+				}
+			}
+		}
+	}
+	return texts
 }
 
 func collectSQLStringReturn(ret *ast.ReturnStmt, locals, values map[string]string, results *[]returnedSQLString, context *sqlStringContext) {

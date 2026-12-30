@@ -115,3 +115,27 @@ func eligible(i item) bool { return i.State == "ready" && i.RegionID != 0 }
 	})
 	require.Len(t, findings, 1)
 }
+
+func TestGoFilterCopiesSQLPredicate_TextOfVariable(t *testing.T) {
+	findings := goFilterCopiesSQLFindings(t, map[string]string{
+		"consts/order.go": `package consts
+func log(string) {}
+func OrderClause(verbose bool) string {
+	clause := "status = 'ready'"
+	if verbose {
+		clause := "status = 'debug' AND kind = 'debug'"
+		log(clause)
+	}
+	clause += " AND kind = 'sale'"
+	return clause
+}
+`,
+		"report/order.go": `package report
+type order struct { Status, Kind string }
+func eligible(o order) bool { return o.Status == "ready" && o.Kind == "sale" }
+func debugged(o order) bool { return o.Status == "debug" && o.Kind == "debug" }
+`,
+	})
+	require.Len(t, findings, 1)
+	require.Equal(t, 3, findings[0].Line)
+}

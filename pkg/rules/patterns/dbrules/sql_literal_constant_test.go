@@ -386,3 +386,73 @@ func read(db interface{ Query(string, ...any) }) {
 	})
 	require.Len(t, findings, 1)
 }
+
+// The text of a condition is the one its own variable holds: a namesake of an
+// inner block ends with the block, and += adds to what was there.
+func TestSQLLiteralCopiesConstant_TextOfVariable(t *testing.T) {
+	const (
+		active = "status = 'active'"
+		debug  = "kind = 'debug'"
+	)
+	for name, tc := range map[string]struct {
+		body          string
+		active, debug int
+	}{
+		"shadowed in a block": {`clause := "status = 'active'"
+	if verbose { clause := "kind = 'debug'"; log(clause) }`, 1, 0},
+		"shadowed by var": {`clause := "status = 'active'"
+	{ var clause = "kind = 'debug'"; log(clause) }`, 1, 0},
+		"shadowed in the head of an if": {`clause := "status = 'active'"
+	if clause := "kind = 'debug'"; verbose { log(clause) }`, 1, 0},
+		"shadowed in a case": {`clause := "status = 'active'"
+	switch { case verbose: clause := "kind = 'debug'"; log(clause) }`, 1, 0},
+		"assigned, then shadowed": {`clause := "kind = 'debug'"
+	{ clause = "status = 'active'"; clause := "kind = 'debug'"; log(clause) }`, 1, 0},
+		"shadowed by a text built of it": {`clause := "status = 'active'"
+	{ clause := clause + " AND kind = 'debug'"; log(clause) }`, 1, 0},
+		"assigned in a block": {`clause := "status = 'active'"
+	{ clause = "kind = 'debug'" }`, 0, 1},
+		"added to": {`clause := "status = 'active'"
+	clause += " AND kind = 'debug'"`, 1, 1},
+		"added to in a branch": {`clause := "status = 'active'"
+	if verbose { clause += " AND kind = 'debug'" }`, 1, 1},
+		"an unknown text added": {`clause := "status = 'active'"
+	clause += other()`, 1, 0},
+		"added to an unknown text": {`clause := other()
+	clause += " AND kind = 'debug'"`, 0, 1},
+	} {
+		source := `package consts
+import "fmt"
+func other() string { return fmt.Sprint(1) }
+func log(string) {}
+func UserClause(verbose bool) string {
+	` + tc.body + `
+	return fmt.Sprintf(" AND %s", clause)
+}
+`
+		for cond, want := range map[string]int{active: tc.active, debug: tc.debug} {
+			found := predicateCopyFindings(t, map[string]string{"consts/user.go": source, "store/user.go": `package store
+func read(db interface{ Query(string, ...any) }) {
+ db.Query("SELECT id FROM users WHERE ` + cond + ` AND region = $1")
+}
+`})
+			require.Len(t, found, want, "%s: %s", name, cond)
+		}
+	}
+}
+
+func TestSQLLiteralCopiesConstant_NumberAdded(t *testing.T) {
+	found := predicateCopyFindings(t, map[string]string{"consts/user.go": `package consts
+import "fmt"
+func UserClause() string {
+	rank := 1
+	rank += 2
+	return fmt.Sprintf(" AND rank = %d", rank)
+}
+`, "store/user.go": `package store
+func read(db interface{ Query(string, ...any) }) {
+ db.Query("SELECT id FROM users WHERE rank = 12 AND region = $1")
+}
+`})
+	require.Empty(t, found)
+}
