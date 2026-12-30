@@ -647,7 +647,7 @@ func TestWorker(t *testing.T) {
 
 // The Args a command is given after it is made are what the child gets: a
 // list in their place drops the -test.run the command was made with, an
-// append to them keeps it.
+// append to them keeps it unless it is told to add another.
 func TestSelfExecInTestRule_PatternOfTheArgsSet(t *testing.T) {
 	start := func(made, set string) map[string]string {
 		return map[string]string{"app/app.go": "package app\n", "app/app_test.go": `package app
@@ -679,7 +679,49 @@ func TestHelperProcess(t *testing.T) {
 		"appended to":                  start(`"-test.run=TestHelperProcess")`, `append(cmd.Args, "--", os.Getenv("APP_MODE"))`),
 		"appended a pattern":           start(`"-test.v")`, `append(cmd.Args, "-test.run=TestHelperProcess")`),
 		"appended another pattern":     start(`"-test.run=TestHelperProcess") // boom`, `append(cmd.Args, "-test.run=TestWorker")`),
-		"appended what is not told":    start(`"-test.run=TestHelperProcess") // boom`, `append(cmd.Args, os.Getenv("APP_FLAG"))`),
+		"appended what is not told":    start(`"-test.run=TestHelperProcess")`, `append(cmd.Args, os.Getenv("APP_FLAG"))`),
+		"appended a pattern and what is not told": start(`"-test.run=TestHelperProcess") // boom`,
+			`append(cmd.Args, "-test.run=TestWorker", os.Getenv("APP_FLAG"))`),
+	})
+}
+
+// A launcher that pins the child to no test and appends its own rest to the
+// Args of the command starts no test again.
+func TestSelfExecInTestRule_RestAppendedToTheArgs(t *testing.T) {
+	launcher := func(set string) map[string]string {
+		return map[string]string{"launch/launch.go": `package launch
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func Start(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")` + set + `
+	cmd.Env = append(os.Environ(), "APP_CHILD=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd
+}
+`, "app/app.go": "package app\n", "app/app_test.go": `package app
+
+import (
+	"testing"
+
+	"example.com/rulestest/launch"
+)
+
+func TestStart(t *testing.T) { _ = launch.Start(t).Wait() }
+
+func TestStartWithACommand(t *testing.T) { _ = launch.Start(t, "sleep", "1").Wait() }
+`}
+	}
+	selfExecCases(t, map[string]map[string]string{
+		"appended": launcher("\n\tcmd.Args = append(cmd.Args, args...)"),
+		"replaced": launcher(" // boom\n\tcmd.Args = append([]string{os.Args[0]}, args...)"),
 	})
 }
 

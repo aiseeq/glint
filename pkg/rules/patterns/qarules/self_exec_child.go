@@ -80,8 +80,9 @@ func (a *selfExecAnalysis) run(mode string) *selfExecRun {
 	return run
 }
 
-// childRun returns the run a start makes from the run of its parent.
-func (a *selfExecAnalysis) childRun(parent *selfExecRun, point *selfExecPoint) *selfExecRun {
+// childRun returns the run a start makes from the run of its parent, and the
+// arguments that tell the -test.run of the child.
+func (a *selfExecAnalysis) childRun(parent *selfExecRun, point *selfExecPoint) (*selfExecRun, selfExecArgs) {
 	child := &selfExecRun{env: maps.Clone(parent.env), envClosed: parent.envClosed}
 	if set := a.launchEnv(point); set.given {
 		if !set.open {
@@ -90,13 +91,13 @@ func (a *selfExecAnalysis) childRun(parent *selfExecRun, point *selfExecPoint) *
 		maps.Copy(child.env, set.env)
 	}
 	child.args, child.argsKnown = a.launchArgs(point)
-	a.commandArgs(point, child)
+	pinning := a.commandArgs(point, child)
 	key := child.key()
 	if known, ok := a.runs[key]; ok {
-		return known
+		return known, pinning
 	}
 	a.runs[key] = child
-	return child
+	return child, pinning
 }
 
 // enterLaunch returns the body the launch of a point sits in, with the
@@ -174,12 +175,18 @@ func (a *selfExecAnalysis) inits(dir string) []*selfExecBody {
 
 // commandArgs applies the Args a start sets on its command: argv[0] and the
 // arguments after it. Args set more than once, or to a list the analysis
-// cannot tell, leaves the arguments unknown.
-func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
+// cannot tell, leaves the arguments unknown. It returns the arguments that
+// tell the -test.run of the child: those of the run, without the end of an
+// append the analysis does not know, which is taken to set no other pattern.
+func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) selfExecArgs {
+	pinning := run.args
+	if !run.argsKnown {
+		pinning = selfExecArgs{open: true}
+	}
 	b, leave := a.enterLaunch(point)
 	defer leave()
 	if point.launch.cmdVar == nil {
-		return
+		return pinning
 	}
 	var lists []ast.Expr
 	for _, fa := range a.facts(b).fields {
@@ -188,14 +195,19 @@ func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
 		}
 	}
 	if len(lists) == 0 {
-		return
+		return pinning
 	}
 	if len(lists) == 1 && run.argsKnown {
 		if more, ok := a.addedArgs(b, point.launch.cmdVar, lists[0]); ok {
 			if !run.args.open {
+				told := slices.IndexFunc(more.elems, func(arg selfExecStr) bool { return !arg.complete })
+				if told < 0 {
+					told = len(more.elems)
+				}
+				pinning.elems = slices.Concat(run.args.elems, more.elems[:told])
 				run.args = selfExecArgs{elems: slices.Concat(run.args.elems, more.elems), open: more.open}
 			}
-			return
+			return pinning
 		}
 	}
 	var elems selfExecArgs
@@ -204,10 +216,11 @@ func (a *selfExecAnalysis) commandArgs(point *selfExecPoint, run *selfExecRun) {
 	}
 	if len(elems.elems) == 0 {
 		run.args, run.argsKnown = selfExecArgs{}, false
-		return
+		return selfExecArgs{open: true}
 	}
 	run.argv0 = elems.elems[0]
 	run.args, run.argsKnown = selfExecArgs{elems: elems.elems[1:], open: elems.open}, true
+	return run.args
 }
 
 // addedArgs returns the arguments an append to the Args of a command adds to
@@ -392,11 +405,7 @@ func (a *selfExecAnalysis) str(b *selfExecBody, expr ast.Expr, depth int) selfEx
 // subcommand selects nothing; a flag whose value the analysis cannot tell
 // apart from the next argument, or an argument it does not know, ends what
 // it can prove; the last -test.run wins.
-func selfExecHelperPattern(run *selfExecRun) (pattern string, known, helper bool) {
-	if !run.argsKnown {
-		return "", false, false
-	}
-	args := run.args
+func selfExecHelperPattern(args selfExecArgs) (pattern string, known, helper bool) {
 	elems := args.elems
 	for i := 0; i < len(elems); i++ {
 		arg := elems[i]

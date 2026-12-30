@@ -766,8 +766,8 @@ func (a *selfExecAnalysis) check(dir string, node selfExecNode, point *selfExecP
 		}
 	}
 	unbind := a.bind(node.body, selfExecNames(node.names))
-	run := a.childRun(a.run(node.mode), point)
-	pattern, known, helper := selfExecHelperPattern(run)
+	run, pinning := a.childRun(a.run(node.mode), point)
+	pattern, known, helper := selfExecHelperPattern(pinning)
 	unbind()
 	// The child the TestMain or an init answers runs them up to the answer:
 	// a start on the way is followed like any other.
