@@ -1,6 +1,7 @@
 package errrules
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -1072,6 +1073,104 @@ func Code() bool { return errors.Is(code(), driver.ErrCode) }
 			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(project)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"jobs/jobs.go:30", "jobs/jobs.go:32", "jobs/jobs.go:34", "jobs/jobs.go:38"}, patterntest.FoundLines(violations))
+		})
+	}
+}
+
+// What a library imports is known from its package, not from the types its
+// declarations name: a compiled package lists only those.
+func TestErrorsIsTargetUnreachableLibraryHidingItsImports(t *testing.T) {
+	root, contexts := rulestest.Module(t, map[string]string{
+		"go.mod": `module jobs
+
+go 1.24
+
+require (
+	example.com/broker v0.0.0
+	feed v0.0.0
+	example.com/store v0.0.0
+)
+
+replace (
+	example.com/broker => ./broker
+	feed => ./feed
+	example.com/store => ./store
+)
+`,
+		"store/go.mod": "module example.com/store\n\ngo 1.24\n",
+		"store/store.go": `package store
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+var ErrMissing = fmt.Errorf("missing: %w", sql.ErrNoRows)
+
+func Load() error { return ErrMissing }
+`,
+		"feed/go.mod": `module feed
+
+go 1.24
+
+require example.com/store v0.0.0
+`,
+		"feed/feed.go": `package feed
+
+import "example.com/store"
+
+func Next() error { return store.Load() }
+`,
+		"broker/go.mod": "module example.com/broker\n\ngo 1.24\n",
+		"broker/broker.go": `package broker
+
+import "errors"
+
+var ErrClosed = errors.New("closed")
+
+func Send() error { return ErrClosed }
+`,
+		"jobs/jobs.go": `package jobs
+
+import (
+	"database/sql"
+	"errors"
+
+	"example.com/broker"
+	"example.com/store"
+	"feed"
+)
+
+func missing() error { return store.ErrMissing }
+
+func closed() error { return broker.ErrClosed }
+
+func Sentinel() bool { return errors.Is(missing(), sql.ErrNoRows) }
+
+func Call() bool { return errors.Is(store.Load(), sql.ErrNoRows) }
+
+func Through() bool { return errors.Is(feed.Next(), sql.ErrNoRows) }
+
+func Closed() bool { return errors.Is(closed(), sql.ErrNoRows) }
+
+func Send() bool { return errors.Is(broker.Send(), sql.ErrNoRows) }
+
+func done() error { return sql.ErrTxDone }
+
+func Done() bool { return errors.Is(done(), sql.ErrNoRows) }
+`,
+	})
+	jobs := slices.DeleteFunc(contexts, func(ctx *core.FileContext) bool { return ctx.RelPath != "jobs/jobs.go" })
+	for name, opts := range map[string]core.GoProjectOptions{
+		"compiled": {},
+		"sources":  {ListPackages: rulestest.ListPackages},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, err := core.LoadGoProject(root, jobs, opts)
+			require.NoError(t, err)
+			violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(project)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"jobs/jobs.go:22", "jobs/jobs.go:24", "jobs/jobs.go:28"}, patterntest.FoundLines(violations))
 		})
 	}
 }

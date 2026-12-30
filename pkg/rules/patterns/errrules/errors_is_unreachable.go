@@ -15,6 +15,7 @@ import (
 	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"golang.org/x/tools/go/ast/astutil"
+	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
@@ -267,17 +268,19 @@ func typeKey(t types.Type) string {
 
 // errorFlow follows what the project's functions return as errors.
 type errorFlow struct {
-	ctx       *core.GoProjectContext
-	funcs     map[*types.Func]patternkit.TypedFunc
-	order     []patternkit.TypedFunc
-	project   map[string]bool
-	impls     map[*types.Func][]*types.Func
-	summaries map[*types.Func]*errorSet
-	visiting  map[*types.Func]bool
-	aliases   map[*types.Var]*types.Var
-	noRows    *types.Var                   // sql.ErrNoRows, the first one met
-	madeByNew map[*types.Var]bool          // sentinels declared with errors.New or fmt.Errorf
-	declared  map[*types.Var]declaredValue // what the project's sentinels are declared with
+	imports    map[string]map[string]bool // by package path, see importsByPath
+	reachesSQL map[string]bool            // what importsSQL found
+	ctx        *core.GoProjectContext
+	funcs      map[*types.Func]patternkit.TypedFunc
+	order      []patternkit.TypedFunc
+	project    map[string]bool
+	impls      map[*types.Func][]*types.Func
+	summaries  map[*types.Func]*errorSet
+	visiting   map[*types.Func]bool
+	aliases    map[*types.Var]*types.Var
+	noRows     *types.Var                   // sql.ErrNoRows, the first one met
+	madeByNew  map[*types.Var]bool          // sentinels declared with errors.New or fmt.Errorf
+	declared   map[*types.Var]declaredValue // what the project's sentinels are declared with
 }
 
 // declaredValue is the value a sentinel is declared with, and its file.
@@ -289,15 +292,17 @@ type declaredValue struct {
 
 func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 	flow := &errorFlow{
-		ctx:       ctx,
-		funcs:     map[*types.Func]patternkit.TypedFunc{},
-		project:   map[string]bool{},
-		impls:     map[*types.Func][]*types.Func{},
-		summaries: map[*types.Func]*errorSet{},
-		visiting:  map[*types.Func]bool{},
-		aliases:   map[*types.Var]*types.Var{},
-		madeByNew: map[*types.Var]bool{},
-		declared:  map[*types.Var]declaredValue{},
+		ctx:        ctx,
+		imports:    importsByPath(ctx),
+		reachesSQL: map[string]bool{},
+		funcs:      map[*types.Func]patternkit.TypedFunc{},
+		project:    map[string]bool{},
+		impls:      map[*types.Func][]*types.Func{},
+		summaries:  map[*types.Func]*errorSet{},
+		visiting:   map[*types.Func]bool{},
+		aliases:    map[*types.Var]*types.Var{},
+		madeByNew:  map[*types.Var]bool{},
+		declared:   map[*types.Var]declaredValue{},
 	}
 	for _, pkg := range ctx.Packages {
 		if pkg != nil && pkg.Package != nil {
@@ -423,7 +428,7 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 	}
 	if library {
 		for lib := range set.libraries {
-			if lib.Path() != patternkit.SqlxPath && !patternkit.StdlibPath(lib.Path()) && importsSQL(lib, map[*types.Package]bool{}) {
+			if lib.Path() != patternkit.SqlxPath && f.importsSQL(lib.Path()) {
 				return "", false
 			}
 		}
@@ -455,7 +460,7 @@ func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
 		return false
 	}
 	if path := held.Pkg().Path(); !f.project[path] {
-		return isNoRows(sentinel) && !patternkit.StdlibPath(path) && importsSQL(held.Pkg(), map[*types.Package]bool{})
+		return isNoRows(sentinel) && f.importsSQL(path)
 	}
 	value, ok := f.declared[held]
 	if !ok || depth > maxErrorTrace {
@@ -479,18 +484,45 @@ func (f *errorFlow) mayWrap(held, sentinel *types.Var, depth int) bool {
 }
 
 // importsSQL reports a library that reaches database/sql through its imports:
-// it may return ErrNoRows from a path the analysis does not model.
-func importsSQL(pkg *types.Package, seen map[*types.Package]bool) bool {
-	if seen[pkg] {
-		return false
+// it may return ErrNoRows from a path the analysis does not model. The imports
+// are those of the loaded package: a compiled types.Package lists only the
+// packages its declarations name.
+func (f *errorFlow) importsSQL(path string) bool {
+	reaches, seen := f.reachesSQL[path]
+	if seen {
+		return reaches
 	}
-	seen[pkg] = true
-	for _, imported := range pkg.Imports() {
-		if imported.Path() == "database/sql" || importsSQL(imported, seen) {
+	f.reachesSQL[path] = false // until known: Go packages import in no cycle
+	for imported := range f.imports[path] {
+		if imported == "database/sql" || f.importsSQL(imported) {
+			f.reachesSQL[path] = true
 			return true
 		}
 	}
 	return false
+}
+
+// importsByPath maps every loaded package, libraries too, to the paths it
+// imports.
+func importsByPath(ctx *core.GoProjectContext) map[string]map[string]bool {
+	var roots []*packages.Package
+	for _, pkg := range ctx.Packages {
+		if pkg != nil && pkg.Package != nil {
+			roots = append(roots, pkg.Package)
+		}
+	}
+	imports := map[string]map[string]bool{}
+	packages.Visit(roots, func(pkg *packages.Package) bool {
+		// Modules of one repository load a package each on their own.
+		if imports[pkg.PkgPath] == nil {
+			imports[pkg.PkgPath] = map[string]bool{}
+		}
+		for _, imported := range pkg.Imports {
+			imports[pkg.PkgPath][imported.PkgPath] = true
+		}
+		return true
+	}, nil)
+	return imports
 }
 
 func isNoRows(v *types.Var) bool {
