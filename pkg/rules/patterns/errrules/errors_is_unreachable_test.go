@@ -495,6 +495,8 @@ func subscribe(work func()) (func(), error) { return work, nil }
 
 func fill(err *error, count *int) { *err, *count = load(), 1 }
 
+func track(err *error) func() { *err = load(); return func() {} }
+
 type linked struct{ cause error }
 
 func (l *linked) Error() string { return "linked" }
@@ -540,6 +542,49 @@ func (*plain) Error() string { return "plain" }
 	stop, err = subscribe(func() { err = load() })
 	stop()
 	return errors.Is(err, ErrBusy)`, false},
+		"range outside a closure": {`var err error
+	for _, err = range []error{load()} {
+	}
+	return errors.Is(err, ErrBusy)`, false},
+		"check inside the range": {`err := other()
+	for _, err = range []error{load()} {
+		if errors.Is(err, ErrBusy) {
+			return true
+		}
+	}
+	return false`, false},
+		"range in a branch": {`err := other()
+	if late {
+		for _, err = range []error{load()} {
+		}
+	}
+	return errors.Is(err, ErrBusy)`, false},
+		"range inside a closure": {`err := other()
+	run(func() {
+		for _, err = range []error{load()} {
+		}
+	})
+	return errors.Is(err, ErrBusy)`, false},
+		"parentheses inside a closure": {`err := other()
+	run(func() { (err) = load() })
+	return errors.Is(err, ErrBusy)`, false},
+		"parentheses": {`err := other()
+	(err) = load()
+	return errors.Is(err, ErrBusy)`, false},
+		"call that makes the deferred one": {`err := other()
+	defer track(&err)()
+	return errors.Is(err, ErrBusy)`, false},
+		"closure run for the argument of a deferred call": {`err := other()
+	defer fmt.Sprint(func() int { err = load(); return 1 }())
+	return errors.Is(err, ErrBusy)`, false},
+		"range over its own variable": {`err := other()
+	for _, err := range []error{load()} {
+		fmt.Println(err)
+	}
+	return errors.Is(err, ErrBusy)`, true},
+		"address handed to the deferred call": {`err := other()
+	defer track(&err)
+	return errors.Is(err, ErrBusy)`, true},
 		"address": {`err, count := other(), 0
 	fill(&err, &count)
 	return errors.Is(err, ErrBusy)`, false},
@@ -705,6 +750,72 @@ func work() (err error) {
 	sources := map[string]map[string]string{}
 	for name, test := range tests {
 		sources[name] = map[string]string{"jobs/jobs.go": head + test.work + "\n\nfunc Check() bool { return errors.Is(work(), ErrBusy) }\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if test.dead {
+				assert.Len(t, found[name], 1)
+			} else {
+				assert.Empty(t, patterntest.FoundLines(found[name]))
+			}
+		})
+	}
+}
+
+// A sentinel declared as a value of a concrete error type without Unwrap or
+// Is is matched by any equal value of that type; one made by errors.New never
+// is.
+func TestErrorsIsTargetUnreachableConcreteSentinel(t *testing.T) {
+	const head = `package jobs
+
+import "errors"
+
+type pointerErr struct{ code int }
+
+func (e *pointerErr) Error() string { return "pointer" }
+
+type valueErr struct{ code int }
+
+func (e valueErr) Error() string { return "value" }
+
+func declared() error { return valueErr{1} }
+
+var (
+	ErrText              = errors.New("text")
+	ErrPointer           = &pointerErr{1}
+	ErrValue      error  = valueErr{1}
+	ErrDeclared          = declared()
+)
+
+func reload() error { return ErrPointer }
+
+`
+	tests := map[string]struct {
+		work, sentinel string
+		dead           bool
+	}{
+		"pointer filled by errors.As": {`var found *pointerErr
+	if errors.As(reload(), &found) {
+		return found
+	}
+	return nil`, "ErrPointer", false},
+		"equal value":                  {"return valueErr{1}", "ErrValue", false},
+		"value set through its fields": {"var made valueErr\n\tmade.code = 1\n\treturn made", "ErrValue", false},
+		"sentinel of an unknown type":  {"return valueErr{1}", "ErrDeclared", false},
+		"new pointer":                  {"return &pointerErr{1}", "ErrPointer", true},
+		"value of another type":        {"return valueErr{1}", "ErrPointer", true},
+		"text and a value":             {"return valueErr{1}", "ErrText", true},
+		"text and a filled pointer": {`var found *pointerErr
+	if errors.As(reload(), &found) {
+		return found
+	}
+	return nil`, "ErrText", true},
+		"another text": {`return errors.New("other")`, "ErrValue", true},
+	}
+	sources := map[string]map[string]string{}
+	for name, test := range tests {
+		sources[name] = map[string]string{"jobs/jobs.go": head + "func work() error {\n\t" + test.work + "\n}\n\nfunc Check() bool { return errors.Is(work(), " + test.sentinel + ") }\n"}
 	}
 	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
 	for name, test := range tests {

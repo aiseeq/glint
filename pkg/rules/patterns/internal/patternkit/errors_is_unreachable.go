@@ -47,16 +47,30 @@ func ParamIndex(fn TypedFunc, v *types.Var) (int, bool) {
 	return 0, false
 }
 
+// RangeAssigns reports a range statement that stores its keys or elements in
+// the variable: for _, v = range list.
+func RangeAssigns(info *types.Info, stmt *ast.RangeStmt, v *types.Var) bool {
+	for _, target := range []ast.Expr{stmt.Key, stmt.Value} {
+		if ident, ok := ast.Unparen(target).(*ast.Ident); ok && info.ObjectOf(ident) == v {
+			return true
+		}
+	}
+	return false
+}
+
 // AssignsVar reports a statement assigning the variable.
 func AssignsVar(info *types.Info, stmt ast.Stmt, v *types.Var) bool {
 	found := false
 	ast.Inspect(stmt, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok {
-			for _, lhs := range assign.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && info.ObjectOf(ident) == v {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if ident, ok := ast.Unparen(lhs).(*ast.Ident); ok && info.ObjectOf(ident) == v {
 					found = true
 				}
 			}
+		case *ast.RangeStmt:
+			found = found || RangeAssigns(info, node, v)
 		}
 		return !found
 	})

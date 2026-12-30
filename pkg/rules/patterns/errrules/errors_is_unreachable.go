@@ -174,6 +174,9 @@ type errorSet struct {
 	libraries map[*types.Package]bool // packages outside the project the error may come from
 	unknown   bool
 	opaque    bool // an error type with its own Unwrap or Is
+	// concrete are the types without Unwrap or Is a value was made of: it
+	// equals a sentinel declared as a value of the same type.
+	concrete map[types.Type]bool
 	// notFoundText marks an error made by errors.New or fmt.Errorf whose text
 	// says "not found": a not-found no caller can tell apart.
 	notFoundText bool
@@ -184,7 +187,7 @@ type errorSet struct {
 }
 
 func newErrorSet() *errorSet {
-	return &errorSet{sentinels: map[*types.Var]bool{}, params: map[int]map[*types.Var]bool{}, libraries: map[*types.Package]bool{}}
+	return &errorSet{sentinels: map[*types.Var]bool{}, params: map[int]map[*types.Var]bool{}, libraries: map[*types.Package]bool{}, concrete: map[types.Type]bool{}}
 }
 
 func unknownErrors() *errorSet {
@@ -221,6 +224,9 @@ func (s *errorSet) add(other *errorSet, drop map[*types.Var]bool) {
 	for lib := range other.libraries {
 		s.libraries[lib] = true
 	}
+	for t := range other.concrete {
+		s.concrete[t] = true
+	}
 	s.unknown = s.unknown || other.unknown
 	s.opaque = s.opaque || other.opaque
 	s.notFoundText = s.notFoundText || other.notFoundText
@@ -229,6 +235,20 @@ func (s *errorSet) add(other *errorSet, drop map[*types.Var]bool) {
 			s.invalid = append(s.invalid, check)
 		}
 	}
+}
+
+// mayEqual reports a value that may be equal to a sentinel declared with a
+// value of the type; nil or an interface type says nothing about the value.
+func (s *errorSet) mayEqual(declared types.Type) bool {
+	if declared == nil || types.IsInterface(declared) {
+		return len(s.concrete) > 0
+	}
+	for t := range s.concrete {
+		if types.Identical(t, declared) {
+			return true
+		}
+	}
+	return false
 }
 
 // errorFlow follows what the project's functions return as errors.
@@ -240,7 +260,8 @@ type errorFlow struct {
 	summaries map[*types.Func]*errorSet
 	visiting  map[*types.Func]bool
 	aliases   map[*types.Var]*types.Var
-	madeByNew map[*types.Var]bool // sentinels declared with errors.New or fmt.Errorf
+	madeByNew map[*types.Var]bool       // sentinels declared with errors.New or fmt.Errorf
+	declared  map[*types.Var]types.Type // types of the values sentinels are declared with
 }
 
 func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
@@ -252,6 +273,7 @@ func newErrorFlow(ctx *core.GoProjectContext) *errorFlow {
 		visiting:  map[*types.Func]bool{},
 		aliases:   map[*types.Var]*types.Var{},
 		madeByNew: map[*types.Var]bool{},
+		declared:  map[*types.Var]types.Type{},
 	}
 	for _, pkg := range ctx.Packages {
 		if pkg != nil && pkg.Package != nil {
@@ -293,7 +315,8 @@ func testDouble(fn *types.Func) bool {
 }
 
 // collectAliases records the sentinels declared as another sentinel
-// (var ErrAbsent = ErrNotFound) and those made by errors.New or fmt.Errorf.
+// (var ErrAbsent = ErrNotFound), those made by errors.New or fmt.Errorf, and
+// the type of the value each is declared with.
 func (f *errorFlow) collectAliases(file *ast.File, info *types.Info) {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -310,6 +333,7 @@ func (f *errorFlow) collectAliases(file *ast.File, info *types.Info) {
 				if !ok {
 					continue
 				}
+				f.declared[v] = info.TypeOf(vs.Values[i])
 				if target := sentinelVar(info, vs.Values[i]); target != nil {
 					f.aliases[v] = target
 				}
@@ -347,6 +371,9 @@ func (f *errorFlow) unreachable(fn patternkit.TypedFunc, site sentinelCheck) (st
 	}
 	set := f.exprErrors(fn, site.checked, site.node, 0)
 	if set.unknown || set.opaque || len(set.params) > 0 || set.sentinels[sentinel] {
+		return "", false
+	}
+	if !library && !f.madeByNew[sentinel] && set.mayEqual(f.declared[sentinel]) {
 		return "", false
 	}
 	if library {
@@ -424,7 +451,7 @@ func (f *errorFlow) originCall(fn patternkit.TypedFunc, checked ast.Expr, at ast
 				return true
 			}
 			for i, lhs := range assign.Lhs {
-				ident, ok := lhs.(*ast.Ident)
+				ident, ok := ast.Unparen(lhs).(*ast.Ident)
 				if !ok || fn.Info.ObjectOf(ident) != obj {
 					continue
 				}
@@ -882,12 +909,16 @@ func (f *errorFlow) exprErrors(fn patternkit.TypedFunc, expr ast.Expr, at ast.No
 		return f.callErrors(fn, e, at)
 	case *ast.UnaryExpr:
 		if e.Op == token.AND {
-			return f.exprErrors(fn, e.X, at, depth)
+			set := f.exprErrors(fn, e.X, at, depth)
+			clear(set.concrete) // a new pointer equals no sentinel
+			return set
 		}
 	case *ast.CompositeLit:
 		set := newErrorSet()
 		if t := fn.Info.TypeOf(e); t == nil || hasErrorChainMethod(t) || hasErrorChainMethod(types.NewPointer(t)) {
 			set.opaque = true
+		} else {
+			set.concrete[t] = true
 		}
 		return set
 	}
@@ -917,7 +948,13 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		set.sentinels[f.canonical(v)] = true
 		return set
 	}
-	set.unknown = writtenOutOfSight(fn, v, at)
+	written := writtenOutOfSight(fn, v, at)
+	if types.IsInterface(v.Type()) {
+		set.unknown = written
+	} else if _, pointer := v.Type().Underlying().(*types.Pointer); written || !pointer {
+		// Whatever is stored in it, or in its fields, is of its type.
+		set.concrete[v.Type()] = true
+	}
 	// An error type that wraps or compares: what it holds is set through its
 	// fields, or by errors.As.
 	set.opaque = hasErrorChainMethod(v.Type())
@@ -943,10 +980,9 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 // address was handed on, before the node: when that code runs and what it
 // stores is not followed. Left out is what does not reach the node: a deferred
 // call, which runs when the function returns (summary reads those that write a
-// named result), and code further down that no loop brings back. The closure
-// holding the node is read in order, like the function itself. The address
-// counts for a variable of an interface type alone: whatever is stored in one
-// of a concrete type, its type says whether it can match.
+// named result), and code further down that no loop brings back. The calls that
+// make the deferred function or its arguments run at once: defer track(&err)().
+// The closure holding the node is read in order, like the function itself.
 func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
 	found := false
 	until := at.Pos()
@@ -965,12 +1001,31 @@ func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool 
 		}
 		switch node := n.(type) {
 		case *ast.DeferStmt:
+			for _, part := range append([]ast.Expr{node.Call.Fun}, node.Call.Args...) {
+				found = found || writtenByCallIn(fn.Info, part, v)
+			}
 			return false
 		case *ast.FuncLit:
 			found = patternkit.MayMutateVar(fn.Info, node.Body, v)
 			return false
 		case *ast.UnaryExpr:
-			found = types.IsInterface(v.Type()) && patternkit.AddressTakenVar(fn.Info, node, v)
+			found = patternkit.AddressTakenVar(fn.Info, node, v)
+		}
+		return !found
+	})
+	return found
+}
+
+// writtenByCallIn reports a call inside an expression, outside the closures it
+// only makes, that may write the variable.
+func writtenByCallIn(info *types.Info, expr ast.Expr, v *types.Var) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = found || patternkit.MayMutateVar(info, node, v) || patternkit.MutatedVarInClosure(info, node, v)
 		}
 		return !found
 	})
@@ -1025,6 +1080,10 @@ func (f *errorFlow) reachingDefs(fn patternkit.TypedFunc, v *types.Var, at ast.N
 			init = parent.Init
 		case *ast.ForStmt:
 			init = parent.Init
+		case *ast.RangeStmt:
+			if patternkit.RangeAssigns(fn.Info, parent, v) {
+				return defs, false
+			}
 		case *ast.FuncDecl, *ast.FuncLit:
 			return defs, false
 		}
@@ -1044,10 +1103,29 @@ func (f *errorFlow) reachingDefs(fn patternkit.TypedFunc, v *types.Var, at ast.N
 			if _, ok := stmt.(*ast.RangeStmt); ok && patternkit.MentionsVar(fn.Info, stmt, v) && patternkit.AssignsVar(fn.Info, stmt, v) {
 				return defs, false
 			}
+			if rangedIn(fn.Info, stmt, v) {
+				return defs, false
+			}
 			defs = append(defs, nestedDefs(fn.Info, stmt, v)...)
 		}
 	}
 	return defs, false
+}
+
+// rangedIn reports a range statement inside a statement, outside function
+// literals, that stores its elements in the variable.
+func rangedIn(info *types.Info, stmt ast.Stmt, v *types.Var) bool {
+	found := false
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.RangeStmt:
+			found = found || patternkit.RangeAssigns(info, node, v)
+		}
+		return !found
+	})
+	return found
 }
 
 // directDefs returns the assignments of the variable a statement itself makes.
@@ -1056,7 +1134,7 @@ func directDefs(info *types.Info, stmt ast.Stmt, v *types.Var) []varDef {
 	switch s := stmt.(type) {
 	case *ast.AssignStmt:
 		for i, lhs := range s.Lhs {
-			if ident, ok := lhs.(*ast.Ident); ok && info.ObjectOf(ident) == v {
+			if ident, ok := ast.Unparen(lhs).(*ast.Ident); ok && info.ObjectOf(ident) == v {
 				defs = append(defs, varDef{node: s, lhs: s.Lhs, values: s.Rhs, index: i})
 			}
 		}
@@ -1121,8 +1199,11 @@ func assignedAgainInLoop(fn patternkit.TypedFunc, v *types.Var, at ast.Node) boo
 			return true
 		}
 		ast.Inspect(body, func(m ast.Node) bool {
-			if assign, ok := m.(*ast.AssignStmt); ok && assign.Pos() > at.Pos() && patternkit.AssignsVar(fn.Info, assign, v) {
-				found = true
+			switch stmt := m.(type) {
+			case *ast.AssignStmt:
+				found = found || stmt.Pos() > at.Pos() && patternkit.AssignsVar(fn.Info, stmt, v)
+			case *ast.RangeStmt:
+				found = found || stmt.Pos() > at.Pos() && patternkit.RangeAssigns(fn.Info, stmt, v)
 			}
 			return !found
 		})
