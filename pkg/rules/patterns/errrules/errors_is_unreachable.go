@@ -917,6 +917,7 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		set.sentinels[f.canonical(v)] = true
 		return set
 	}
+	set.unknown = writtenOutOfSight(fn, v, at)
 	handled := f.handledBefore(fn, v, at)
 	if index, ok := patternkit.ParamIndex(fn, v); ok {
 		set.params[index] = handled
@@ -933,6 +934,45 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 		set.add(f.defErrors(fn, def, depth), handled)
 	}
 	return set
+}
+
+// writtenOutOfSight reports a variable that a closure assigns, or whose
+// address was handed on, before the node: when that code runs and what it
+// stores is not followed. Left out is what cannot reach the node: a deferred
+// call, which runs after it, code further down that no loop brings back, and
+// a closure inside the value of an assignment of the variable, which
+// overwrites what the closure stored. The closure holding the node is read in
+// order, like the function itself.
+func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
+	found := false
+	until := at.Pos()
+	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
+		if n == nil || found || n.Pos() >= until {
+			return false
+		}
+		if n.Pos() <= at.Pos() && at.End() <= n.End() {
+			switch n.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				if v.Pos() < n.Pos() {
+					until = max(until, n.End())
+				}
+			}
+			return true
+		}
+		switch node := n.(type) {
+		case *ast.DeferStmt:
+			return false
+		case *ast.AssignStmt:
+			return len(directDefs(fn.Info, node, v)) == 0
+		case *ast.FuncLit:
+			found = patternkit.MayMutateVar(fn.Info, node.Body, v)
+			return false
+		case *ast.UnaryExpr:
+			found = types.IsInterface(v.Type()) && patternkit.AddressTakenVar(fn.Info, node, v)
+		}
+		return !found
+	})
+	return found
 }
 
 // varDef is one assignment of a variable: the value at index of a statement.

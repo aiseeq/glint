@@ -472,3 +472,138 @@ var _ = []any{context.Cause, io.ReadAll, http.ListenAndServe, os.Remove, filepat
 		})
 	}
 }
+
+// What a closure, or code handed the variable's address, stores is not
+// followed: the variable may hold any error once that code could have run.
+func TestErrorsIsTargetUnreachableVariableWrittenOutOfSight(t *testing.T) {
+	const head = `package jobs
+
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrBusy = errors.New("busy")
+
+func load() error { return fmt.Errorf("load: %w", ErrBusy) }
+
+func other() error { return errors.New("other") }
+
+func run(work func()) { work() }
+
+func try(work func() error) error {
+	if work() != nil {
+		return errors.New("failed")
+	}
+	return nil
+}
+
+func fill(err *error, count *int) { *err, *count = load(), 1 }
+
+`
+	tests := map[string]struct {
+		body string
+		dead bool
+	}{
+		"closure, then wrapped": {`err := errors.New("panicked")
+	run(func() { err = load() })
+	if late {
+		err = fmt.Errorf("too late: %w", err)
+	}
+	return errors.Is(err, ErrBusy)`, false},
+		"closure alone": {`err := other()
+	run(func() { err = load() })
+	return errors.Is(err, ErrBusy)`, false},
+		"closure kept in a variable": {`var err error
+	reload := func() { err = load() }
+	err = other()
+	reload()
+	return errors.Is(err, ErrBusy)`, false},
+		"deferred inside a closure": {`err := other()
+	run(func() { defer func() { err = load() }() })
+	return errors.Is(err, ErrBusy)`, false},
+		"closure later in the loop": {`err := other()
+	for range 2 {
+		if errors.Is(err, ErrBusy) {
+			return true
+		}
+		run(func() { err = load() })
+	}
+	return false`, false},
+		"address": {`err, count := other(), 0
+	fill(&err, &count)
+	return errors.Is(err, ErrBusy)`, false},
+		"no closure": {`err := errors.New("panicked")
+	if late {
+		err = fmt.Errorf("too late: %w", err)
+	}
+	return errors.Is(err, ErrBusy)`, true},
+		"closure only reads": {`err := other()
+	run(func() { fmt.Println(err) })
+	return errors.Is(err, ErrBusy)`, true},
+		"closure has its own variable": {`err := other()
+	run(func() { err := load(); fmt.Println(err) })
+	return errors.Is(err, ErrBusy)`, true},
+		"closure after the check": {`err := other()
+	busy := errors.Is(err, ErrBusy)
+	run(func() { err = load() })
+	return busy`, true},
+		"deferred closure": {`err := other()
+	defer func() { err = load() }()
+	return errors.Is(err, ErrBusy)`, true},
+		"the call's result replaces what its closure stored": {`err := other()
+	err = try(func() error { err = load(); return err })
+	return errors.Is(err, ErrBusy)`, true},
+		"check inside the closure": {`var err error
+	busy := false
+	run(func() {
+		err = other()
+		busy = errors.Is(err, ErrBusy)
+	})
+	return busy`, true},
+	}
+	sources := map[string]map[string]string{}
+	for name, test := range tests {
+		sources[name] = map[string]string{"jobs/jobs.go": head + "func Check(late bool) bool {\n\t" + test.body + "\n}\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if test.dead {
+				assert.Len(t, found[name], 1)
+			} else {
+				assert.Empty(t, patterntest.FoundLines(found[name]))
+			}
+		})
+	}
+}
+
+// A parameter a closure assigns is not only what the caller handed over.
+func TestErrorsIsTargetUnreachableParameterWrittenByClosure(t *testing.T) {
+	violations, err := NewErrorsIsTargetUnreachableRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+		"jobs/jobs.go": `package jobs
+
+import "errors"
+
+var ErrBusy = errors.New("busy")
+
+func run(work func()) { work() }
+
+func settle(err error) error {
+	run(func() { err = ErrBusy })
+	return err
+}
+
+func pass(err error) error {
+	run(func() { println(err.Error()) })
+	return err
+}
+
+func Settled() bool { return errors.Is(settle(errors.New("other")), ErrBusy) }
+
+func Passed() bool { return errors.Is(pass(errors.New("other")), ErrBusy) }
+`,
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"jobs/jobs.go:21"}, patterntest.FoundLines(violations))
+}

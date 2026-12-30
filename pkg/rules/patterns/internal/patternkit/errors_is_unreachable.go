@@ -81,7 +81,7 @@ func AddressTakenVar(info *types.Info, node ast.Node, v *types.Var) bool {
 			return true
 		}
 		ident, ok := ast.Unparen(unary.X).(*ast.Ident)
-		found = ok && info.ObjectOf(ident) == v
+		found = found || ok && info.ObjectOf(ident) == v
 		return !found
 	})
 	return found
