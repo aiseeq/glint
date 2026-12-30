@@ -491,12 +491,7 @@ func other() error { return errors.New("other") }
 
 func run(work func()) { work() }
 
-func try(work func() error) error {
-	if work() != nil {
-		return errors.New("failed")
-	}
-	return nil
-}
+func subscribe(work func()) (func(), error) { return work, nil }
 
 func fill(err *error, count *int) { *err, *count = load(), 1 }
 
@@ -530,6 +525,11 @@ func fill(err *error, count *int) { *err, *count = load(), 1 }
 		run(func() { err = load() })
 	}
 	return false`, false},
+		"closure kept by the call whose result is assigned": {`var err error
+	var stop func()
+	stop, err = subscribe(func() { err = load() })
+	stop()
+	return errors.Is(err, ErrBusy)`, false},
 		"address": {`err, count := other(), 0
 	fill(&err, &count)
 	return errors.Is(err, ErrBusy)`, false},
@@ -550,9 +550,6 @@ func fill(err *error, count *int) { *err, *count = load(), 1 }
 	return busy`, true},
 		"deferred closure": {`err := other()
 	defer func() { err = load() }()
-	return errors.Is(err, ErrBusy)`, true},
-		"the call's result replaces what its closure stored": {`err := other()
-	err = try(func() error { err = load(); return err })
 	return errors.Is(err, ErrBusy)`, true},
 		"check inside the closure": {`var err error
 	busy := false
@@ -606,4 +603,75 @@ func Passed() bool { return errors.Is(pass(errors.New("other")), ErrBusy) }
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"jobs/jobs.go:21"}, patterntest.FoundLines(violations))
+}
+
+// A deferred call that writes a named result changes what the caller gets.
+func TestErrorsIsTargetUnreachableNamedResultWrittenByDefer(t *testing.T) {
+	const head = `package jobs
+
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrBusy = errors.New("busy")
+
+func other() error { return errors.New("other") }
+
+func fill(err *error) { *err = ErrBusy; fmt.Println(*err) }
+
+`
+	tests := map[string]struct {
+		work string
+		dead bool
+	}{
+		"recovered panic": {`func work() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", ErrBusy, r)
+		}
+	}()
+	return other()
+}`, false},
+		"bare return": {`func work() (err error) {
+	defer func() { err = ErrBusy }()
+	err = other()
+	return
+}`, false},
+		"address": {`func work() (err error) {
+	defer fill(&err)
+	return other()
+}`, false},
+		"defer only reads the result": {`func work() (err error) {
+	defer func() { fmt.Println(err) }()
+	return other()
+}`, true},
+		"defer writes a local": {`func work() error {
+	err := other()
+	defer func() { err = ErrBusy }()
+	return err
+}`, true},
+		"defer of a nested function": {`func work() (err error) {
+	func() {
+		var err error
+		defer func() { err = ErrBusy }()
+		fmt.Println(err)
+	}()
+	return other()
+}`, true},
+	}
+	sources := map[string]map[string]string{}
+	for name, test := range tests {
+		sources[name] = map[string]string{"jobs/jobs.go": head + test.work + "\n\nfunc Check() bool { return errors.Is(work(), ErrBusy) }\n"}
+	}
+	found := rulestest.RunRuleOnCases(t, NewErrorsIsTargetUnreachableRule(), nil, sources)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if test.dead {
+				assert.Len(t, found[name], 1)
+			} else {
+				assert.Empty(t, patterntest.FoundLines(found[name]))
+			}
+		})
+	}
 }

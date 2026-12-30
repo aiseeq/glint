@@ -938,11 +938,12 @@ func (f *errorFlow) varErrors(fn patternkit.TypedFunc, v *types.Var, at ast.Node
 
 // writtenOutOfSight reports a variable that a closure assigns, or whose
 // address was handed on, before the node: when that code runs and what it
-// stores is not followed. Left out is what cannot reach the node: a deferred
-// call, which runs after it, code further down that no loop brings back, and
-// a closure inside the value of an assignment of the variable, which
-// overwrites what the closure stored. The closure holding the node is read in
-// order, like the function itself.
+// stores is not followed. Left out is what does not reach the node: a deferred
+// call, which runs when the function returns (summary reads those that write a
+// named result), and code further down that no loop brings back. The closure
+// holding the node is read in order, like the function itself. The address
+// counts for a variable of an interface type alone: one of a concrete error
+// type (&failure) is the error itself, not a place to store another.
 func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool {
 	found := false
 	until := at.Pos()
@@ -962,8 +963,6 @@ func writtenOutOfSight(fn patternkit.TypedFunc, v *types.Var, at ast.Node) bool 
 		switch node := n.(type) {
 		case *ast.DeferStmt:
 			return false
-		case *ast.AssignStmt:
-			return len(directDefs(fn.Info, node, v)) == 0
 		case *ast.FuncLit:
 			found = patternkit.MayMutateVar(fn.Info, node.Body, v)
 			return false
@@ -1159,6 +1158,14 @@ func (f *errorFlow) summary(callee *types.Func) *errorSet {
 	ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.FuncLit:
+			return false
+		case *ast.DeferStmt:
+			// It runs after the return statement and changes what the caller gets.
+			for _, index := range errIndexes {
+				if patternkit.MayMutateVar(fn.Info, node, sig.Results().At(index)) {
+					set.unknown = true
+				}
+			}
 			return false
 		case *ast.ReturnStmt:
 			set.add(f.returnErrors(fn, sig, node, errIndexes), nil)
