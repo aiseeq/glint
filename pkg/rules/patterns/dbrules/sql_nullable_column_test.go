@@ -79,3 +79,37 @@ func TestNotInNullableSubquery_NullKeptOut(t *testing.T) {
 		"storage/repo.go": "package storage\n\nconst q = `SELECT id FROM tasks WHERE id NOT IN (SELECT parent_id FROM tasks)`\n",
 	}, "storage/repo.go"))
 }
+
+// The newest finished jobs start with the jobs that have not finished.
+func TestOrderByNullableWithoutNulls(t *testing.T) {
+	findings := func(sql string) int {
+		return len(moduleSQLRuleLines(t, NewOrderByNullableWithoutNullsRule(), map[string]string{
+			"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL, owner_id BIGINT);",
+			"storage/repo.go":            "package storage\n\nconst query = `" + sql + "`\n",
+		}, "storage/repo.go"))
+	}
+	for _, sql := range []string{
+		"SELECT id FROM jobs ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs j WHERE owner_id = $1 ORDER BY j.finished_at DESC, id LIMIT $2 OFFSET $3",
+		"SELECT id, finished_at AS finished_at FROM jobs ORDER BY finished_at DESC FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (SELECT id FROM jobs ORDER BY finished_at DESC LIMIT 1) latest",
+		"SELECT a.id FROM jobs a LEFT JOIN jobs b ON b.owner_id = a.id ORDER BY b.created_at DESC LIMIT 1",
+	} {
+		assert.Equal(t, 1, findings(sql), sql)
+	}
+	for _, sql := range []string{
+		"SELECT id FROM jobs ORDER BY finished_at DESC NULLS LAST LIMIT 20",
+		"SELECT id FROM jobs ORDER BY finished_at DESC NULLS FIRST LIMIT 20",
+		"SELECT id FROM jobs ORDER BY (finished_at IS NULL), finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs ORDER BY created_at DESC, finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs ORDER BY finished_at LIMIT 20",
+		"SELECT id FROM jobs ORDER BY finished_at DESC",
+		"SELECT id FROM jobs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE finished_at < $1 ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id, COALESCE(finished_at, created_at) AS finished_at FROM jobs ORDER BY finished_at DESC LIMIT 20",
+		"WITH jobs AS (SELECT 1 AS finished_at) SELECT finished_at FROM jobs ORDER BY finished_at DESC LIMIT 1",
+		"SELECT id FROM unknown ORDER BY finished_at DESC LIMIT 20",
+	} {
+		assert.Zero(t, findings(sql), sql)
+	}
+}
