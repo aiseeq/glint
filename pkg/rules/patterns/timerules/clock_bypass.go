@@ -22,6 +22,12 @@ func init() { rules.Register(NewClockBypassRule()) }
 //	func (s *Service) Now() time.Time { return s.clock.Now() }
 //	func (s *Service) Expired() bool { return time.Now().After(s.deadline) }
 //
+// A type that keeps its clock in a field, a func() time.Time or a value with
+// Now() time.Time, is held to that clock in any package:
+//
+//	type Store struct{ now func() time.Time }
+//	func (s *Store) Record(turn *Turn) { turn.At = time.Now() }
+//
 // The clock_package setting enables module-wide checks, including SQL literals.
 // Not flagged: the clock implementation, tests, or a time.Now()
 // used to measure elapsed time with time.Since(start) in the same function.
@@ -64,7 +70,9 @@ func (r *ClockBypassRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.
 	}
 	var violations []*core.Violation
 	for _, pkg := range ctx.Packages {
-		violations = append(violations, r.analyzeClockPackage(pkg, projectPaths, clockModule)...)
+		found := r.analyzeClockPackage(pkg, projectPaths, clockModule)
+		violations = append(violations, found...)
+		violations = append(violations, r.fieldClockBypasses(pkg, found)...)
 	}
 	return violations, nil
 }
