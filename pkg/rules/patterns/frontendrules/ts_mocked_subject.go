@@ -48,8 +48,10 @@ var (
 	jsCallMatcher = regexp.MustCompile(`^\s*\.\s*(?:not\s*\.\s*)?(?:toHaveBeen|toBeCalled|lastCalledWith|nthCalledWith|toHave(?:Last|Nth)?Return|toReturn|lastReturned|nthReturned)`)
 	// jsCallRecord is what a stub remembers of its calls: router.push.mock.calls.
 	jsCallRecord = regexp.MustCompile(`\.\s*mock\s*\.\s*(?:calls|results|lastCall|instances|contexts|invocationCallOrder)\b`)
-	// jsStepCall is a call that stands alone: await handle().
-	jsStepCall   = regexp.MustCompile(`(?:^|[;{}\n])[ \t]*(?:await\s+)?([A-Za-z_$][\w$]*)[\w$.]*\s*\(`)
+	// jsStepCall is a call that stands alone: await handle(); jsTestTool names
+	// those that run no code under test.
+	jsTestTool   = regexp.MustCompile(`^(?:expect|console|vi|jest|sinon)\b|\.\s*mock(?:Restore|Reset|Clear)$`)
+	jsStepCall   = regexp.MustCompile(`(?:^|[;{}\n])[ \t]*(?:await\s+)?([A-Za-z_$][\w$]*)([\w$.]*)\s*\(`)
 	jsExpectOpen = regexp.MustCompile(`\bexpect\s*(\()`)
 )
 
@@ -104,7 +106,7 @@ func (s replacedFunc) asserted(f patternkit.JsFlat) []int {
 			continue
 		}
 		ofResult := slices.ContainsFunc(results, func(r callResult) bool {
-			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.mayChange(subject, f.Code[r.span.Start:open])
+			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.mayChange(subject, f.Code[min(r.made, open):open])
 		})
 		if ofResult || call.MatchString(subject) && !s.restored(f, open) {
 			opens = append(opens, open)
@@ -127,7 +129,12 @@ func (s replacedFunc) results(f patternkit.JsFlat, called string) []callResult {
 				end = closing
 			}
 		}
+		made, ok := f.Closing(s.scope.Start + m[1] - 1)
+		if !ok {
+			continue
+		}
 		results = append(results, callResult{
+			made:  made,
 			span:  patternkit.JsSpanRange{Start: at, End: end},
 			used:  regexp.MustCompile(`^\s*` + regexp.QuoteMeta(code[m[2]:m[3]]) + `(?:[^\w$(]|$)`),
 			given: regexp.MustCompile(`([\w$]+)\s*\((?:[^()]*,)?\s*` + regexp.QuoteMeta(code[m[2]:m[3]]) + `\s*[,)]`),
@@ -151,6 +158,7 @@ func (s replacedFunc) restored(f patternkit.JsFlat, before int) bool {
 // callResult is a variable given what a function returns, and where it is seen.
 type callResult struct {
 	span  patternkit.JsSpanRange
+	made  int // where the call that gives it ends
 	used  *regexp.Regexp
 	given *regexp.Regexp // passed to other code, which may change it
 }
@@ -163,7 +171,7 @@ func (r callResult) mayChange(subject, code string) bool {
 		return true
 	}
 	return strings.Contains(subject, ".") &&
-		slices.ContainsFunc(jsStepCall.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "expect" && m[1] != "console" })
+		slices.ContainsFunc(jsStepCall.FindAllStringSubmatch(code, -1), func(m []string) bool { return !jsTestTool.MatchString(m[1] + m[2]) })
 }
 
 // replacedFunc is a function of a module given a result of the test's own.

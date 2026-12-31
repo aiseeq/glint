@@ -193,7 +193,7 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 // generator write its files.
 func changesDirectory(body ast.Node) bool {
 	return helpers.ContainsNode(body, func(call *ast.CallExpr) bool {
-		return strings.Contains(strings.ToLower(patternkit.CalledName(call)), "chdir")
+		return slices.Contains(helpers.IdentifierWords(patternkit.CalledName(call)), "chdir")
 	})
 }
 

@@ -21,6 +21,7 @@ func TestSourceTextAssertion(t *testing.T) {
 		"\tsrc, err := os.ReadFile(filepath.Join(\"..\", \"web\", \"page.go\"))\n\tassert.NotContains(t, string(src), \"eval\")",
 		"\troot := \"..\"; src, _ := os.ReadFile(filepath.Join(root, \"api\", \"handler.go\"))\n\tassert.Contains(t, string(src), \"ctx.Done()\")",
 		"\t_, file, _, _ := runtime.Caller(0); dir := filepath.Dir(file); src, _ := os.ReadFile(filepath.Join(dir, \"handler.go\"))\n\tassert.Contains(t, string(src), \"ctx.Done()\")",
+		"\tsearchDir(t); src, _ := os.ReadFile(\"handler.go\")\n\tassert.Contains(t, string(src), \"ctx.Done()\")",
 		"\tsrc, err := os.ReadFile(\"handler.go\"); text := string(src)\n\trequire.Regexp(t, `ctx\\.Done`, text)",
 	} {
 		assert.Equal(t, []string{"api/handler_test.go:5"}, sourceTextGo(t, body), body)

@@ -21,6 +21,9 @@ func init() {
 const (
 	jsValuePath   = `([A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*)`
 	jsPlaceholder = `['"\x60](?:[-–—]{1,3}|[nN]/[aA]|…|\.\.\.)['"\x60]`
+	// patternPart is any part of a date pattern: letters of its fields,
+	// separators and quoted text.
+	patternPart = `(?:[yYMdDHhmsSaAEeQqZXxT.,:/ ()-]|[^\x00-\x7F]|'[^']*'|\[[^\]]*\])*`
 )
 
 var (
@@ -34,17 +37,18 @@ var (
 	// hasZero ends as one of neverZero does and may be 0: ordersPerDay, exitCode.
 	hasZero = regexp.MustCompile(`Per[A-Z]\w*$|(?i:exit|return|result|grpc)_?(?i:code|status)$`)
 	// aQuantity is an amount of time or things, whatever function shows it.
-	aQuantity = regexp.MustCompile(`(?i)(?:elapsed|duration|total|latency|uptime|took|spent|remaining|count|size|amount)`)
+	aQuantity = regexp.MustCompile(`(?:(?:^|_)(?i:elapsed|duration|total|latency|uptime|took|spent|remaining|count|size|amount)|` +
+		`Elapsed|Duration|Total|Latency|Uptime|Took|Spent|Remaining|Count|Size|Amount|(?i:response|load|run|cpu|wait|build|render)Time)s?(?:[A-Z_0-9]|$)`)
 	// showsMoment is what a moment is given to in the shown branch:
 	// formatAgo(lastRun), dateFmt.format(lastRun), <TimeAgo date={lastRun} />.
 	// noQuantity is what makes a value a moment or a divisor, whatever its name:
 	// new Date(total), percent(done, total).
 	showsMoment = regexp.MustCompile(`(?i)(?:date|time|ago|moment|dayjs|unix|relative|tonow|fromnow|millis|fromseconds|day|clock|timestamp)\s*\(\s*$|` +
-		`(?:datetimeformat\s*\([^()]*\)|[\w$]*(?:date|time|day)[\w$]*)\s*\.\s*format\w*\s*\(\s*$|` +
-		`<[\w$.]*(?:date|time|ago|moment|clock)[\w$.]*\s[^<>]*=\s*\{\s*$|\s(?:date|datetime|timestamp)\s*=\s*\{\s*$`)
+		`(?:datetimeformat\s*\([^()]*\)|dtf|[\w$]*(?:date|time|day)[\w$]*)\s*\.\s*format\w*\s*\(\s*$|` +
+		`<[\w$.]*(?-i:Date|Time|Ago|Moment|Clock)(?-i:[A-Z.][\w$.]*)?\s[^<>]*=\s*\{\s*$|\s(?:date|datetime|timestamp)\s*=\s*\{\s*$`)
 	// momentPattern and momentBase follow a moment in a call: format(at, 'dd.MM'),
 	// formatDistance(at, new Date()).
-	momentPattern = regexp.MustCompile(`^\s*,\s*['"\x60](?:[^'"\x60]*(?:yy|YY|MM|dd|DD|HH|hh|mm|LT)|[Pp]+['"\x60]|L+['"\x60])`)
+	momentPattern = regexp.MustCompile(`^\s*,\s*['"\x60](?:L+|[Pp]+|` + patternPart + `(?:yy|YY|MM|dd|DD|HH|hh|mm|LT)` + patternPart + `)['"\x60]`)
 	momentBase    = regexp.MustCompile(`^\s*,\s*(?:new\s+Date\b|Date\s*\.\s*now\b|now\b)`)
 	noQuantity    = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$|\bnew\s+date\s*\(\s*$|\bdayjs\s*\(\s*$`)
 	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)

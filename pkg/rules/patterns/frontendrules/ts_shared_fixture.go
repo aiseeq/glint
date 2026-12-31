@@ -24,6 +24,11 @@ var (
 	jsToolReset = regexp.MustCompile(`^(?:(?:clear|reset|restore)All(?:Mocks|Timers|Stubs|Globals|Envs)|resetModules|resetHandlers|clear(?:Timeout|Interval)|cleanup|setup(?:Server|User|Worker))$`)
 	// jsToolCall is a call of a test tool: sinon.restore(), userEvent.setup().
 	jsToolCall = regexp.MustCompile(`(?i)(?:^|[^\w$.])(?:sinon|sandbox|userEvent|vi|jest|nock|\w*mock\w*|\w*clock|\w*server|console|screen|cy)\s*\.\s*$`)
+	// jsToolMade is a variable that holds one: const box = sinon.createSandbox().
+	jsToolMade = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:sinon|vi|jest|userEvent|nock)\s*\.`)
+	// jsRowsDelete is a query builder that empties a table: db.delete(users),
+	// knex('users').del().
+	jsRowsDelete = regexp.MustCompile(`(?i)(?:^|[^\w$])(?:db|database|tx|trx|conn|connection|orm)\s*\.\s*delete\s*\(|\bknex\b[^;]*\.\s*del(?:ete)?\s*\(|\)\s*\.\s*del\s*\(`)
 	// sqlReset is a query that puts a table back.
 	sqlReset   = regexp.MustCompile(`(?i)['"\x60]\s*(?:delete\s+from|truncate|drop\s+(?:table|schema)|rollback)\b`)
 	jsLiteral  = regexp.MustCompile(`'[^'\n]{3,}'|"[^"\n]{3,}"|\x60[^\x60\n]{3,}\x60`)
@@ -233,6 +238,15 @@ func resetsStore(f patternkit.JsFlat, name string) bool {
 	return !local
 }
 
+// jsReceiver returns the name a method that starts after code is called on.
+func jsReceiver(code string) string {
+	receiver, dotted := strings.CutSuffix(strings.TrimRight(code, " \t\r\n"), ".")
+	if !dotted {
+		return ""
+	}
+	return receiver[strings.LastIndexFunc(receiver, func(c rune) bool { return c != '$' && (c > 127 || !patternkit.IsWordChar(byte(c))) })+1:]
+}
+
 func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) testHook {
 	hook := testHook{suite: patternkit.JsSpanRange{End: len(f.Code)}, bodies: []string{f.Code[span.Start:span.End]}, texts: []string{f.Text[span.Start:span.End]}}
 	if brace := f.EnclosingBrace(pos); brace >= 0 {
@@ -255,9 +269,14 @@ func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) test
 			hook.resets = true // beforeEach(resetDatabase)
 		}
 	}
+	tools := make(map[string]bool)
+	for _, m := range jsToolMade.FindAllStringSubmatch(f.Code, -1) {
+		tools[m[1]] = true
+	}
 	for _, body := range hook.bodies {
+		hook.resets = hook.resets || jsRowsDelete.MatchString(body)
 		for _, m := range jsAnyCall.FindAllStringSubmatchIndex(body, -1) {
-			hook.resets = hook.resets || !jsToolCall.MatchString(body[:m[2]]) && resetsStore(f, body[m[2]:m[3]])
+			hook.resets = hook.resets || !jsToolCall.MatchString(body[:m[2]]) && !tools[jsReceiver(body[:m[2]])] && resetsStore(f, body[m[2]:m[3]])
 		}
 	}
 	hook.resets = hook.resets || slices.ContainsFunc(hook.texts, sqlReset.MatchString)

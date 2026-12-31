@@ -22,11 +22,19 @@ func TestMockedSubjectUnderTest(t *testing.T) {
 		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(got).toBeDefined(); expect(1).toBe(1)\n})\n",
 		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(Array.isArray(got)).toBe(true)\n  expect(got.ok).toBe(true)\n})\n",
+		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(\n    makeURL(1),\n    2)\n  await vi.runAllTimersAsync()\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "const spy = vi.spyOn(sync, 'fetchWithRetry')\nspy.mockResolvedValue({ ok: true })\n" + check,
 		imports + "describe('sync', () => {\nbeforeEach(() => {\n" + stubsRetry + "})\nafterEach(() => { vi.restoreAllMocks() })\n" + check + "})\n",
 	} {
 		assert.Len(t, patterntest.LinesOf(t, rule, "src/sync.test.ts", source), 1, source)
 	}
+}
+
+// An assertion on the result does not change it for the next one.
+func TestMockedSubjectUnderTest_TwoAssertions(t *testing.T) {
+	source := "import * as sync from '../src/sync'\nit('retries', async () => {\n" + stubsRetry +
+		"  const got = await sync.fetchWithRetry(url)\n  expect(got).toBeTruthy()\n  expect(got.ok).toBe(true)\n})\n"
+	assert.Len(t, patterntest.LinesOf(t, NewMockedSubjectUnderTestRule(), "src/sync.test.ts", source), 2)
 }
 
 func TestMockedSubjectUnderTest_StubbedDependency(t *testing.T) {

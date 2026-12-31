@@ -21,7 +21,7 @@ const (
 var (
 	typeAliasHead = regexp.MustCompile(`(?:^|[;{}\n]|\bexport\s|\bdeclare\s)\s*type\s+[\w$]+\s*(?:<[^;{}]*>)?\s*$`)
 	typeListHead  = regexp.MustCompile(`\bimplements\b[^;{}]*$|\binterface\b[^;{}]*\bextends\b[^;{}]*$`)
-	typeBodyHead  = regexp.MustCompile(`\b(?:class|interface)\b[^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*$`)
+	typeBodyHead  = regexp.MustCompile(`\b(?:class|interface)\b[^;{}()]*(?:\((?:[^;{}()]|\([^;{}()]*\))*\)[^;{}()]*)*$`)
 	classWord     = regexp.MustCompile(`\bclass\b`)
 	typedVariable = regexp.MustCompile(`\b(?:const|let|var)\s*$`)
 )

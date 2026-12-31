@@ -57,6 +57,7 @@ func TestTypeCode(t *testing.T) {
 		"export type { A, X }",
 		"class A extends Guard('jwt') { b: X }",
 		"class A extends mix(B, C) implements D { b: X }",
+		"class A extends mix(omit(B, ['c'])) { b: X }",
 	} {
 		assert.True(t, at(code), code)
 	}
@@ -93,6 +94,7 @@ func TestTypeCode(t *testing.T) {
 		"return <X />",
 		"export { X }",
 		"export { A, X }",
+		"const a = b as B || X",
 		"class A extends Guard('jwt') { b = { c: X } }",
 		"class A extends mix(B, X) { b: C }",
 		"@X",
