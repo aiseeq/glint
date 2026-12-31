@@ -479,8 +479,8 @@ func stmtWords(stmt *syntax.Stmt) (string, []string) {
 
 // movesImage reports a transfer of a docker image.
 func movesImage(call *shellcmd.Call) bool {
-	return (call.Name == "docker" || call.Name == "podman") && len(call.Args) > 0 &&
-		slices.Contains([]string{"save", "load", "push"}, call.Args[0])
+	words := dockerWords(call)
+	return len(words) > 0 && slices.Contains([]string{"save", "load", "push"}, words[0])
 }
 
 // find returns the script of the root a word names: by its path, next to the

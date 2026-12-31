@@ -258,3 +258,14 @@ flock -n 9 || exit 2
 		"lock_test.sh": "#!/bin/bash\nnpm run build\nflock -n 9 || exit 1\n",
 	}))
 }
+
+// The options of docker stand before its command.
+func TestLockRefusalAfterPushToAnotherHost(t *testing.T) {
+	for command, found := range map[string]bool{"docker push app": true, "docker -H remote push image": true, "docker -H push images": false} {
+		source := "#!/bin/bash\n" + command + "\nflock -n 9 || exit 1"
+		if found {
+			source += " # want"
+		}
+		shellWanted(t, lockRule, "deploy.sh", source+"\n")
+	}
+}

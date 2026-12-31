@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -261,20 +260,13 @@ func typeSpecifier(words []string) bool {
 // directory Next.js reads (see shadowedSrc).
 func nextRoute(ctx *core.FileContext) bool {
 	rel := filepath.ToSlash(ctx.RelPath)
-	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
-		data, err := os.ReadFile(filepath.Join(ctx.ProjectRoot, dir, "package.json"))
-		if err == nil {
-			var pkg struct {
-				Dependencies, DevDependencies map[string]any
-			}
-			route := strings.TrimPrefix(rel, dir+"/")
-			return nextServerRoute.MatchString(route) && !shadowedSrc(filepath.Join(ctx.ProjectRoot, dir), route) &&
-				json.Unmarshal(data, &pkg) == nil && (pkg.Dependencies["next"] != nil || pkg.DevDependencies["next"] != nil)
-		}
-		if dir == "." {
-			return false
-		}
+	data, dir, ok := patternkit.NearestPackage(ctx.ProjectRoot, rel)
+	var pkg struct {
+		Dependencies, DevDependencies map[string]any
 	}
+	route := strings.TrimPrefix(rel, dir+"/")
+	return ok && nextServerRoute.MatchString(route) && !shadowedSrc(filepath.Join(ctx.ProjectRoot, dir), route) &&
+		json.Unmarshal(data, &pkg) == nil && (pkg.Dependencies["next"] != nil || pkg.DevDependencies["next"] != nil)
 }
 
 // shadowedSrc tells whether the file at route, relative to the package

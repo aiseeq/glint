@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -132,7 +133,7 @@ func runsAsRoot(call *shellcmd.Call, calls []shellcmd.Call) bool {
 	if call.Name == "sudo" || call.Name == "su" || call.Name == "runuser" || call.Name == "ssh" {
 		return false
 	}
-	if (call.Name == "docker" || call.Name == "podman") && firstSubcommand(call.Args) == "exec" {
+	if _, command, ok := proc.DockerCommand(append([]string{call.Name}, call.Args...)); ok && len(command) > 0 && command[0] == "exec" {
 		return false
 	}
 	if call.Name == "kubectl" && hasSubcommand(call.Args, "exec") {

@@ -152,6 +152,8 @@ timeout 30m ssh host 'cd /app && bash deploy-blue-green.sh' # want
 timeout 600 bash -c 'go build ./... && ./run-tests.sh' # want
 timeout "$LIMIT" make test # want
 timeout 20m docker build . # want
+timeout 20m docker -H remote build . # want
+timeout 20m podman --log-level debug image build . # want
 timeout 5m npx playwright test # want
 # A script that checks a build may build itself: a long deadline tells a run.
 timeout 1200 ./check-build.sh # want
@@ -162,6 +164,7 @@ timeout "${LIMIT:-0}" npm run build
 timeout 10 curl -fsS https://example.com/health
 timeout 5 ssh host true
 timeout 10 docker ps
+timeout 10 docker -H build ps
 timeout 10 docker compose logs
 timeout 30 ./check-deploy.sh
 timeout 9m ./check-build.sh

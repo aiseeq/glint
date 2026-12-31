@@ -85,12 +85,19 @@ func readModule(ctx *core.FileContext, full string) (*core.FileContext, bool) {
 
 // sourceRoot is the src directory of the npm package the file belongs to.
 func sourceRoot(root, from string) (string, bool) {
-	for dir := path.Dir(from); ; dir = path.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(root, dir, "package.json")); err == nil {
-			return path.Join(dir, "src"), true
+	_, dir, ok := NearestPackage(root, from)
+	return path.Join(dir, "src"), ok
+}
+
+// NearestPackage reads the package.json that governs the file rel of the
+// project, the first one up from it, and returns its directory with it.
+func NearestPackage(root, rel string) (manifest []byte, dir string, ok bool) {
+	for dir = path.Dir(filepath.ToSlash(rel)); ; dir = path.Dir(dir) {
+		if data, err := os.ReadFile(filepath.Join(root, dir, "package.json")); err == nil {
+			return data, dir, true
 		}
 		if dir == "." || dir == "/" {
-			return "", false
+			return nil, "", false
 		}
 	}
 }

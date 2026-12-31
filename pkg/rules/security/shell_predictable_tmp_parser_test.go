@@ -39,3 +39,14 @@ ssh -t host "sudo mkdir -p /srv/backup && sudo mv /tmp/sync-a.conf /etc/nginx/a.
 `
 	assert.Equal(t, []int{5, 6, 7, 8, 9, 10, 22, 23, 24, 25, 26, 27, 28, 29}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
 }
+
+// A command docker runs in a container is not root on the host, whatever
+// options of docker stand before exec.
+func TestShellPredictableTmpInContainer(t *testing.T) {
+	script := `#!/bin/bash
+sudo docker -H remote exec box cat /tmp/x
+sudo podman --log-level debug exec box cat /tmp/x
+sudo docker -H exec cp /tmp/x box:/x
+`
+	assert.Equal(t, []int{4}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
+}

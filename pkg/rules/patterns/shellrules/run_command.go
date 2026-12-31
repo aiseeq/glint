@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
@@ -62,14 +63,7 @@ func runsWork(call *shellcmd.Call) bool {
 	if slices.ContainsFunc(args, func(a string) bool { return a == "--version" || a == "--help" || a == "-h" }) {
 		return false
 	}
-	first := func(skip ...string) string {
-		for _, a := range args {
-			if !strings.HasPrefix(a, "-") && !slices.Contains(skip, a) {
-				return a
-			}
-		}
-		return ""
-	}
+	first := func(skip ...string) string { return firstWord(args, skip...) }
 	switch call.Name {
 	case "graft":
 		task := first("run")
@@ -89,9 +83,36 @@ func runsWork(call *shellcmd.Call) bool {
 	case "make":
 		return slices.ContainsFunc(args, makeRun.MatchString)
 	case "docker", "podman", "docker-compose":
-		return first("compose", "buildx", "image") == "build" || slices.Contains(args, "buildx") && slices.Contains(args, "bake")
+		return buildsImage(call)
 	}
 	return isRunScript(path.Base(calledScript(call)))
+}
+
+// firstWord returns the first of the arguments that is neither an option nor
+// one of skip.
+func firstWord(args []string, skip ...string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && !slices.Contains(skip, a) {
+			return a
+		}
+	}
+	return ""
+}
+
+// buildsImage reports a docker, podman or docker-compose call that builds.
+func buildsImage(call *shellcmd.Call) bool {
+	words := dockerWords(call)
+	if words == nil {
+		words = call.Args
+	}
+	return firstWord(words, "compose", "buildx", "image") == "build" || slices.Contains(words, "buildx") && slices.Contains(words, "bake")
+}
+
+// dockerWords returns the command of a docker or podman call with its
+// arguments, without the options of docker before it; nil for any other call.
+func dockerWords(call *shellcmd.Call) []string {
+	_, words, _ := proc.DockerCommand(append([]string{call.Name}, call.Args...))
+	return words
 }
 
 // calledScript returns the path of the shell script a call runs, by its

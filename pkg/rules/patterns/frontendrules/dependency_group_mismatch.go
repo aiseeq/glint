@@ -2,7 +2,6 @@ package frontendrules
 
 import (
 	"encoding/json"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -149,16 +148,13 @@ func (r *DependencyGroupMismatchRule) testTools(ctx *core.FileContext) []*core.V
 // nearestManifest reads the package.json that governs the file, and returns its
 // directory with it.
 func nearestManifest(root, rel string) (npmManifest, string, bool) {
-	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
-		if data, err := os.ReadFile(filepath.Join(root, dir, "package.json")); err == nil {
-			var manifest npmManifest
-			err := json.Unmarshal(data, &manifest)
-			return manifest, dir, err == nil
-		}
-		if dir == "." || dir == "/" {
-			return npmManifest{}, "", false
-		}
+	data, dir, ok := patternkit.NearestPackage(root, rel)
+	if !ok {
+		return npmManifest{}, "", false
 	}
+	var manifest npmManifest
+	err := json.Unmarshal(data, &manifest)
+	return manifest, dir, err == nil
 }
 
 // runsFromNodeModules reports a package started by node, with no bundler: a
