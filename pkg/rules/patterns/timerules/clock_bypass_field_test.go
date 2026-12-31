@@ -150,10 +150,11 @@ type Plain struct {
 
 func (p *Plain) Touch() { p.at = time.Now() }
 
-type shifted struct{ base func() time.Time }
+type shifted struct{ now func() time.Time }
 
-func (c *shifted) Now() time.Time      { return c.base() }
-func (c *shifted) Drift() time.Duration { return time.Since(c.base()) }
+func (c *shifted) Now() time.Time      { return c.now() }
+func (c *shifted) Drift() time.Duration { return time.Since(c.now()) }
+func (c *shifted) Real() time.Time     { return time.Now() }
 `,
 	}))
 	require.NoError(t, err)

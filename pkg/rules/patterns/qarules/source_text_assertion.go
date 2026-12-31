@@ -264,7 +264,7 @@ func goPaths(exprs []ast.Expr, values map[string]ast.Expr, depth int) ([]string,
 // jsPath returns the literals a path is joined of; false when a part of it is
 // not known from the file.
 func jsPath(f patternkit.JsFlat, start, end, depth int) ([]string, bool) {
-	if depth > pathDepth || strings.Contains(f.Text[start:end], "${") {
+	if depth > pathDepth {
 		return nil, false
 	}
 	var parts []string

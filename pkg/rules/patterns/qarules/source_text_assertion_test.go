@@ -47,6 +47,7 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"\tdir := t.TempDir()\n\tsrc, _ := os.ReadFile(filepath.Join(dir, \"models.go\"))\n\tassert.Contains(t, string(src), \"type User struct\")",
 		"\tout := filepath.Join(t.TempDir(), \"out\")\n\tsrc, _ := os.ReadFile(out + \"/models.go\")\n\tassert.Contains(t, string(src), \"type User struct\")",
 		"\tdir := \"..\"\n\tdir = generate(t)\n\tsrc, _ := os.ReadFile(filepath.Join(dir, \"models.go\"))\n\tassert.Contains(t, string(src), \"type User struct\")",
+		"\tdir := t.TempDir()\n\tif local {\n\t\tdir = \"..\"\n\t}\n\tsrc, _ := os.ReadFile(filepath.Join(dir, \"models.go\"))\n\tassert.Contains(t, string(src), \"type User struct\")",
 		"\terr := handle(ctx, req)\n\trequire.ErrorIs(t, err, context.Canceled)",
 	} {
 		assert.Empty(t, sourceTextGo(t, body), body)
@@ -58,6 +59,7 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"it('a', () => {\n  const dir = mkdtempSync('gen')\n  const src = readFileSync(path.join(dir, 'client.ts'), 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync(path.join(outDir, 'src', 'client.ts'), 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync(`${dir}/client.ts`, 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const src = readFileSync(path.join(`${dir}`, 'client.ts'), 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('../api/gift.go', 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(`\"${label}\"`)\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(label)\n})\n",

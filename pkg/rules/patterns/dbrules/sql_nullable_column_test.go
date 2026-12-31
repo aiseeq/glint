@@ -67,6 +67,8 @@ func TestNotInNullableSubquery_NullKeptOut(t *testing.T) {
 		"SELECT id FROM tasks WHERE id = ALL (SELECT parent_id FROM tasks)",
 		"SELECT id FROM tasks WHERE id = ALL (SELECT parent_id FROM tasks) AND id NOT IN (1, 2)",
 		"SELECT id FROM tasks WHERE id IN (SELECT parent_id FROM tasks) AND id NOT IN (1, 2)",
+		"SELECT id FROM tasks WHERE id IN (SELECT parent_id FROM tasks) AND id NOT IN (SELECT id FROM owners)",
+		"SELECT id FROM tasks WHERE id = ALL (SELECT parent_id FROM tasks) AND id NOT IN (SELECT id FROM owners)",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT parent_id FROM tasks WHERE parent_id > 10)",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT parent_id FROM tasks WHERE parent_id IN (SELECT id FROM owners))",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT p.parent_id FROM tasks p JOIN owners o ON o.id = p.parent_id)",
