@@ -19,6 +19,9 @@ func TestMockedSubjectUnderTest(t *testing.T) {
 		imports + "beforeEach(() => {\n" + stubsRetry + "})\n" + check,
 		imports + "\n\nit('retries', async () => {\n" + stubsRetry + "  expect(await sync.fetchWithRetry(url)).toEqual({ ok: true })\n})\n",
 		"const sync = require('../src/sync')\n\n\njest.spyOn(sync, 'fetchWithRetry').mockImplementation(() => 1)\nit('retries', () => { expect(sync.fetchWithRetry(url)).toBe(1) })\n",
+		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(got.ok).toBe(true)\n})\n",
+		imports + "const spy = vi.spyOn(sync, 'fetchWithRetry')\nspy.mockResolvedValue({ ok: true })\n" + check,
+		imports + "describe('sync', () => {\nbeforeEach(() => {\n" + stubsRetry + "})\nafterEach(() => { vi.restoreAllMocks() })\n" + check + "})\n",
 	} {
 		assert.Len(t, patterntest.LinesOf(t, rule, "src/sync.test.ts", source), 1, source)
 	}
@@ -35,6 +38,10 @@ func TestMockedSubjectUnderTest_StubbedDependency(t *testing.T) {
 		imports + "vi.spyOn(sync, 'send').mockResolvedValue(1)\nit('runs', async () => { expect(await sync.fetchWithRetry(url)).toBe(1) })\n",
 		imports + "it('a', () => {\n" + stubsRetry + "})\nit('b', async () => { expect(await sync.fetchWithRetry(url)).toBe(1) })\n",
 		imports + "it('a', async () => {\n" + stubsRetry + "vi.restoreAllMocks()\nexpect(await sync.fetchWithRetry(url)).toBe(1) })\n",
+		imports + "describe('stubbed', () => {\nbeforeEach(() => {\n" + stubsRetry + "})\n})\nit('b', async () => { expect(await sync.fetchWithRetry(url)).toBe(1) })\n",
+		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await run(url)\n  expect(got).toBe(1)\n})\n",
+		imports + "const spy = vi.spyOn(sync, 'fetchWithRetry')\nother.mockResolvedValue(1)\nit('a', async () => { expect(await sync.fetchWithRetry(url)).toBe(1) })\n",
+		imports + "it('a', async () => {\nvi.spyOn(sync, 'fetchWithRetry').mockRejectedValueOnce(new Error('no'))\nawait expect(run(url)).rejects.toThrow()\nexpect(await sync.fetchWithRetry(url)).toBe(1)\n})\n",
 		"vi.spyOn(Date, 'now').mockReturnValue(5)\nit('a', () => { expect(Date.now()).toBe(5) })\n",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "src/sync.test.ts", source), source)

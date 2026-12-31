@@ -18,28 +18,35 @@ func init() {
 }
 
 var (
-	jsFixture  = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+[A-Za-z_$]|[\[{])`)
+	jsFixture  = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+([A-Za-z_$][\w$.]*)|[\[{])`)
 	jsTestCall = regexp.MustCompile(`(?:^|[^\w$.])(?:it|test)((?:\s*\.\s*(?:only|skip|concurrent|each|fails))*)\s*(\()`)
 	jsTestHook = regexp.MustCompile(`\b(?:beforeEach|afterEach|beforeAll|afterAll)\s*(\()`)
-	jsMutators = `add|push|pop|shift|unshift|splice|set|delete|insert|append|remove|enqueue|dequeue|sort|reverse|fill|clear|reset`
+	// jsInOrder is a suite that says its tests run one after another.
+	jsInOrder    = regexp.MustCompile(`\bmode\s*:\s*['"]serial['"]|\b(?:describe|test)\s*\.\s*(?:serial|sequential)\b`)
+	jsCollection = regexp.MustCompile(`^(?:Map|Set|WeakMap|WeakSet|Array|\w+Array|URLSearchParams|Headers|FormData)$`)
+	jsMutators   = `add|push|pop|shift|unshift|splice|set|delete|insert|append|remove|enqueue|dequeue|sort|reverse|fill|clear|reset`
 )
 
 // checkSharedFixture reports a fixture that a test changes while another test
-// asserts on it. A hook that touches the fixture sets it up again.
+// asserts on it. A hook that touches the fixture, or what the fixture is made
+// of, sets it up again. A method of a class may be named add and change nothing:
+// there the call has to stand alone, the test may not look for it in a mock, and
+// the other test has to read the state.
 func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var out []*core.Violation
-	var tests, hooks []patternkit.JsSpanRange
+	var tests []patternkit.JsSpanRange
+	var hooks []testHook
 	for _, m := range jsTestCall.FindAllStringSubmatchIndex(f.Code, -1) {
 		if span, ok := callSpan(f, m[4]); ok {
 			tests = append(tests, span)
 		}
 	}
-	if len(tests) < 2 {
+	if len(tests) < 2 || jsInOrder.MatchString(f.Text) {
 		return nil
 	}
 	for _, m := range jsTestHook.FindAllStringSubmatchIndex(f.Code, -1) {
 		if span, ok := callSpan(f, m[2]); ok {
-			hooks = append(hooks, span)
+			hooks = append(hooks, newTestHook(f, m[0], span))
 		}
 	}
 	for _, m := range jsFixture.FindAllStringSubmatchIndex(f.Code, -1) {
@@ -49,12 +56,26 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 		}
 		name := f.Code[m[2]:m[3]]
 		quoted := regexp.QuoteMeta(name)
-		used := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:[^\w$:]|$)`)
-		if slices.ContainsFunc(hooks, func(hook patternkit.JsSpanRange) bool { return hookTouches(f, hook, used) }) {
+		used := regexp.MustCompile(`(?:^|[^\w$.]|\.\.\.)` + quoted + `(?:[^\w$:]|$)`)
+		touched := []*regexp.Regexp{used}
+		collection := m[4] < 0 || jsCollection.MatchString(f.Code[m[4]:m[5]])
+		if m[4] >= 0 {
+			for _, part := range jsImportedName.FindAllString(f.Code[m[5]:f.ExpressionEnd(m[5], len(f.Code))], -1) {
+				touched = append(touched, regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(part)+`(?:[^\w$:]|$)`))
+			}
+		}
+		if slices.ContainsFunc(hooks, func(hook testHook) bool { return hook.reaches(m[0], scope) && hook.touches(touched) }) {
 			continue
 		}
 		declared := regexp.MustCompile(`\b(?:const|let|var)\s+` + quoted + `\b`)
 		changed := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*(?:` + jsMutators + `)\s*\(|(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--))`)
+		assigned := `(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--)`
+		reads := used
+		if !collection {
+			changed = regexp.MustCompile(`(?:(?:^|[;{}\n]|=>)\s*(?:await\s+|void\s+)?` + quoted + `\s*\.\s*(?:` + jsMutators + `)\s*\(|(?:^|[^\w$.])` + quoted + assigned + `)`)
+			reads = regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*[\w$]+\s*(?:\(\s*\)|[^\w$\s(]|$)|\s*[^\w$:.\s]|$)`)
+		}
+		sets := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `((?:\s*\.\s*[\w$]+)+)\s*=[^=>]`)
 		restored := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*length\s*=\s*0|\s*=[^=>])`)
 		changer, reader := -1, -1
 		for i, test := range tests {
@@ -62,13 +83,13 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			if test.Start < scope.Start || test.End > scope.End || !used.MatchString(body) || declared.MatchString(body) {
 				continue
 			}
-			if restored.MatchString(body) {
+			if restored.MatchString(body) || setsTwice(sets, body) {
 				changer = -1
 				break
 			}
-			if changer < 0 && changed.MatchString(body) {
+			if changer < 0 && changed.MatchString(body) && (collection || !strings.Contains(body, "toHaveBeenCalled")) {
 				changer = i
-			} else if reader < 0 && assertsOn(f, test, used) {
+			} else if reader < 0 && !sets.MatchString(body) && assertsOn(f, test, reads) {
 				reader = i
 			}
 		}
@@ -80,6 +101,19 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			"Create "+name+" in beforeEach or inside each test")
 	}
 	return out
+}
+
+// setsTwice reports a test that puts a property back: it gives the same one a
+// value twice.
+func setsTwice(sets *regexp.Regexp, body string) bool {
+	seen := make(map[string]bool)
+	for _, m := range sets.FindAllStringSubmatch(body, -1) {
+		if seen[m[1]] {
+			return true
+		}
+		seen[m[1]] = true
+	}
+	return false
 }
 
 // callSpan returns the arguments of a call; those of it.each(table)(name, fn)
@@ -115,27 +149,44 @@ var (
 	jsPlainCall    = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\(`)
 )
 
-// hookTouches reports a hook that uses the fixture, itself or in a function of
-// the file it calls.
-func hookTouches(f patternkit.JsFlat, hook patternkit.JsSpanRange, used *regexp.Regexp) bool {
-	body := f.Code[hook.Start:hook.End]
-	if used.MatchString(body) {
-		return true
+// testHook is a beforeEach or its kin.
+type testHook struct {
+	suite  patternkit.JsSpanRange // the describe it stands in, or the file
+	bodies []string               // its code and that of the functions it calls
+}
+
+func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) testHook {
+	hook := testHook{suite: patternkit.JsSpanRange{End: len(f.Code)}, bodies: []string{f.Code[span.Start:span.End]}}
+	if brace := f.EnclosingBrace(pos); brace >= 0 {
+		if end, ok := f.Closing(brace); ok {
+			hook.suite = patternkit.JsSpanRange{Start: brace, End: end}
+		}
 	}
-	called := []string{strings.TrimSpace(body)} // beforeEach(resetCart)
-	for _, m := range jsPlainCall.FindAllStringSubmatch(body, -1) {
+	called := []string{strings.TrimSpace(hook.bodies[0])} // beforeEach(resetCart)
+	for _, m := range jsPlainCall.FindAllStringSubmatch(hook.bodies[0], -1) {
 		called = append(called, m[1])
 	}
-	for _, brace := range patternkit.NewJsBrackets(f.Code).Braces() {
-		fn, ok := f.FunctionAtBrace(brace.Open)
-		if !ok || fn.Name == "" || !slices.Contains(called, fn.Name) {
+	for _, name := range called {
+		if !patternkit.JsIdentifier.MatchString(name) {
 			continue
 		}
-		if end, ok := f.Closing(brace.Open); ok && used.MatchString(f.Code[brace.Open:end]) {
-			return true
+		if body, ok := functionText(f, name); ok {
+			hook.bodies = append(hook.bodies, body)
 		}
 	}
-	return false
+	return hook
+}
+
+// reaches reports a hook that runs for the tests which see a fixture declared
+// at pos.
+func (h testHook) reaches(pos int, scope patternkit.JsSpanRange) bool {
+	return h.suite.Start <= pos && pos < h.suite.End || scope.Start <= h.suite.Start && h.suite.End <= scope.End
+}
+
+func (h testHook) touches(names []*regexp.Regexp) bool {
+	return slices.ContainsFunc(h.bodies, func(body string) bool {
+		return slices.ContainsFunc(names, func(name *regexp.Regexp) bool { return name.MatchString(body) })
+	})
 }
 
 // assertsOn reports a test with an expect over the fixture.

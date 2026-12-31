@@ -48,7 +48,7 @@ var (
 	jsImportedPackage = regexp.MustCompile(`(?m)^[ \t]*(?:import|export)\s*(?:([\w$*{},\s]*?)\s*from\s*)?['"]([^'"./\n][^'"\n]*)['"]|\brequire\s*\(\s*['"]([^'"./\n][^'"\n]*)['"]\s*\)`)
 	jsImportedName    = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 	nodeStartScript   = regexp.MustCompile(`^(?:[A-Z_]+=\S+\s+)*(?:node|tsx|ts-node|bun)\b`)
-	toolingPath       = regexp.MustCompile(`(?:^|/)(?:scripts?|tools?|tests?|__tests__|__mocks__|mocks|bench(?:marks?)?|examples?|docs|config|\.[^/]+)/|\.config\.[cm]?[jt]s$|\.(?:stories|bench|d)\.[jt]sx?$|(?:^|/)(?:[Gg]ulpfile|[Gg]runtfile|\.[^/]*rc)\.`)
+	toolingPath       = regexp.MustCompile(`(?:^|/)(?:scripts?|tools?|tests?|__tests__|__mocks__|mocks|bench(?:marks?)?|examples?|(?:__)?fixtures(?:__)?|testing|test-?(?:utils?|helpers?|support|setup)|\.[^/]+)/|^(?:config|docs|prisma)/|^(?:build|release|deploy)\.[cm]?[jt]s$|(?:^|/)(?:[\w-]+[.-])?(?:[sS]etup-?[tT]ests?|(?:jest|vitest|test)[.-]setup|test-?(?:utils?|helpers?))\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$|\.(?:stories|bench|d)\.[jt]sx?$|(?:^|/)(?:[Gg]ulpfile|[Gg]runtfile|\.[^/]*rc)\.`)
 	serverPackages    = []string{"fastify", "express", "koa", "hono", "@hono/node-server", "@nestjs/core", "@hapi/hapi", "restify", "polka", "apollo-server", "@apollo/server"}
 	bundlerPackages   = []string{"vite", "webpack", "next", "nuxt", "esbuild", "rollup", "parcel", "tsup", "tsdown", "rolldown", "turbopack", "react-scripts", "@angular/cli", "@sveltejs/kit", "astro", "@vercel/ncc", "@rspack/core", "@rsbuild/core", "electron-vite", "@remix-run/dev", "bun-types", "@types/bun", "wrangler", "expo", "react-native", "gatsby", "snowpack", "unbuild", "microbundle"}
 )
@@ -63,7 +63,7 @@ type npmManifest struct {
 // install leaves out.
 func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	rel := filepath.ToSlash(ctx.RelPath)
-	if !productionFrontendFile(ctx) || ctx.IsGenerated() || toolingPath.MatchString(rel) {
+	if !productionFrontendFile(ctx) || ctx.IsGenerated() {
 		return nil
 	}
 	f := patternkit.NewJSFlat(ctx)
@@ -71,8 +71,8 @@ func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core
 	if len(imports) == 0 {
 		return nil
 	}
-	manifest, ok := nearestManifest(ctx.ProjectRoot, rel)
-	if !ok || !manifest.runsFromNodeModules() {
+	manifest, dir, ok := nearestManifest(ctx.ProjectRoot, rel)
+	if !ok || toolingPath.MatchString(strings.TrimPrefix(rel, dir+"/")) || !manifest.runsFromNodeModules() {
 		return nil
 	}
 	var violations []*core.Violation
@@ -91,7 +91,7 @@ func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core
 			module = f.Text[m[6]:m[7]]
 		}
 		name := npmPackage(module)
-		if !manifest.onlyDev(name) || clause != "" && (typeOnlyClause(clause) || usedAsTypes(f.Code[m[1]:], clause)) {
+		if !manifest.onlyDev(name) || clause != "" && (typeOnlyClause(clause) || ctx.IsTypeScriptFile() && usedAsTypes(f.Code[m[1]:], clause)) || insideTry(f, at) {
 			continue
 		}
 		violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(at),
@@ -101,15 +101,17 @@ func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core
 	return violations
 }
 
-// nearestManifest reads the package.json that governs the file.
-func nearestManifest(root, rel string) (npmManifest, bool) {
+// nearestManifest reads the package.json that governs the file, and returns its
+// directory with it.
+func nearestManifest(root, rel string) (npmManifest, string, bool) {
 	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
 		if data, err := os.ReadFile(filepath.Join(root, dir, "package.json")); err == nil {
 			var manifest npmManifest
-			return manifest, json.Unmarshal(data, &manifest) == nil
+			err := json.Unmarshal(data, &manifest)
+			return manifest, dir, err == nil
 		}
 		if dir == "." || dir == "/" {
-			return npmManifest{}, false
+			return npmManifest{}, "", false
 		}
 	}
 }
@@ -139,6 +141,23 @@ func npmPackage(module string) string {
 	return parts[0]
 }
 
+var (
+	// beforeType and afterType are what stands around a name used as a type.
+	beforeType = regexp.MustCompile(`(?:[\w$)\]?]\s*:\s*|\b(?:as|satisfies|extends|implements|keyof|readonly)\s+|[\w$]\s*<\s*|[\w$]\s*<[^<>(){};=]*[,<]\s*|[|&]\s*|\btype\s+[\w$]+\s*(?:<[^=;]*>\s*)?=\s*|(?:[\w$)]\s*:|<|\btype\s+[\w$]+\s*=)\s*typeof\s+|\bis\s+)$`)
+	afterType  = regexp.MustCompile(`^(?:\s*[,;)=|&>\[\]{}\n<]|\.[A-Z]|\s+(?:extends|is|in)\b|\s*$)`)
+)
+
+// insideTry reports a place in a try block: a package that is not there is
+// expected.
+func insideTry(f patternkit.JsFlat, pos int) bool {
+	brace := f.EnclosingBrace(pos)
+	if brace < 0 {
+		return false
+	}
+	head, _ := f.Header(brace)
+	return head == "try"
+}
+
 // usedAsTypes reports an import whose names stand only where a type does:
 // the compiler drops it.
 func usedAsTypes(code, clause string) bool {
@@ -147,13 +166,16 @@ func usedAsTypes(code, clause string) bool {
 		if name == "as" || name == "type" {
 			continue
 		}
-		quoted := regexp.QuoteMeta(name)
-		all := regexp.MustCompile(`(?:^|[^\w$.])`+quoted+`(?:[^\w$]|$)`).FindAllStringIndex(code, -1)
-		types := regexp.MustCompile(`(?:[\w$)\]?]\s*:\s*|\bas\s+|[\w$]<\s*|[|&]\s*|\b(?:extends|implements)\s+)`+quoted+`(?:\s*[,;)=|&>\[\]{}\n<]|\.[A-Z]|$)`).FindAllStringIndex(code, -1)
-		if len(types) < len(all) {
-			return false
+		for at := range nameOffsets(code, name) {
+			if at > 0 && code[at-1] == '.' {
+				continue
+			}
+			end := at + len(name)
+			if !beforeType.MatchString(code[max(0, at-120):at]) || !afterType.MatchString(code[end:min(len(code), end+20)]) {
+				return false
+			}
+			used = true
 		}
-		used = used || len(all) > 0
 	}
 	return used
 }

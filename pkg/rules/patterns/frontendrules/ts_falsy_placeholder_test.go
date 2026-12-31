@@ -17,6 +17,7 @@ func TestFalsyFallbackHidesZero(t *testing.T) {
 		"cells.push(row.total || '—')",
 		"return <td>{row.total || '-'}</td>",
 		"return <td>{row.share ? `${row.share}%` : \"N/A\"}</td>",
+		"const show = (totalTime: number) => totalTime ? totalTime.toFixed(0) : '—'",
 		"const text = row.total\n  ? format(row.total)\n  : '–'",
 	} {
 		assert.Equal(t, []string{"src/table.tsx:2"}, patterntest.LinesOf(t, rule, "src/table.tsx", totalsRow+code+"\n"), code)
@@ -41,6 +42,9 @@ func TestFalsyFallbackHidesZero_MissingOnly(t *testing.T) {
 		"function show(row: Row) { if (row.total === 0) return '0'; return row.total || '—' }",
 		"function show(row: Row) { if (!row.total) { return zero }\n return row.total ? row.total.toFixed(2) : '—' }",
 		"// row.total || '—'",
+		"cells.push(row.total ? (row.share / row.total).toFixed(2) : '—')",
+		"cells.push(row.total ? new Date(row.total).toISOString() : '—')",
+		"const show = (startTime: number, lastSeen: number) => [startTime ? startTime.toFixed(0) : '—', lastSeen || '—']",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "src/table.tsx", totalsRow+code+"\n"), code)
 	}

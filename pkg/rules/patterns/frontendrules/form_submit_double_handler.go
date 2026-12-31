@@ -23,7 +23,8 @@ func init() {
 //
 // One press runs the click handler and then submits the form: two requests.
 // Enter in a field presses the same button. A click handler that prevents the
-// default does not submit, and one that does something else is fine.
+// default does not submit, and one that does something else is fine, also
+// through the same function: dispatch({ type: 'touch' }).
 type FormSubmitDoubleHandlerRule struct {
 	*rules.BaseRule
 }
@@ -44,8 +45,11 @@ var (
 	jsxFormSubmit   = regexp.MustCompile(`\bonSubmit\s*=\s*\{`)
 	jsxButtonClick  = regexp.MustCompile(`\bonClick\s*=\s*\{`)
 	jsxButtonName   = regexp.MustCompile(`^<(button|\w*Button)\b`)
+	jsxOtherForm    = regexp.MustCompile(`\sform\s*=`)
 	jsxButtonType   = regexp.MustCompile(`\btype\s*=\s*\{?\s*['"](\w+)['"]`)
 	jsCalledName    = regexp.MustCompile(`(?:^|[^\w$.])((?:[A-Za-z_$][\w$]*\s*\??\.\s*)*[A-Za-z_$][\w$]*)\s*(?:\?\.\s*)?\(`)
+	jsHandlerEvent  = regexp.MustCompile(`^(?:async\b\s*)?\(?\s*([A-Za-z_$][\w$]*)[^()]*\)?\s*=>`)
+	jsLiteralValue  = regexp.MustCompile("'[^'\n]*'|\"[^\"\n]*\"|`[^`]*`" + `|\b(?:\d[\w.]*|true|false|null)\b`)
 	jsStateSetter   = regexp.MustCompile(`^set[A-Z]`)
 	jsNotAnAction   = []string{"if", "for", "while", "switch", "catch", "return", "function", "async", "void", "await", "Number", "String", "Boolean", "parseInt", "parseFloat"}
 	jsHandlerIsName = regexp.MustCompile(`^[A-Za-z_$][\w$.]*$`)
@@ -80,11 +84,11 @@ func (r *FormSubmitDoubleHandlerRule) AnalyzeFile(ctx *core.FileContext) []*core
 			}
 			brace := from + click[1] - 1
 			for _, action := range handlerActions(f, brace) {
-				if !slices.Contains(submitted, action) || preventsDefault(f, brace, action) {
+				if !slices.ContainsFunc(submitted, action.same) || preventsDefault(f, brace, action) {
 					continue
 				}
 				violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(from+click[0]),
-					"The button submits the form, whose onSubmit calls "+action+" too — one press runs it twice",
+					"The button submits the form, whose onSubmit calls "+action.name+" too — one press runs it twice",
 					"Leave the action to onSubmit of the form and drop onClick")
 				break
 			}
@@ -97,7 +101,7 @@ func (r *FormSubmitDoubleHandlerRule) AnalyzeFile(ctx *core.FileContext) []*core
 // default, a component has to say so.
 func submitsForm(tag string) bool {
 	name := jsxButtonName.FindStringSubmatch(tag)
-	if name == nil {
+	if name == nil || jsxOtherForm.MatchString(tag) {
 		return false
 	}
 	kind := jsxButtonType.FindStringSubmatch(tag)
@@ -107,49 +111,108 @@ func submitsForm(tag string) bool {
 	return kind[1] == "submit"
 }
 
+// handlerAction is a call an event handler makes.
+type handlerAction struct {
+	name string
+	// literals are the constants among the arguments: they tell apart the
+	// actions of one function.
+	literals string
+	event    bool // the function gets the event
+}
+
+func (a handlerAction) same(b handlerAction) bool {
+	return a.name == b.name && a.literals == b.literals
+}
+
 // handlerActions returns the functions a handler attribute calls, or the one it
 // names. State setters are not actions: setting a state twice changes nothing.
-func handlerActions(f patternkit.JsFlat, brace int) []string {
+// A handler that a call returns, onSubmit={form.wrap(save)}, is not read: it gets
+// the event and may prevent the default, as those of form libraries do.
+func handlerActions(f patternkit.JsFlat, brace int) []handlerAction {
 	end, ok := f.Closing(brace)
 	if !ok {
 		return nil
 	}
 	code := strings.TrimSpace(f.Code[brace+1 : end])
 	if jsHandlerIsName.MatchString(code) {
-		return []string{code}
+		return []handlerAction{{name: code, event: true}}
 	}
-	var actions []string
-	for _, m := range jsCalledName.FindAllStringSubmatch(code, -1) {
-		name := strings.ReplaceAll(patternkit.JsCompact(m[1]), "?.", ".")
+	if !strings.Contains(code, "=>") && !strings.HasPrefix(code, "function") {
+		return nil
+	}
+	var event *regexp.Regexp
+	if m := jsHandlerEvent.FindStringSubmatch(code); m != nil && m[1] != "async" {
+		event = regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(m[1]) + `(?:[^\w$]|$)`)
+	}
+	var actions []handlerAction
+	for _, m := range jsCalledName.FindAllStringSubmatchIndex(f.Code[brace+1:end], -1) {
+		name := strings.ReplaceAll(patternkit.JsCompact(f.Code[brace+1+m[2]:brace+1+m[3]]), "?.", ".")
 		last := name[strings.LastIndexByte(name, '.')+1:]
 		if slices.Contains(jsNotAnAction, last) || last == "preventDefault" || last == "stopPropagation" || jsStateSetter.MatchString(last) || strings.HasPrefix(name, "console.") {
 			continue
 		}
-		actions = append(actions, name)
+		open := brace + m[1]
+		closing, ok := f.Closing(open)
+		if !ok {
+			continue
+		}
+		actions = append(actions, handlerAction{
+			name:     name,
+			literals: strings.Join(jsLiteralValue.FindAllString(f.Text[open+1:closing], -1), ","),
+			event:    event != nil && event.MatchString(f.Code[open+1:closing]),
+		})
 	}
 	return actions
 }
 
 // preventsDefault reports a click that does not submit the form: its handler
-// says so, or the function both handlers name does, or that function is defined
-// elsewhere and gets the event.
-func preventsDefault(f patternkit.JsFlat, brace int, action string) bool {
+// says so, or the function both handlers call does, or that function is not
+// seen here and gets the event.
+func preventsDefault(f patternkit.JsFlat, brace int, action handlerAction) bool {
 	end, ok := f.Closing(brace)
-	if !ok {
+	if !ok || strings.Contains(f.Code[brace:end], "preventDefault") {
 		return true
 	}
-	handler := strings.TrimSpace(f.Code[brace+1 : end])
-	if strings.Contains(handler, "preventDefault") {
-		return true
+	for _, other := range handlerActions(f, brace) { // stop(e); save()
+		if definition, _ := functionText(f, other.name); other.event && strings.Contains(definition, "preventDefault") {
+			return true
+		}
 	}
-	definition := regexp.MustCompile(`(?:\bfunction\s+|\b(?:const|let|var)\s+)` + regexp.QuoteMeta(action) + `\b`).FindStringIndex(f.Code)
-	if definition == nil {
-		return jsHandlerIsName.MatchString(handler)
+	definition, known := functionText(f, action.name)
+	return strings.Contains(definition, "preventDefault") || !known && action.event
+}
+
+// functionText returns the code of a function of the file; false when the name
+// is not defined here as one: a property, or what a call gives, useSave().
+func functionText(f patternkit.JsFlat, name string) (string, bool) {
+	for at := range nameOffsets(f.Code, name) {
+		open := strings.IndexByte(f.Code[at:], '(')
+		if open < 0 || !strings.HasSuffix(strings.TrimRight(f.Code[max(0, at-20):at], " \t\r\n"), "function") {
+			continue
+		}
+		if body, ok := jsParametersBody(f, at+open); ok {
+			return f.Code[body.Start:body.End], true
+		}
+		return "", false
 	}
-	open := strings.IndexByte(f.Code[definition[1]:], '{')
-	if open < 0 {
-		return false
+	for at := range variableOffsets(f.Code, name) {
+		start, ok := jsAssignedValue(f.Code, at+len(name))
+		if !ok {
+			continue
+		}
+		value := f.Code[start:f.ExpressionEnd(start, len(f.Code))]
+		return value, strings.Contains(value, "=>") || strings.Contains(value, "function")
 	}
-	bodyEnd, ok := f.Closing(definition[1] + open)
-	return ok && strings.Contains(f.Code[definition[1]:bodyEnd], "preventDefault")
+	return "", false
+}
+
+// jsAssignedValue returns where the value of a declaration starts, past the
+// name that ends at pos and its type; false for one without a value.
+func jsAssignedValue(code string, pos int) (int, bool) {
+	size := strings.IndexAny(code[pos:], "=;\n")
+	if size < 0 || code[pos+size] != '=' {
+		return 0, false
+	}
+	start := pos + size + 1
+	return start + len(code[start:]) - len(strings.TrimLeft(code[start:], " \t\r\n")), true
 }

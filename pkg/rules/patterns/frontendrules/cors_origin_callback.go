@@ -39,6 +39,8 @@ func NewCORSOriginCallbackThrowsRule() *CORSOriginCallbackThrowsRule {
 	)}
 }
 
+var jsAboutCORS = regexp.MustCompile(`(?i)cors`)
+
 var jsOriginParameters = regexp.MustCompile(`\(\s*(?:origin|requestOrigin|reqOrigin)\s*(?::[^,)]*)?,\s*([A-Za-z_$][\w$]*)`)
 
 // AnalyzeFile reports the errors of a file's origin callbacks.
@@ -57,6 +59,9 @@ func (r *CORSOriginCallbackThrowsRule) AnalyzeFile(ctx *core.FileContext) []*cor
 		code := f.Code[body.Start:body.End]
 		if !regexp.MustCompile(`(?:^|[^\w$.])` + callback + `\s*\(`).MatchString(code) {
 			continue // the second parameter is not a callback
+		}
+		if !jsAboutCORS.Match(ctx.Content) && !regexp.MustCompile(`(?:^|[^\w$.])`+callback+`\s*\(\s*null\s*,\s*(?:true|false)\b`).MatchString(code) {
+			continue // an origin of something else
 		}
 		refusals := regexp.MustCompile(`(?:^|[^\w$.])`+callback+`\s*\(\s*(?:new\s+)?[\w$.]*(?:Error|Exception)\s*\(`).FindAllStringIndex(code, -1)
 		for _, refusal := range append(refusals, jsThrow.FindAllStringIndex(code, -1)...) {

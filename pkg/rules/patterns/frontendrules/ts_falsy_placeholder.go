@@ -29,7 +29,8 @@ var (
 	// operator there makes the value a part of another expression.
 	valueStart = regexp.MustCompile(`(?:^|[(,{\[:;?]|=>|[^=!<>]=|\breturn|&&|\|\|)\s*$`)
 	// neverZero are numbers that have no zero: identifiers, moments, positions.
-	neverZero     = regexp.MustCompile(`(?:^id|I[dD]|At|Ts|[tT]imestamp|^(?:ts|year|month|day|port|page|line|version)|Year|Month|Day|Port)$`)
+	neverZero     = regexp.MustCompile(`(?:^id|I[dD]|At|Ts|[tT]imestamp|^(?:ts|year|month|day|port|page|line|version|pid|rank|number)|Year|Month|Day|Port|Pid|PID|Rank|Number|[dD]ate|[dD]eadline|[eE]xpires|[eE]xpiry|[sS]een|(?:[sS]tart|[eE]nd|[bB]egin|[fF]inish|[oO]pen|[cC]lose|[cC]reate|[uU]pdate|[eE]vent|[dD]ue|[eE]xpir\w*|[lL]ast\w*)Time)$`)
+	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
 
@@ -48,7 +49,12 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 			shown := ""
 			if len(m) > 4 {
 				shown = f.Code[m[4]:m[5]]
-				if !regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(value) + `(?:[^\w$]|$)`).MatchString(shown) {
+				quoted := regexp.QuoteMeta(value)
+				if !regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:[^\w$]|$)`).MatchString(shown) {
+					continue
+				}
+				// A share of zero does not exist, and a moment is not a quantity.
+				if regexp.MustCompile(`[/%]\s*\(?\s*` + quoted + `(?:[^\w$]|$)|\bDate\s*\(\s*` + quoted + `(?:[^\w$]|$)`).MatchString(shown) {
 					continue
 				}
 			}
@@ -67,9 +73,12 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 // branch formats with toFixed while the file has no decimal type: a decimal
 // object is truthy at zero.
 func numberValue(f patternkit.JsFlat, value, name, shown string) bool {
-	declared := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(name) + `\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	number := false
-	for _, m := range declared.FindAllStringSubmatch(f.Code, -1) {
+	for at := range nameOffsets(f.Code, name) {
+		m := declaredType.FindStringSubmatch(f.Code[at+len(name) : min(len(f.Code), at+len(name)+200)])
+		if m == nil || at > 0 && f.Code[at-1] == '.' {
+			continue
+		}
 		numeric := false
 		for part := range strings.SplitSeq(m[1], "|") {
 			switch part = strings.TrimSpace(part); {

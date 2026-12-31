@@ -38,6 +38,7 @@ func TestCORSOriginCallbackThrows_Refusal(t *testing.T) {
 		"function move(origin, target) { if (!target) throw new Error('no target'); return origin }",
 		"app.use(cors({ origin: (origin, c) => allowed.has(origin) ? origin : null }))",
 		"// origin: (origin, cb) => cb(new Error('no'))",
+		"function load(origin, cb) { fetch(origin).then((r) => cb(null, r), () => cb(new Error('no'))) }",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "src/server.ts", source+"\n"), source)
 	}

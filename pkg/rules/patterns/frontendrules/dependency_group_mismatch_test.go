@@ -41,6 +41,8 @@ func TestDependencyGroupMismatch(t *testing.T) {
 		"import '@acme/log/register'\n",
 		"const log = require('pino')()\n",
 		"export { logger } from 'pino'\n",
+		"import { levels } from 'pino'; const a = ok ? levels : null; const b = { levels }\n",
+		"import { Logger } from 'pino'; export const make = (log: Logger) => new Logger(log)\n",
 		"import pino, { type Logger } from 'pino'; const log: Logger = pino()\n",
 	} {
 		assert.Equal(t, []string{"src/server.ts:1"}, groupFindings(t, "src/server.ts", serverManifest, source), source)
@@ -54,6 +56,9 @@ func TestDependencyGroupMismatch_NotNeededAtRunTime(t *testing.T) {
 		"import type { Logger } from 'pino'\n",
 		"import { type Logger } from 'pino'\n",
 		"import { Logger } from 'pino'\nexport function run(log: Logger) {}\n",
+		"import { Logger } from 'pino'\nexport type Log = Logger | null\nconst m = new Map<string, Logger>()\nconst x = y as Logger\nfunction is(v: unknown): v is Logger { return true }\n",
+		"import pino from 'pino'\nlet log: typeof pino\n",
+		"let pino\ntry { pino = require('pino') } catch { pino = null }\n",
 		"import fastify from 'fastify'\n",
 		"import pino from './pino'\n",
 		"import fs from 'node:fs'\n",
@@ -63,9 +68,10 @@ func TestDependencyGroupMismatch_NotNeededAtRunTime(t *testing.T) {
 		assert.Empty(t, groupFindings(t, "src/server.ts", serverManifest, source), source)
 	}
 	source := "import pino from 'pino'\n"
-	for _, file := range []string{"src/server.test.ts", "scripts/seed.ts", "vitest.config.ts", "e2e/login.ts"} {
+	for _, file := range []string{"src/server.test.ts", "scripts/seed.ts", "vitest.config.ts", "e2e/login.ts", "jest.setup.js", "src/setupTests.ts", "src/test-utils/render.ts", "src/testing/db.ts", "src/__fixtures__/log.ts", "config/paths.js", "prisma/seed.ts", "build.js"} {
 		assert.Empty(t, groupFindings(t, file, serverManifest, source), file)
 	}
+	assert.Len(t, groupFindings(t, "src/config/log.ts", serverManifest, source), 1, "config inside src is the product")
 	for _, manifest := range []string{
 		`{ "dependencies": { "fastify": "5", "pino": "9" }, "devDependencies": { "pino": "9" } }`,
 		`{ "dependencies": { "fastify": "5" }, "peerDependencies": { "pino": "9" }, "devDependencies": { "pino": "9" } }`,

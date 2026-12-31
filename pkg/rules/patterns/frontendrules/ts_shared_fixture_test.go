@@ -26,6 +26,9 @@ func TestSharedMutableTestFixture(t *testing.T) {
 		"\n\nconst cart: Item[] = []\n" + "it('adds', () => { cart.push(sku) })\ntest('empty', () => { expect(cart).toHaveLength(0) })\n",
 		"\n\nconst cart = { size: 0 }\ntest('sets', () => { cart.size = 2 })\n" + emptyCart,
 		"\ndescribe.each(kinds)('cart %s', function (kind) {\n  const cart = new Cart(kind)\n" + emptyCart + "  it.each([1, 2])('adds %d', (n) => { cart.add(n) })\n})\n",
+		"describe('fresh', () => { const cart = new Cart(); beforeEach(() => { cart.clear() }) })\ndescribe('shared', () => {\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
+		"\n\nconst seen = new Set<string>()\nit('adds', () => { seen.add('a') })\nit('empty', () => { expect([...seen]).toEqual([]) })\n",
+		"\n\nconst opts = { a: 1, b: 1 }\nit('sets', () => { opts.a = 5; opts.b = 5; run(opts) })\nit('keeps', () => { expect(opts.a).toBe(1) })\n",
 	} {
 		assert.Equal(t, []string{"src/cart.test.ts:3"}, sharedFixtureFindings(t, source), source)
 	}
@@ -44,6 +47,14 @@ func TestSharedMutableTestFixture_FreshOrUnchanged(t *testing.T) {
 		declared + addsToCart + "})\ndescribe('fresh', () => {\n  const cart = new Cart()\n" + emptyCart + "})\n",
 		declared + addsToCart + "  it('own', () => { const cart = new Cart(); expect(cart.size).toBe(0) })\n})\n",
 		declared + addsToCart + "  it('again', () => { cart.reset(); expect(cart.size).toBe(0) })\n})\n",
+		"const calc = new Calculator()\nit('adds', () => { const sum = calc.add(1, 2); expect(sum).toBe(3) })\nit('zero', () => { expect(calc.total()).toBe(0) })\n",
+		"const repo = new UserRepo(db)\nit('removes', async () => { await repo.delete(7) })\nit('finds', async () => { expect(await repo.find(8)).toBeNull() })\n",
+		"const repo = new UserRepo(db)\nbeforeEach(async () => { await db.reset() })\nit('removes', async () => { await repo.delete(7) })\nit('lists', async () => { expect(await repo.all()).toEqual([]) })\n",
+		"const service = new Service(api)\nit('removes', async () => { await service.remove(7); expect(api.remove).toHaveBeenCalledWith(7) })\nit('lists', async () => { expect(await service.list()).toEqual([]) })\n",
+		"const opts = { limit: 1 }\nit('a', () => { opts.limit = 5; run(opts) })\nit('b', () => { opts.limit = 2; expect(opts.limit).toBe(2) })\n",
+		"const opts = { a: 1 }\nit('sets', () => { opts.a = 5; run(opts); opts.a = 1 })\nit('keeps', () => { expect(opts.a).toBe(1) })\n",
+		"describe.sequential('cart', () => {\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
+		"test.describe.configure({ mode: 'serial' })\nconst cart = new Cart()\n" + addsToCart + emptyCart,
 		"it('adds', () => { const cart = new Cart(); cart.add(sku) })\nit('b', () => { expect(cart.size).toBe(0) })\n",
 	} {
 		assert.Empty(t, sharedFixtureFindings(t, source), source)

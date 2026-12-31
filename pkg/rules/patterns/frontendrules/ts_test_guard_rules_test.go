@@ -27,6 +27,9 @@ func TestForcedClickPastDisabled(t *testing.T) {
 	assert.Equal(t, []string{"e2e/pay.spec.ts:3"}, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(
 		"  await expect(page.getByRole('button', { name: 'Pay' })).toBeDisabled({ timeout: 5 })\n  await page.getByRole('button', { name: 'Pay' }).click({ force: true })")))
 
+	assert.Equal(t, []string{"e2e/pay.spec.ts:3"}, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(
+		"  await expect(submit).not.toBeEnabled()\n  await submit.click({ force: true })")))
+
 	for _, body := range []string{
 		disabled + "  await expect(submit.click({ timeout: 300 })).rejects.toThrow()",
 		"  await submit.click({ force: true })\n" + disabled,
@@ -38,6 +41,8 @@ func TestForcedClickPastDisabled(t *testing.T) {
 		disabled + "  await submit.click()",
 		disabled + "  await submit.dispatchEvent('focus')",
 		disabled + "  // await submit.click({ force: true })",
+		disabled + "  await expect(submit).not.toBeDisabled()\n  await submit.click({ force: true })",
+		disabled + "  await amount.fill('5')\n  await submit.click({ force: true })",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(body)), body)
 	}
@@ -53,12 +58,22 @@ func TestSubsumedNegativeAssert(t *testing.T) {
 		"  const blob = JSON.stringify(rows)\n",
 		"  let blob: string = read()\n",
 		"  const blob = await page.content()\n",
+		"  const blob = (await res.text()).trim().toLowerCase()\n",
+		"  const blob = 'a' + name\n",
+		"  const blob = `row ${id}`\n",
+		"  const blob = el.textContent\n",
 	} {
 		assert.Equal(t, []string{"src/log.test.ts:4"}, patterntest.LinesOf(t, rule, "src/log.test.ts", inTest(text+short+long)), text)
 		assert.Equal(t, []string{"src/log.test.ts:3"}, patterntest.LinesOf(t, rule, "src/log.test.ts", inTest(text+long+short)), text)
 	}
 	assert.Equal(t, []string{"src/log.test.ts:3"}, patterntest.LinesOf(t, rule, "src/log.test.ts", inTest(
 		"  await expect(row).not.toContainText(\"paid\")\n  await expect(row).not.toContainText(\"unpaid\")")))
+
+	assert.Equal(t, []string{"src/log.test.ts:3"}, patterntest.LinesOf(t, rule, "src/log.test.ts", inTest(
+		"  expect(await page.content()).not.toContain('id')\n  expect(await page.content()).not.toContain('user_id')")))
+
+	assert.Equal(t, []string{"src/log.test.ts:5"}, patterntest.LinesOf(t, rule, "src/log.test.ts", inTest(
+		"  const blob = lines\n    .join(',')\n"+short+long)), "the chain goes on from the next line")
 
 	text := "  let blob = res.body + stdout\n"
 	for _, body := range []string{
@@ -70,6 +85,14 @@ func TestSubsumedNegativeAssert(t *testing.T) {
 		text + short + "  blob = await second.text()\n" + long,
 		"  const blob = ['a', 'b' + c]\n" + short + long,
 		"  const blob = rows.map(name)\n" + short + long,
+		"  const blob = buf.toString().split(',')\n" + short + long,
+		"  const blob = buf.toString()\n    .split(',')\n" + short + long,
+		"  const blob = Object.keys(JSON.stringify(rows))\n" + short + long,
+		"  const blob = parse(res.body + stdout)\n" + short + long,
+		"  const blob = res.body\n" + short + long,
+		"  expect(await page.content()).not.toContain('id')\n  await page.reload()\n  expect(await page.content()).not.toContain('user_id')\n",
+		"  await expect(row).not.toContainText('paid')\n  await next.click()\n  await expect(row).not.toContainText('unpaid')\n",
+		"  await expect(row).not.toContainText('paid')\n  await expect(row).not.toContainText('unpaid', { ignoreCase: true })\n",
 		text + "  if (a) {\n" + short + "  } else {\n" + long + "  }\n",
 		text + short + "  // expect(blob).not.toContain('credential_ref')\n",
 	} {
@@ -89,6 +112,8 @@ func TestSubsumedNegativeAssertGo(t *testing.T) {
 	for _, body := range []string{
 		"\tout := names(rows)\n" + pair,
 		"\tout := []string{\"a\"}\n" + pair,
+		"\t{ out := string(raw); use(out) }\n\tout := names(rows)\n" + pair,
+		"\ts.NotContains(buf.String(), \"id\")\n\trun(buf)\n\ts.NotContains(buf.String(), \"user_id\")\n",
 		"\tout := string(raw)\n\tassert.NotContains(t, out, \"credential\")\n\tout = string(second)\n\tassert.NotContains(t, out, \"credential_ref\")\n",
 		"\tout := string(raw)\n\tassert.NotContains(t, out, \"credential\")\n\tassert.Contains(t, out, \"credential_ref\")\n",
 		"\tout := string(raw)\n\tassert.NotContains(t, out, \"credential\")\n\tassert.NotContains(t, out, \"\")\n",
