@@ -273,6 +273,16 @@ func TestErrorWrapBranchesHandledPastTheFork(t *testing.T) {
 	}
 	return nil
 }`,
+		"deferred closure on the result": `func run(path string, a bool) (retErr error) {
+	defer func() {
+		if retErr != nil {
+			retErr = fmt.Errorf("run: %w", retErr)
+		}
+	}()
+	var err error` + fork + `		return err
+	}
+	return nil
+}`,
 		"deferred call by pointer": `func annotate(err *error) { *err = fmt.Errorf("run: %w", *err) }
 
 func run(path string, a bool) (err error) {

@@ -22,7 +22,8 @@ import (
 //
 // Only the plain form counts: the assignment ends its branch, and the check
 // does nothing but return. Any other statement may tell the branches apart or
-// give the error its context, and so may a deferred call that names the error.
+// give the error its context, and so may a deferred call that names the error
+// or the result it is returned in.
 func branchErrorCalls(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, before []ast.Stmt, errName string) []*ast.CallExpr {
 	if info == nil || ifStmt.Init != nil || len(before) == 0 || len(ifStmt.Body.List) != 1 {
 		return nil
@@ -98,9 +99,18 @@ func lastErrorCall(info *types.Info, branch []ast.Stmt, checked types.Object) *a
 	return patternkit.AssignedCall(assign)
 }
 
-// deferNames reports a deferred call that names the variable.
+// deferNames reports a deferred call that names the variable or a named result
+// of the function.
 func deferNames(info *types.Info, fn *ast.FuncDecl, v types.Object) bool {
+	named := map[types.Object]bool{v: true}
+	if fn.Type.Results != nil {
+		for _, field := range fn.Type.Results.List {
+			for _, name := range field.Names {
+				named[info.Defs[name]] = true
+			}
+		}
+	}
 	return helpers.ContainsNode(fn.Body, func(deferred *ast.DeferStmt) bool {
-		return helpers.ContainsNode(deferred, func(ident *ast.Ident) bool { return info.ObjectOf(ident) == v })
+		return helpers.ContainsNode(deferred, func(ident *ast.Ident) bool { return named[info.Uses[ident]] })
 	})
 }
