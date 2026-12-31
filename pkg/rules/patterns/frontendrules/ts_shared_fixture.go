@@ -13,7 +13,7 @@ import (
 )
 
 func init() {
-	rules.Register(sharedFixtureRule{newTSTestRule("shared-mutable-test-fixture",
+	rules.Register(&sharedFixtureRule{newTSTestRule("shared-mutable-test-fixture",
 		"Detects a value created once for a describe, a test file or a Go test package that one test changes and another asserts on — the tests pass alone and fail in another order",
 		checkSharedFixture)})
 }

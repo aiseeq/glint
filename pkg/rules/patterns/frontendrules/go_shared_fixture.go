@@ -20,7 +20,7 @@ import (
 type sharedFixtureRule struct{ *tsRule }
 
 // AnalyzeFile checks one test file.
-func (r sharedFixtureRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+func (r *sharedFixtureRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	if !ctx.IsGoFile() {
 		return r.tsRule.AnalyzeFile(ctx)
 	}
@@ -46,7 +46,7 @@ var (
 
 // goFixtures reports a package variable of a test file that one test changes
 // and another asserts on. Subtests of one test are written to run in order.
-func (r sharedFixtureRule) goFixtures(ctx *core.FileContext) []*core.Violation {
+func (r *sharedFixtureRule) goFixtures(ctx *core.FileContext) []*core.Violation {
 	var tests []*ast.FuncDecl
 	functions := make(map[string]*ast.FuncDecl)
 	for _, decl := range ctx.GoAST.Decls {

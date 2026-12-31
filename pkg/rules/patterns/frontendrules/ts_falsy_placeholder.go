@@ -14,16 +14,25 @@ import (
 func init() {
 	// money-zero-shown-as-other-field reads a money value replaced with another
 	// amount; here any number is replaced with a sign of "no data".
-	rules.Register(falsyPlaceholderRule{newTSRule("falsy-fallback-hides-zero",
+	rules.Register(&falsyPlaceholderRule{BaseRule: rules.NewBaseRule("falsy-fallback-hides-zero", "patterns",
 		"Detects a number shown as a dash by a truthiness check (total || '—', x ? x.toFixed(2) : '—') — a real 0 reads as missing data",
-		checkFalsyPlaceholder)})
+		core.SeverityMedium)})
 }
 
-type falsyPlaceholderRule struct{ *tsRule }
+// falsyPlaceholderRule is no tsRule: those read their own file alone.
+type falsyPlaceholderRule struct{ *rules.BaseRule }
+
+// AnalyzeFile checks one production file.
+func (r *falsyPlaceholderRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+	if !productionFrontendFile(ctx) {
+		return nil
+	}
+	return r.placeholders(ctx, patternkit.NewJSFlat(ctx))
+}
 
 // ReadsOtherFiles reports that the type of a value may stand in a module the
 // file imports.
-func (falsyPlaceholderRule) ReadsOtherFiles() bool { return true }
+func (*falsyPlaceholderRule) ReadsOtherFiles() bool { return true }
 
 const (
 	jsValuePath   = `([A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*)`
@@ -77,9 +86,9 @@ var (
 	jsDecimalType  = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
 
-// checkFalsyPlaceholder reports a value known to be a number that a truthiness
+// placeholders reports a value known to be a number that a truthiness
 // check replaces with a placeholder.
-func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
+func (r *falsyPlaceholderRule) placeholders(ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var out []*core.Violation
 	numbers := knownNumbers{ctx: ctx, f: f, declared: make(map[string]writtenAs), names: typedNames{f: f, known: make(map[nameInStatement][]typedName)}, members: make(map[memberOfType]bool)}
 	before := placesBeforePlaceholders(f.Text)
