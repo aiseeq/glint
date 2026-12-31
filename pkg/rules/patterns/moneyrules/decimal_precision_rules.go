@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -44,8 +43,6 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 	}
 	info := scope.Info
 	values := newDecimalValues(info, fn)
-	isConstant := func(expr ast.Expr) bool { return constantDecimal(info, expr) }
-	isScale := func(expr ast.Expr) bool { return constantDecimal(info, expr) || unitScale(info, expr) }
 	var findings []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -58,17 +55,13 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		}
 		for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
 			ratio, amount := pair[0], pair[1]
-			if !looksLikeMoney(types.ExprString(amount)) || values.every(amount, 0, isConstant) {
+			if !looksLikeMoney(types.ExprString(amount)) || values.constant(amount, 0) {
 				continue
 			}
-			quotients := values.quotients(ratio, 0)
-			at := slices.IndexFunc(quotients, func(div *ast.CallExpr) bool {
-				return !values.every(div.Args[0], 0, isScale) && !patternkit.HasTokenIn(types.ExprString(div), timeFractionTokens)
-			})
-			if at < 0 {
+			div := values.ratio(ratio, 0)
+			if div == nil {
 				continue
 			}
-			div := quotients[at]
 			findings = append(findings, patternkit.FuncFinding{Node: call,
 				Message: types.ExprString(amount) + " is multiplied by a ratio Div rounded first (" + types.ExprString(div) + ") — the rounding error stays in the amount as dust past the cents"})
 			break

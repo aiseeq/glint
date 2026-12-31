@@ -44,12 +44,12 @@ func received(amount, out, total decimal.Decimal, count int64) decimal.Decimal {
 	return amount.Mul(share) // want
 }
 
-func writeOff(cost, lotAmount, part, total decimal.Decimal, i int) decimal.Decimal {
-	lotPart := lotAmount
+func writeOff(cost decimal.Decimal, lot Token, part, total decimal.Decimal, i int) decimal.Decimal {
+	lotPart := lot.Amount
 	switch i {
 	case 0:
 	case 1:
-		lotPart = decimal.Min(part, lotAmount)
+		lotPart = decimal.Min(part, lot.Amount)
 	default:
 		lotPart = part.Div(total)
 	}
@@ -149,6 +149,38 @@ func mixedDivisor(amount, part, total decimal.Decimal, whole bool) decimal.Decim
 		divisor = total
 	}
 	return amount.Mul(part.Div(divisor)) // want
+}
+
+func divisorSetLaterInLoop(price, part decimal.Decimal, totals []decimal.Decimal) decimal.Decimal {
+	divisor, sum := decimal.New(1, 6), decimal.Zero
+	for _, total := range totals {
+		sum = sum.Add(price.Mul(part.Div(divisor))) // want
+		divisor = total
+	}
+	return sum
+}
+
+func divisorSetBeforeCall(price, part, total decimal.Decimal) decimal.Decimal {
+	divisor := decimal.New(1, 6)
+	pay := func() decimal.Decimal { return price.Mul(part.Div(divisor)) } // want
+	divisor = total
+	return pay()
+}
+
+func amountSetInLoop(part, total decimal.Decimal, costs []decimal.Decimal) decimal.Decimal {
+	cost, sum := one, decimal.Zero
+	for _, next := range costs {
+		sum = sum.Add(cost.Mul(part.Div(total))) // want
+		cost = next
+	}
+	return sum
+}
+
+var packageScale = decimal.New(1, 6)
+
+func packageDivisorSetHere(cost, part, total decimal.Decimal) decimal.Decimal {
+	packageScale = total
+	return cost.Mul(part.Div(packageScale)) // want
 }
 `)
 }
@@ -299,5 +331,58 @@ func days(amount, worked, inMonth decimal.Decimal, partial bool) decimal.Decimal
 }
 
 var daysPerMonth = decimal.NewFromInt(30)
+
+func copiedBeforeDivided(cost, ratio, part, total decimal.Decimal, whole bool) decimal.Decimal {
+	share := one
+	if whole {
+		share = ratio
+	}
+	ratio = part.Div(total)
+	return cost.Mul(share).Add(ratio)
+}
+
+func namedResultCopied(cost, part, total decimal.Decimal, whole bool) (ratio decimal.Decimal) {
+	share := one
+	if whole {
+		share = ratio
+	}
+	ratio = part.Div(total)
+	return cost.Mul(share)
+}
+
+func copiedAfterPointer(cost, part, total decimal.Decimal, fill func(*decimal.Decimal), whole bool) decimal.Decimal {
+	ratio := part.Div(total)
+	fill(&ratio)
+	share := one
+	if whole {
+		share = ratio
+	}
+	return cost.Mul(share)
+}
+
+func namedScale(cost, raw decimal.Decimal, native bool) (scale decimal.Decimal) {
+	if native {
+		scale = decimal.New(1, 18)
+	} else {
+		scale = decimal.New(1, 6)
+	}
+	count := one
+	if raw.IsPositive() {
+		count = raw.Div(scale)
+	}
+	return cost.Mul(count)
+}
+
+func jumpsBack(cost, part, total decimal.Decimal, tries int) decimal.Decimal {
+	ratio := one
+retry:
+	ratio = total
+	if tries > 0 {
+		tries--
+		ratio = part.Div(total)
+		goto retry
+	}
+	return cost.Mul(ratio)
+}
 `)
 }

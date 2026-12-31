@@ -7,128 +7,163 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
-// decimalValues tells what the decimal variables of a function hold where they
-// are read: the value of a variable defined once, and what each branch gave a
-// variable set in several.
+// decimalValues tells what the decimal variables of a function hold: the value
+// of a variable defined once, and what each branch gave a variable set in
+// several.
 type decimalValues struct {
 	info   *types.Info
 	fn     *ast.FuncDecl
 	defs   map[types.Object]ast.Expr
-	writes map[types.Object][]decimalWrite
-	reads  map[*ast.Ident][]*ast.CallExpr // the Div calls a variable set in several places may hold there
+	vars   map[types.Object]*decimalVar
+	bodies []*ast.BlockStmt // of the function and of each closure in it
+	ratios bool             // the function divides
+	reads  map[*ast.Ident]*ast.CallExpr
 }
 
-type decimalWrite struct {
-	pos   token.Pos
-	value ast.Expr // nil when the variable gets a result among several or an element of a range
+type decimalVar struct {
+	owner    *ast.BlockStmt // the body of the function the variable belongs to
+	param    bool           // the first value is the caller's
+	shared   bool           // a closure or a pointer may set it at any time
+	followed bool           // SingleDefinitions does not tell its value, the paths do
+	writes   []ast.Expr     // nil for a result among several or an element of a range
 }
 
 func newDecimalValues(info *types.Info, fn *ast.FuncDecl) *decimalValues {
 	return &decimalValues{info: info, fn: fn, defs: patternkit.SingleDefinitions(info, fn.Body)}
 }
 
-// quotients returns the Div calls an expression may be: the call itself, or a
-// local variable that holds one on some path to the expression.
-func (d *decimalValues) quotients(expr ast.Expr, depth int) []*ast.CallExpr {
+// ratio returns the Div call that computed the ratio an expression is: the
+// call itself, or what a local variable holds on some path to the expression.
+// A division by a scale and a share of time are no ratios.
+func (d *decimalValues) ratio(expr ast.Expr, depth int) *ast.CallExpr {
 	if depth > 3 {
 		return nil
 	}
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
-		if len(e.Args) == 1 && decimalMethodCall(d.info, e, "Div") {
-			return []*ast.CallExpr{e}
+		if len(e.Args) == 1 && decimalMethodCall(d.info, e, "Div") && !d.scale(e.Args[0], 0) &&
+			!patternkit.HasTokenIn(types.ExprString(e), timeFractionTokens) {
+			return e
 		}
 	case *ast.Ident:
-		obj := d.info.ObjectOf(e)
-		if def, ok := d.defs[obj]; ok {
-			return d.quotients(def, depth+1)
+		if def, ok := d.defs[d.info.ObjectOf(e)]; ok {
+			return d.ratio(def, depth+1)
 		}
-		if d.reads == nil && d.setInPlaces(obj) {
-			d.walk()
-		}
-		return d.reads[e]
+		return d.reaching()[e]
 	}
 	return nil
 }
 
-// every reports whether an expression, or each value the local variable it
-// names was given above it, passes the test.
-func (d *decimalValues) every(expr ast.Expr, depth int, test func(ast.Expr) bool) bool {
+// assigned is ratio for a value a branch passes on to another variable. The
+// single assignment of a parameter or of a named result need not reach it.
+func (d *decimalValues) assigned(value ast.Expr) *ast.CallExpr {
+	if ident, ok := ast.Unparen(value).(*ast.Ident); ok {
+		if v := d.variable(d.info.ObjectOf(ident)); v == nil || v.shared {
+			return nil
+		} else if v.followed {
+			return d.reads[ident]
+		}
+	}
+	return d.ratio(value, 0)
+}
+
+// constant reports an expression, or the only value of the local variable it
+// names, that the code fixes.
+func (d *decimalValues) constant(expr ast.Expr, depth int) bool {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok && depth <= 3 {
+		if def, ok := d.defs[d.info.ObjectOf(ident)]; ok {
+			return d.constant(def, depth+1)
+		}
+	}
+	return depth <= 3 && constantDecimal(d.info, expr)
+}
+
+// scale reports a divisor that only changes the unit: a constant, a power of
+// ten, or a local variable given nothing else anywhere in the function.
+func (d *decimalValues) scale(expr ast.Expr, depth int) bool {
 	if depth > 3 {
 		return false
 	}
-	if test(expr) {
-		return true
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		obj := d.info.ObjectOf(ident)
+		if def, ok := d.defs[obj]; ok {
+			return d.scale(def, depth+1)
+		}
+		if v := d.variable(obj); v != nil {
+			return !v.param && !v.shared && len(v.writes) > 0 &&
+				!slices.ContainsFunc(v.writes, func(value ast.Expr) bool { return value == nil || !d.scale(value, depth+1) })
+		}
 	}
-	ident, ok := ast.Unparen(expr).(*ast.Ident)
-	if !ok {
-		return false
+	return constantDecimal(d.info, expr) || unitScale(d.info, expr)
+}
+
+// variable returns what the function does with a local decimal variable, nil
+// for anything else.
+func (d *decimalValues) variable(obj types.Object) *decimalVar {
+	if d.vars == nil {
+		d.vars = map[types.Object]*decimalVar{}
+		d.collect(d.fn.Type, d.fn.Body)
 	}
-	obj := d.info.ObjectOf(ident)
-	if def, ok := d.defs[obj]; ok {
-		return d.every(def, depth+1, test)
+	return d.vars[obj]
+}
+
+func (d *decimalValues) collect(signature *ast.FuncType, body *ast.BlockStmt) {
+	d.bodies = append(d.bodies, body)
+	// A variable is declared above its uses, so the first body to name it is
+	// the one it belongs to.
+	local := func(obj types.Object) *decimalVar {
+		v, ok := obj.(*types.Var)
+		if !ok || v.IsField() || !isShopspringDecimalType(v.Type()) || helpers.IsPackageLevel(v) {
+			return nil
+		}
+		if d.vars[obj] == nil {
+			_, single := d.defs[obj]
+			d.vars[obj] = &decimalVar{owner: body, followed: !single}
+		}
+		return d.vars[obj]
 	}
-	if !d.setInPlaces(obj) || obj.Pos() < d.owner(obj).Pos() { // the first value of a parameter is the caller's
-		return false
-	}
-	given := false
-	for _, write := range d.writes[obj] {
-		if write.pos >= ident.Pos() {
+	for _, list := range []*ast.FieldList{signature.Params, signature.Results} {
+		if list == nil {
 			continue
 		}
-		if write.value == nil || !d.every(write.value, depth+1, test) {
-			return false
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				if v := local(d.info.Defs[name]); v != nil {
+					v.param, v.followed = list == signature.Params, true
+				}
+			}
 		}
-		given = true
 	}
-	return given
-}
-
-// setInPlaces reports a local variable that only the assignments of the
-// function declaring it set: no closure and no pointer does.
-func (d *decimalValues) setInPlaces(obj types.Object) bool {
-	v, ok := obj.(*types.Var)
-	if !ok || v.IsField() || !isShopspringDecimalType(v.Type()) {
-		return false
-	}
-	if d.writes == nil {
-		d.collectWrites()
-	}
-	owner := d.owner(v)
-	return owner != nil && len(d.writes[v]) > 0 && !patternkit.AddressTakenVar(d.info, owner, v) &&
-		!patternkit.MutatedVarInClosure(d.info, owner, v)
-}
-
-// owner returns the body of the innermost function that declares a variable,
-// a parameter included; nil for a variable of the package.
-func (d *decimalValues) owner(obj types.Object) *ast.BlockStmt {
-	var owner *ast.BlockStmt
-	ast.Inspect(d.fn, func(n ast.Node) bool {
-		if n == nil || obj.Pos() < n.Pos() || obj.Pos() >= n.End() {
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case nil:
 			return false
-		}
-		switch f := n.(type) {
-		case *ast.FuncDecl:
-			owner = f.Body
 		case *ast.FuncLit:
-			owner = f.Body
+			d.collect(node.Type, node.Body)
+			return false
+		case *ast.CallExpr:
+			d.ratios = d.ratios || decimalMethodCall(d.info, node, "Div")
+		case *ast.UnaryExpr:
+			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && node.Op == token.AND {
+				if v := local(d.info.ObjectOf(ident)); v != nil {
+					v.shared = true
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				local(d.info.Defs[name])
+			}
 		}
-		return true
-	})
-	return owner
-}
-
-func (d *decimalValues) collectWrites() {
-	d.writes = map[types.Object][]decimalWrite{}
-	ast.Inspect(d.fn.Body, func(n ast.Node) bool {
-		if n != nil {
-			d.eachWrite(n, func(obj types.Object, value ast.Expr) {
-				d.writes[obj] = append(d.writes[obj], decimalWrite{pos: n.Pos(), value: value})
-			})
-		}
+		d.eachWrite(n, func(obj types.Object, value ast.Expr) {
+			if v := local(obj); v != nil {
+				v.writes = append(v.writes, value)
+				v.shared = v.shared || v.owner != body
+			}
+		})
 		return true
 	})
 }
@@ -168,78 +203,62 @@ func (d *decimalValues) eachWrite(n ast.Node, write func(types.Object, ast.Expr)
 	}
 }
 
-// walk follows the paths of the function and of each closure in it, and
-// records the Div calls every read of a variable may see.
-func (d *decimalValues) walk() {
-	d.reads = map[*ast.Ident][]*ast.CallExpr{}
-	bodies := []*ast.BlockStmt{d.fn.Body}
-	ast.Inspect(d.fn.Body, func(n ast.Node) bool {
-		if lit, ok := n.(*ast.FuncLit); ok {
-			bodies = append(bodies, lit.Body)
-		}
-		return true
-	})
-	tracked := map[types.Object]*ast.BlockStmt{}
-	for obj := range d.writes {
-		if _, single := d.defs[obj]; !single && d.setInPlaces(obj) {
-			tracked[obj] = d.owner(obj)
+// reaching follows the paths of the function and of each closure, and returns
+// the ratio each read of a followed variable may see.
+func (d *decimalValues) reaching() map[*ast.Ident]*ast.CallExpr {
+	if d.reads != nil {
+		return d.reads
+	}
+	d.reads = map[*ast.Ident]*ast.CallExpr{}
+	d.variable(nil)
+	if d.ratios {
+		for _, body := range d.bodies {
+			walker := &patternkit.FlowWalker[ratioState, struct{}]{Rule: &ratioFlow{values: d, body: body}}
+			walker.Walk(body, ratioState{}, struct{}{})
 		}
 	}
-	for _, body := range bodies {
-		walker := &patternkit.FlowWalker[quotientState, struct{}]{Rule: &quotientFlow{values: d, body: body, tracked: tracked}}
-		walker.Walk(body, quotientState{}, struct{}{})
-	}
+	return d.reads
 }
 
-// quotientState maps a variable to the Div calls it may hold on the paths
-// walked so far. A nil state is a path that ended.
-type quotientState map[types.Object][]*ast.CallExpr
+// ratioState maps a variable to a ratio it may hold on the paths walked so
+// far. A nil state is a path that ended.
+type ratioState map[types.Object]*ast.CallExpr
 
-type quotientFlow struct {
-	values  *decimalValues
-	body    *ast.BlockStmt
-	tracked map[types.Object]*ast.BlockStmt // the body each variable is local to
+type ratioFlow struct {
+	values *decimalValues
+	body   *ast.BlockStmt
 }
 
-func (r *quotientFlow) CloneState(state quotientState) quotientState { return maps.Clone(state) }
+func (r *ratioFlow) CloneState(state ratioState) ratioState { return maps.Clone(state) }
 
-func (r *quotientFlow) JoinStates(left, right quotientState) quotientState {
-	joined := maps.Clone(left)
-	for obj, calls := range right {
-		joined[obj] = joinQuotients(joined[obj], calls)
-	}
-	return joined
-}
-
-func joinQuotients(left, right []*ast.CallExpr) []*ast.CallExpr {
-	joined := slices.Clone(left)
-	for _, call := range right {
-		if !slices.Contains(joined, call) {
-			joined = append(joined, call)
+func (r *ratioFlow) JoinStates(left, right ratioState) ratioState {
+	for obj, call := range right {
+		if left[obj] == nil {
+			left[obj] = call
 		}
 	}
-	return joined
+	return left
 }
 
-func (r *quotientFlow) LiveState(state quotientState) bool { return state != nil }
+func (r *ratioFlow) LiveState(state ratioState) bool { return state != nil }
 
-func (r *quotientFlow) DeadState() quotientState { return nil }
+func (r *ratioFlow) DeadState() ratioState { return nil }
 
-func (r *quotientFlow) EnterScope(_ patternkit.FlowScopeKind, _ ast.Node, parent struct{}, state quotientState) (struct{}, quotientState) {
+func (r *ratioFlow) EnterScope(_ patternkit.FlowScopeKind, _ ast.Node, parent struct{}, state ratioState) (struct{}, ratioState) {
 	return parent, state
 }
 
-func (r *quotientFlow) LeaveScope(patternkit.FlowScopeKind, struct{}, *patternkit.FlowEdges[quotientState]) {
+func (r *ratioFlow) LeaveScope(patternkit.FlowScopeKind, struct{}, *patternkit.FlowEdges[ratioState]) {
 }
 
-func (r *quotientFlow) SimpleStmt(stmt ast.Stmt, state quotientState, _ struct{}) (quotientState, bool) {
+func (r *ratioFlow) SimpleStmt(stmt ast.Stmt, state ratioState, _ struct{}) (ratioState, bool) {
 	r.read(stmt, state)
-	given := quotientState{}
+	given := map[types.Object]*ast.CallExpr{}
 	set := func(obj types.Object, value ast.Expr) {
-		if r.tracked[obj] == r.body {
+		if v := r.values.variable(obj); v != nil && v.followed && !v.shared && v.owner == r.body {
 			given[obj] = nil
 			if value != nil {
-				given[obj] = r.values.quotients(value, 0)
+				given[obj] = r.values.assigned(value)
 			}
 		}
 	}
@@ -251,56 +270,69 @@ func (r *quotientFlow) SimpleStmt(stmt ast.Stmt, state quotientState, _ struct{}
 			}
 		}
 	}
-	maps.Copy(state, given)
+	for obj, call := range given {
+		if call == nil {
+			delete(state, obj)
+		} else {
+			state[obj] = call
+		}
+	}
 	_, returns := stmt.(*ast.ReturnStmt)
 	return state, returns || patternkit.StmtNoReturn(stmt, r.values.info, nil) != patternkit.CallReturns
 }
 
 // read records what the variables read in a node may hold. A closure runs
 // later, and has a walk of its own.
-func (r *quotientFlow) read(node ast.Node, state quotientState) {
+func (r *ratioFlow) read(node ast.Node, state ratioState) {
+	if len(state) == 0 {
+		return
+	}
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.Ident:
-			if calls := state[r.values.info.ObjectOf(x)]; len(calls) > 0 {
-				r.values.reads[x] = joinQuotients(r.values.reads[x], calls)
+			if call := state[r.values.info.ObjectOf(x)]; call != nil {
+				r.values.reads[x] = call
 			}
 		}
 		return true
 	})
 }
 
-func (r *quotientFlow) IfCondition(stmt *ast.IfStmt, state quotientState, _ struct{}) (quotientState, quotientState) {
+func (r *ratioFlow) IfCondition(stmt *ast.IfStmt, state ratioState, _ struct{}) (ratioState, ratioState) {
 	r.read(stmt.Cond, state)
 	return state, maps.Clone(state)
 }
 
-func (r *quotientFlow) FlowExpr(expr ast.Expr, state quotientState, _ struct{}) quotientState {
+func (r *ratioFlow) FlowExpr(expr ast.Expr, state ratioState, _ struct{}) ratioState {
 	r.read(expr, state)
 	return state
 }
 
-func (r *quotientFlow) RangeVars(stmt *ast.RangeStmt, state quotientState, _ struct{}) quotientState {
+func (r *ratioFlow) RangeVars(stmt *ast.RangeStmt, state ratioState, _ struct{}) ratioState {
 	r.values.eachWrite(stmt, func(obj types.Object, _ ast.Expr) { delete(state, obj) })
 	return state
 }
 
-func (r *quotientFlow) TypeSwitchGuard(stmt ast.Stmt, state quotientState, _ struct{}) quotientState {
+func (r *ratioFlow) TypeSwitchGuard(stmt ast.Stmt, state ratioState, _ struct{}) ratioState {
 	r.read(stmt, state)
 	return state
 }
 
-func (r *quotientFlow) CaseClause(_ ast.Stmt, clause *ast.CaseClause, state quotientState, parent struct{}) (quotientState, struct{}) {
+func (r *ratioFlow) CaseClause(_ ast.Stmt, clause *ast.CaseClause, state ratioState, parent struct{}) (ratioState, struct{}) {
 	for _, expr := range clause.List {
 		r.read(expr, state)
 	}
 	return state, parent
 }
 
-func (r *quotientFlow) CommClause(_ *ast.CommClause, state quotientState, parent struct{}) (quotientState, struct{}) {
+func (r *ratioFlow) CommClause(_ *ast.CommClause, state ratioState, parent struct{}) (ratioState, struct{}) {
 	return state, parent
 }
 
-func (r *quotientFlow) Normalize(*patternkit.FlowEdges[quotientState]) {}
+// FlowBackwardGoto ends the path: like the next iteration of a loop, it is not
+// followed.
+func (r *ratioFlow) FlowBackwardGoto(*ast.BranchStmt, ratioState) ratioState { return nil }
+
+func (r *ratioFlow) Normalize(*patternkit.FlowEdges[ratioState]) {}
