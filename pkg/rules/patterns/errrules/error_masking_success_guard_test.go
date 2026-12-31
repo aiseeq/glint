@@ -317,3 +317,67 @@ func refine(text string, out *Report) {
 `)
 	require.Len(t, found, 1, "%v", found)
 }
+
+// Значение тёзки — не значение цели: h из if с comma-ok, из внутреннего блока и
+// из замыкания — другие переменные, а своя h пуста, и сбой остаётся в кэше.
+func TestErrorMasking_NamesakeHoldsNoValue(t *testing.T) {
+	guard := func(before, target string) string {
+		return `package dashboard
+
+import "os/user"
+
+type config struct{ Home string }
+
+func home(homes map[string]string, id string, cfg config) string {
+	` + before + `
+	if u, err := user.LookupId(id); err == nil {
+		` + target + ` = u.HomeDir
+	}
+	homes[id] = ` + target + `
+	return ` + target + `
+}
+`
+	}
+	for name, before := range map[string]string{
+		"comma-ok of an if": `if h, ok := homes[id]; ok {
+		return h
+	}
+	h := ""`,
+		"inner block":      "{\n\t\th := homes[id]\n\t\tprintln(h)\n\t}\n\tvar h string",
+		"closure":          "show := func() { h := homes[id]; println(h) }\n\tshow()\n\tvar h string",
+		"closure argument": "show := func(h string) { h = id + h; println(h) }\n\tshow(id)\n\tvar h string",
+	} {
+		assert.Len(t, successGuardViolations(t, guard(before, "h")), 1, name)
+	}
+	for name, before := range map[string]string{
+		"default":              `h := "/root"`,
+		"default from a call":  `h := homes["root"]`,
+		"default in a branch":  "var h string\n\tif id == \"0\" {\n\t\th = \"/root\"\n\t}",
+		"default by a closure": "var h string\n\tfunc() { h = homes[id] }()",
+	} {
+		assert.Empty(t, successGuardViolations(t, guard(before, "h")), name)
+	}
+	assert.Empty(t, successGuardViolations(t, guard("", "cfg.Home")), "поле параметра")
+	assert.Empty(t, successGuardViolations(t, guard("list := []string{id}", "list[0]")), "элемент")
+	assert.Empty(t, successGuardViolations(t, guard("ptr := &cfg.Home\n\t*ptr = id", "*ptr")), "по указателю")
+	assert.Empty(t, successGuardViolations(t, guard(`defaultHome = "/root"`, "defaultHome")), "переменная другого файла пакета")
+}
+
+// Параметр и переменная внутреннего блока с его именем — разные переменные.
+func TestErrorMasking_NamesakeOfParameter(t *testing.T) {
+	assert.Len(t, successGuardViolations(t, `package dashboard
+
+import "os/user"
+
+func home(homes map[string]string, id, h string) string {
+	if h == "" {
+		var h string
+		if u, err := user.LookupId(id); err == nil {
+			h = u.HomeDir
+		}
+		homes[id] = h
+	}
+	return h
+}
+`), 1)
+}

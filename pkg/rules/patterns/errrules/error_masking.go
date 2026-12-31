@@ -279,7 +279,7 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	// подставленным значением её прячет.
 	sourceCall := errSourceExpr(fn.Body, stmt, errName)
 	fromRequest := parsesRequestInput(fn.Body, sourceCall)
-	if guardOnlyRefinesReadyValues(fn, stmt) && !fromRequest &&
+	if guardOnlyRefinesReadyValues(ctx, fn, stmt) && !fromRequest &&
 		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(fn, stmt, sourceCall) {
 		return nil
 	}
@@ -306,7 +306,7 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 // «оставить как было» — значение по умолчанию видно в коде рядом. Потеря данных
 // начинается там, где цель пуста (var x T) или накапливается через append: тогда
 // сбой неотличим от «данных не было».
-func guardOnlyRefinesReadyValues(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
+func guardOnlyRefinesReadyValues(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
 	targets := guardAssignTargets(stmt.Body)
 	if len(targets) == 0 {
 		return false
@@ -315,7 +315,7 @@ func guardOnlyRefinesReadyValues(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
 		if accumulates {
 			return false
 		}
-		if hasValueBefore(fn, stmt, name) || zeroStateHandledAfter(fn, stmt, name) {
+		if hasValueBefore(ctx, fn, stmt, name) || zeroStateHandledAfter(fn, stmt, name) {
 			continue
 		}
 		return false
@@ -466,20 +466,27 @@ func guardAssignTargets(body *ast.BlockStmt) map[string]bool {
 // rootIdentName возвращает имя переменной, в которую в итоге идёт запись:
 // x, x.field, x[i] — всё это запись в x.
 func rootIdentName(expr ast.Expr) string {
+	if ident := rootIdent(expr); ident != nil {
+		return ident.Name
+	}
+	return ""
+}
+
+func rootIdent(expr ast.Expr) *ast.Ident {
 	switch node := expr.(type) {
 	case *ast.Ident:
 		if node.Name == "_" {
-			return ""
+			return nil
 		}
-		return node.Name
+		return node
 	case *ast.SelectorExpr:
-		return rootIdentName(node.X)
+		return rootIdent(node.X)
 	case *ast.IndexExpr:
-		return rootIdentName(node.X)
+		return rootIdent(node.X)
 	case *ast.StarExpr:
-		return rootIdentName(node.X)
+		return rootIdent(node.X)
 	}
-	return ""
+	return nil
 }
 
 func isAppendExprTo(expr ast.Expr, name string) bool {
@@ -496,12 +503,24 @@ func isAppendExprTo(expr ast.Expr, name string) bool {
 
 // hasValueBefore проверяет, получила ли переменная значение до guard'а: параметр
 // или receiver (значение приходит от вызывающего), присваивание или var с
-// инициализатором. Голое `var x T` значением не считается.
-func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
+// инициализатором. Голое `var x T` значением не считается. Тёзка цели, h из
+// `if h, ok := cache[id]; ok`, — другая переменная.
+func hasValueBefore(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
+	scopes := patternkit.FileScopes(ctx)
+	target := assignedVariable(scopes, stmt.Body, name)
+	isTarget := func(ident *ast.Ident) bool {
+		if ident == nil || ident.Name != name {
+			return false
+		}
+		obj := scopes.ObjectOf(ident)
+		return obj == nil || target == nil || obj == target // Имени из другого файла пакета проверка не знает.
+	}
 	// Параметры и receiver лежат в fn.Type.Params и fn.Recv — ast.Inspect по
 	// телу функции их не видит, проверяем явно.
-	if patternkit.FieldListsContainName(name, fn.Recv, fn.Type.Params) {
-		return true
+	for _, list := range []*ast.FieldList{fn.Recv, fn.Type.Params} {
+		if list != nil && slices.ContainsFunc(list.List, func(field *ast.Field) bool { return slices.ContainsFunc(field.Names, isTarget) }) {
+			return true
+		}
 	}
 
 	found := false
@@ -513,7 +532,7 @@ func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 		case *ast.AssignStmt:
 			for i, lhs := range node.Lhs {
 				// x := decimal.Zero is the zero the failure leaves, not a value.
-				if rootIdentName(lhs) == name && (len(node.Rhs) != len(node.Lhs) || !isZeroInit(node.Rhs[i])) {
+				if isTarget(rootIdent(lhs)) && (len(node.Rhs) != len(node.Lhs) || !isZeroInit(node.Rhs[i])) {
 					found = true
 				}
 			}
@@ -522,7 +541,7 @@ func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 				return true
 			}
 			for _, ident := range node.Names {
-				if ident.Name == name {
+				if isTarget(ident) {
 					found = true
 				}
 			}
@@ -530,6 +549,24 @@ func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 		return true
 	})
 	return found
+}
+
+// assignedVariable возвращает переменную с этим именем, в которую пишет блок.
+func assignedVariable(scopes *types.Info, body *ast.BlockStmt, name string) types.Object {
+	var target types.Object
+	ast.Inspect(body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.ASSIGN || target != nil {
+			return target == nil
+		}
+		for _, lhs := range assign.Lhs {
+			if ident := rootIdent(lhs); ident != nil && ident.Name == name && target == nil {
+				target = scopes.ObjectOf(ident)
+			}
+		}
+		return true
+	})
+	return target
 }
 
 // isZeroInit reports a zero value used as an initializer: "", 0, nil, T{},
