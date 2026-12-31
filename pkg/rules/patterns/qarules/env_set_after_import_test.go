@@ -92,3 +92,32 @@ func TestEnvSetAfterInitRead_ModuleReadsLater(t *testing.T) {
 	}
 	assert.Equal(t, []string{"src/upload.test.ts:2"}, envImportFindings(t, readsEnv, "import { it } from 'vitest'\nprocess.env.UPLOAD_BUCKET = 'test'\n"+importsUpload), "ES modules load before the assignment")
 }
+
+// The schema reads the whole environment as the module is loaded.
+func TestEnvSetAfterInitRead_Schema(t *testing.T) {
+	schema := "const env = z.object({\n  UPLOAD_BUCKET: z.string(),\n}).parse(process.env)\n"
+	for _, config := range []string{
+		schema + "export const bucket = env.UPLOAD_BUCKET\n",
+		schema + "export const bucket = () => env.UPLOAD_BUCKET\n",
+		"const shape = z.object({ UPLOAD_BUCKET: z.string() })\nexport const env = shape.parse(process.env)\nexport const bucket = env.UPLOAD_BUCKET\n",
+	} {
+		assert.Equal(t, []string{"src/upload.test.ts:3"}, envImportFindings(t, config, importsUpload+setsEnv), config)
+	}
+	for _, config := range []string{
+		"const shape = z.object({ UPLOAD_BUCKET: z.string() })\nexport const bucket = () => shape.parse(process.env).UPLOAD_BUCKET\n",
+		"const env = z.object({ OTHER: z.string() }).parse(process.env)\nexport const bucket = env.OTHER\n",
+		schema + "export const bucket = () => process.env.UPLOAD_BUCKET\n",
+	} {
+		assert.Empty(t, envImportFindings(t, config, importsUpload+setsEnv), config)
+	}
+}
+
+// The body of a function stands on a line of its own.
+func TestEnvSetAfterInitRead_BraceOnItsLine(t *testing.T) {
+	for _, config := range []string{
+		"export const bucket = () =>\n{\n  return process.env.UPLOAD_BUCKET\n}\n",
+		"export function bucket(): string\n{\n  return process.env.UPLOAD_BUCKET\n}\n",
+	} {
+		assert.Empty(t, envImportFindings(t, config, importsUpload+setsEnv), config)
+	}
+}

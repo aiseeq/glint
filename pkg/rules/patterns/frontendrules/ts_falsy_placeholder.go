@@ -68,7 +68,7 @@ var (
 	momentPattern = regexp.MustCompile(`^\s*,\s*['"\x60](?:L+|[Pp]+|` + patternPart + `(?:yy|YY|MM|dd|DD|HH|hh|mm|LT)` + patternPart + `)['"\x60]`)
 	momentBase    = regexp.MustCompile(`^\s*,\s*(?:new\s+Date\b|Date\s*\.\s*now\b|now\b)`)
 	noQuantity    = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$|\bnew\s+date\s*\(\s*$|\bdayjs\s*\(\s*$`)
-	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:<[\w$\s.]*>)?(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
+	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*(?:readonly\s+)?([A-Za-z_$][\w$.]*(?:<[\w$\s.]*>)?(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	rowTypeName   = regexp.MustCompile(`^[A-Z][\w$]*`)
 	// rowParameter follows the element a callback takes, rowArrow any parameter of
 	// an arrow function, rowOfLoop the variable of a loop over a list.
@@ -78,12 +78,20 @@ var (
 	// patternOfProps ends a pattern that takes an object apart, stateOfHook the
 	// pair of useState, and listOfType is a list of a named type.
 	patternOfProps = regexp.MustCompile(`^[^{}()]*\}\s*(?::\s*([A-Z][\w$]*)\s*[,)=]|\)\s*=>|=[^=>])`)
-	stateOfHook    = regexp.MustCompile(`^\s*(?:,[^\]=]*)?\]\s*=\s*(?:React\s*\.\s*)?useState\s*<\s*([A-Z][\w$]*(?:\[\]|\s*<\s*[\w$]+\s*>)?)\s*>`)
-	listOfType     = regexp.MustCompile(`^(?:([A-Z][\w$]*)\[\]|(?:Readonly)?Array\s*<\s*([A-Z][\w$]*)\s*>)$`)
-	tsPrimitive    = regexp.MustCompile(`^(?:number|string|boolean|bigint|any|unknown|object|never)\b`)
-	rowDeclared    = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
-	rowOfList      = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
-	jsDecimalType  = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
+	stateOfHook    = regexp.MustCompile(`^\s*(?:,[^\]=]*)?\]\s*=\s*(?:React\s*\.\s*)?useState\s*<\s*([A-Z][\w$]*(?:\[\]|\s*<\s*[\w$]+\s*>)?(?:\s*\|\s*(?:null|undefined))*)\s*>`)
+	// inArrayPattern ends a pattern that takes a list apart: const [row] = …,
+	// ([day, rows]) =>. Its names have no type to be seen, but for a state.
+	inArrayPattern = regexp.MustCompile(`^\s*(?:,[^\[\]=()]*)?\]\s*(?:=[^=>]|\)\s*=>|,[^()]*\)\s*=>|of\b)`)
+	arrayPattern   = regexp.MustCompile(`(?:\b(?:const|let|var)\s+|\(\s*)\[[^\[\]=()]*$`)
+	// sameElements is a method that returns elements of the same list.
+	sameElements  = regexp.MustCompile(`\.\s*(?:filter|slice|sort|toSorted|reverse|toReversed)\s*$`)
+	chainedList   = regexp.MustCompile(`(\))\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
+	listAtEnd     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??$`)
+	listOfType    = regexp.MustCompile(`^(?:([A-Z][\w$]*)\[\]|(?:Readonly)?Array\s*<\s*([A-Z][\w$]*)\s*>)$`)
+	tsPrimitive   = regexp.MustCompile(`^(?:number|string|boolean|bigint|any|unknown|object|never)\b`)
+	rowDeclared   = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
+	rowOfList     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
+	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
 
 // placeholders reports a value known to be a number that a truthiness
@@ -383,19 +391,28 @@ func (t typedNames) declaredAt(pos int, name string, statement patternkit.JsSpan
 		return typedName{}, false
 	}
 	if m := declaredType.FindStringSubmatch(after); m != nil {
-		written := m[1]
+		written := withoutMissing(m[1])
+		if written == "" {
+			return typedName{}, true
+		}
 		known := written[0] >= 'A' && written[0] <= 'Z' || tsPrimitive.MatchString(written)
 		return typedName{typ: written}, known // { row: data } is a property of another object
 	}
 	if props, taken := takenApart(before, after); taken {
 		written, _ := propertyType(t.f, props, name)
-		return typedName{typ: written, props: props}, true
+		return typedName{typ: withoutMissing(written), props: props}, true
 	}
 	if m := rowOfList.FindStringSubmatchIndex(before); m != nil && rowParameter.MatchString(after) {
 		return typedName{typ: t.elementOf(before[m[2]:m[3]], pos)}, true
 	}
 	if m := stateOfHook.FindStringSubmatch(after); m != nil && strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "[") {
-		return typedName{typ: strings.TrimSpace(m[1])}, true
+		return typedName{typ: withoutMissing(m[1])}, true
+	}
+	if inArrayPattern.MatchString(after) && arrayPattern.MatchString(before) {
+		return typedName{}, true
+	}
+	if list := chainedFrom(t.f.Code[statement.Start:pos]); list != "" && rowParameter.MatchString(after) {
+		return typedName{typ: t.elementOf(list, pos)}, true
 	}
 	if !rowDeclared.MatchString(before) {
 		return typedName{arrow: true}, rowArrow.MatchString(after)
@@ -404,6 +421,46 @@ func (t typedNames) declaredAt(pos int, name string, statement patternkit.JsSpan
 		return typedName{typ: t.elementOf(after[m[2]:m[3]], pos)}, true
 	}
 	return typedName{}, true // a value whose type is not written
+}
+
+// withoutMissing returns a type without null and undefined: Row of Row | null.
+func withoutMissing(written string) string {
+	parts := strings.Split(written, "|")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "null" || part == "undefined" }), " | ")
+}
+
+// listReach is room for the name of a list and the call that goes over it,
+// methodReach for the name of a method.
+const (
+	listReach   = 120
+	methodReach = 40
+)
+
+// chainedFrom returns the list whose elements a callback at the end of the code
+// takes after the list is filtered or sorted: rows of
+// rows.filter((row) => row.open).map((.
+func chainedFrom(code string) string {
+	m := chainedList.FindStringSubmatchIndex(code[max(0, len(code)-listReach):])
+	if m == nil {
+		return ""
+	}
+	code = code[:max(0, len(code)-listReach)+m[3]]
+	for strings.HasSuffix(code, ")") {
+		open := matchingParenOpen(code, len(code)-1)
+		if open < 0 {
+			return ""
+		}
+		method := sameElements.FindStringIndex(code[max(0, open-methodReach):open])
+		if method == nil {
+			return ""
+		}
+		code = strings.TrimRight(code[:max(0, open-methodReach)+method[0]], " \t\r\n?")
+	}
+	list := listAtEnd.FindStringSubmatch(code[max(0, len(code)-listReach):])
+	return strings.Join(list[min(len(list), 1):], "")
 }
 
 // takenApart reports a name among those a pattern takes from an object, and the

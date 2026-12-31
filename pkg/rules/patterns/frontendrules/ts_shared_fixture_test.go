@@ -93,3 +93,17 @@ func namedRule(t *testing.T, name string) rules.Rule {
 	require.True(t, ok, name)
 	return rule
 }
+
+// The change is written in another way; what it does to the fixture is the same.
+func TestSharedMutableTestFixture_OtherChanges(t *testing.T) {
+	for _, change := range []string{"cart?.items.push(sku)", "cart!.items.push(sku)", "cart.size ||= 2", "cart.size ??= 2", "++cart.size", "delete cart.size", "Object.assign(cart, { size: 2 })"} {
+		source := "\n\nconst cart = { size: 0, items: [] }\nit('changes', () => { " + change + " })\n" + emptyCart
+		assert.Equal(t, []string{"src/cart.test.ts:3"}, sharedFixtureFindings(t, source), source)
+	}
+	for _, use := range []string{"run(cart?.items)", "const next = Object.assign({}, cart)", "expect(-cart.size).toBe(0)", "delete other.cart", "cart.size || run()", "++count; run(cart)"} {
+		source := "const cart = { size: 0, items: [] }\nit('uses', () => { " + use + " })\n" + emptyCart
+		assert.Empty(t, sharedFixtureFindings(t, source), source)
+	}
+	assert.Empty(t, sharedFixtureFindings(t, "const cart = { size: 0 }\nit('sets', () => { cart.extra = 1; run(cart); delete cart.extra })\n"+emptyCart), "takes its change back")
+	assert.Empty(t, sharedFixtureFindings(t, "const cart = { size: 0 }\nbeforeEach(() => { cart.size = 0 })\nit('sets', () => { ++cart.size })\n"+emptyCart))
+}

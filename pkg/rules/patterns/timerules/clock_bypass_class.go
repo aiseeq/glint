@@ -61,7 +61,12 @@ func (r *ClockBypassRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 var (
 	jsClassHead = regexp.MustCompile(`\bclass\b[^{}();]*\{`)
 	jsClockRead = regexp.MustCompile(`\bnew\s+Date\s*(?:\(\s*\)|[^\s(\w$])|\bDate\s*\.\s*now\s*\(\s*\)`)
-	jsClockName = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)`)
+	// jsMomentType is the type of a parameter that holds a moment, not a clock.
+	jsMomentType = regexp.MustCompile(`^\s*\??\s*:\s*(?:Date|number|string)\b`)
+	// jsLessDuration is a length of time taken from a moment: - this.ttlMs.
+	jsLessDuration = regexp.MustCompile(`^-\s*(?:[\w$#]+\s*\.\s*)*(?i:[\w$#]*(?:ttl|max_?age|retention|timeout|window|interval|period|duration|lifetime)(?:_?(?:in)?_?(?:ms|millis|sec|secs|seconds|minutes|hours|days))?)(?:[^\w$]|$)`)
+	jsCutoffKept   = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*(?:new\s+Date)?$`)
+	jsClockName    = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)`)
 	// jsClockKept is a field given a clock that a parameter holds.
 	jsClockKept = regexp.MustCompile(`\bthis\s*\.\s*[_#]?[A-Za-z][\w$]*\s*=\s*[\w$]+\s*\.\s*([A-Za-z_$][\w$]*)`)
 	// jsClockUsed is a call of a clock in a field: this.now(), this.clock.now(),
@@ -87,8 +92,10 @@ func classClock(f patternkit.JsFlat, class, end int) string {
 		return ""
 	}
 	taken := make(map[string]bool)
-	for _, m := range jsClockName.FindAllStringSubmatch(f.Code[open:closing], -1) {
-		taken[m[1]] = isClockName(m[1])
+	parameters := f.Code[open:closing]
+	for _, m := range jsClockName.FindAllStringSubmatchIndex(parameters, -1) {
+		name := parameters[m[2]:m[3]]
+		taken[name] = isClockName(name) && !jsMomentType.MatchString(parameters[m[3]:])
 	}
 	for _, m := range jsClockKept.FindAllStringSubmatch(f.Code[closing:end], -1) { // this.clock = deps.clock
 		taken[m[1]] = taken[m[1]] || isClockName(m[1])
@@ -183,6 +190,9 @@ func (r classReadings) measures(method patternkit.JsSpanRange, from, to int) boo
 	}
 	before := strings.TrimRight(r.class[max(method.Start, from-readAround):from], " \t\r\n(")
 	after := strings.TrimLeft(r.class[to:min(method.End, to+readAround)], " \t\r\n)")
+	if duration := jsLessDuration.FindString(after); duration != "" && !strings.HasSuffix(before, "-") {
+		return comparesCutoff(before, after[len(duration)-1:], r.class[method.Start:method.End])
+	}
 	if strings.HasSuffix(before, "-") || strings.HasPrefix(after, "-") {
 		return !r.own(`(?:^|[^\w$.])`+r.moment()+jsAsMillis+`\s*\)?\s*-$`, before) && !r.own(`^-\s*`+r.moment(), after)
 	}
@@ -206,6 +216,22 @@ func (r classReadings) measures(method patternkit.JsSpanRange, from, to int) boo
 	}
 	return regexp.MustCompile(`(?:-|Date\s*\.\s*now\s*\(\s*\)\s*[<>]=?)\s*` + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + jsAsMillis + `\s*(?:-[^-]|[<>]=?\s*Date\s*\.\s*now\b)`).MatchString(scope)
 }
+
+// comparesCutoff reports a moment in the past that another one is compared with,
+// at once or through a variable: entry.at < Date.now() - this.ttl measures the
+// age of the entry.
+func comparesCutoff(before, after, body string) bool {
+	if jsEndsInCompare.MatchString(before) || jsStartsCompare.MatchString(after) {
+		return true
+	}
+	kept := jsCutoffKept.FindStringSubmatch(before)
+	return kept != nil && regexp.MustCompile(`[<>]=?\s*`+regexp.QuoteMeta(kept[1])+`(?:[^\w$]|$)|(?:^|[^\w$.])`+regexp.QuoteMeta(kept[1])+jsAsMillis+`\s*[<>]`).MatchString(body)
+}
+
+var (
+	jsEndsInCompare = regexp.MustCompile(`[^=][<>]=?(?:\s*new\s+Date)?$`)
+	jsStartsCompare = regexp.MustCompile(`^[\s)]*[<>]`)
+)
 
 // readAround is room for the expression a read stands in.
 const readAround = 200

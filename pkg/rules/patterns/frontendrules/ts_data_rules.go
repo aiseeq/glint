@@ -618,9 +618,13 @@ var (
 	jsNumberAfterPlus        = regexp.MustCompile(`^\s*\+\s*(\d[\d_]*(?:\.\d+)?)\s*(?:[^\s\w.+\-*/%]|\n\s*[^\s.+\-*/%]|$)`)
 	jsTextOrZeroAfterPlus    = regexp.MustCompile("^\\+\\s*(?:['\"`]|0[0_.]*(?:[^\\w.]|$))")
 	jsTypeArgumentsEnd       = regexp.MustCompile(`[\w$]<[\w$.,|\[\] ]+>$`)
-	jsArithmeticSuffix       = regexp.MustCompile(`[+\-*/%]\s*$`)
-	jsAssignedBefore         = regexp.MustCompile(`([\w$\])])\s*=\s*$`)
-	jsKeywordBeforeParen     = regexp.MustCompile(`(?:^|[^\w$.])(?:return|case|await|yield|typeof|void|else|in|of)$`)
+	jsArithmeticPrefix       = regexp.MustCompile(`^\s*[+\-*/%]`)
+	// jsAddedBefore is a number or a name added in front of a fallback, with
+	// nothing before it in the sum: group 1.
+	jsAddedBefore        = regexp.MustCompile(`(?:[=(,:?\[{;]\s*|^\s*|\breturn\s+)(\d[\d_]*(?:\.\d+)?|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\+\s*$`)
+	jsArithmeticSuffix   = regexp.MustCompile(`[+\-*/%]\s*$`)
+	jsAssignedBefore     = regexp.MustCompile(`([\w$\])])\s*=\s*$`)
+	jsKeywordBeforeParen = regexp.MustCompile(`(?:^|[^\w$.])(?:return|case|await|yield|typeof|void|else|in|of)$`)
 )
 
 // Configure reads the optional metric_words setting (pipe-separated).
@@ -704,11 +708,19 @@ func metricFallbackStartsCount(f patternkit.JsFlat, start, end, name, nameEnd in
 	if m := jsNumberAfterPlus.FindStringSubmatch(rest); m != nil && !isZeroNumber(m[1]) && !jsArithmeticSuffix.MatchString(before) {
 		return true
 	}
+	property := strings.ReplaceAll(strings.TrimSpace(f.Text[name:nameEnd]), "?.", ".")
+	if m := jsAddedBefore.FindStringSubmatchIndex(before); m != nil && !jsArithmeticPrefix.MatchString(rest) { // 10 + (x ?? 0)
+		head, added := before[:m[2]], before[m[2]:m[3]]
+		if added[0] >= '0' && added[0] <= '9' {
+			return !isZeroNumber(added)
+		}
+		return assignsTo(head, property)
+	}
 	restCode := strings.TrimLeft(rest, " \t\r\n")
 	if !strings.HasPrefix(restCode, "+") || jsTextOrZeroAfterPlus.MatchString(restCode) {
 		return false
 	}
-	return assignsTo(before, strings.ReplaceAll(strings.TrimSpace(f.Text[name:nameEnd]), "?.", "."))
+	return assignsTo(before, property)
 }
 
 // longestAssignmentHead bounds the text read back from a fallback in search of

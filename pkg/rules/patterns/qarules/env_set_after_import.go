@@ -36,6 +36,8 @@ var (
 	// jsVitest is a test that runs as an ES module: its imports load before any
 	// of its lines. CommonJS keeps the order written.
 	jsVitest = regexp.MustCompile(`['"]vitest['"]|\bvi\s*\.`)
+	// jsEnvParsed is a schema that takes the whole environment.
+	jsEnvParsed = regexp.MustCompile(`\.\s*(?:parse|safeParse)\s*\(\s*process\s*\.\s*env\s*\)`)
 	// jsEnvOwner stands before a property of a kept environment.
 	jsEnvOwner = regexp.MustCompile(`(?i)\benv(?:ironment)?\s*\??\.\s*$`)
 	// jsHelperName is a helper by its name, and jsHelperUser a test by its own.
@@ -128,6 +130,14 @@ func importedModules(ctx *core.FileContext, f patternkit.JsFlat) []jsModule {
 func readAtImport(modules []jsModule, key string) (string, bool) {
 	name := regexp.MustCompile(`(?:^|[^\w$])(` + regexp.QuoteMeta(key) + `)\b`)
 	read := regexp.MustCompile(`\bprocess\s*\.\s*env\s*(?:\??\.\s*` + regexp.QuoteMeta(key) + `\b|\[\s*['"]` + regexp.QuoteMeta(key) + `['"]\s*\])|\{[^{}]*\b` + regexp.QuoteMeta(key) + `\b[^{}]*\}\s*=\s*process\s*\.\s*env\s*(?:[;\n]|$)`)
+	schema := func(f patternkit.JsFlat) int { // the place where a schema with the variable reads the whole environment
+		at := jsEnvParsed.FindStringIndex(f.Code)
+		if at == nil || !regexp.MustCompile(`[{,\s]`+regexp.QuoteMeta(key)+`\s*:`).MatchString(f.Code) || !f.RunsAtLoad(at[0]) {
+			return -1
+		}
+		return at[0]
+	}
+	kept := slices.ContainsFunc(modules, func(module jsModule) bool { return schema(module.flat) >= 0 })
 	place := ""
 	for _, module := range modules {
 		if module.launches {
@@ -136,7 +146,10 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 		f := module.flat
 		reads := read.FindAllStringIndex(f.Text, -1)
 		for _, m := range name.FindAllStringSubmatchIndex(f.Text, -1) {
-			if !spans(reads, m[2]) && namedToRead(f, m[2], m[3]) {
+			if spans(reads, m[2]) || kept && ofEnvObject(f, m[2]) {
+				continue
+			}
+			if namedToRead(f, m[2], m[3]) {
 				return "", false
 			}
 		}
@@ -147,6 +160,9 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 			if place == "" {
 				place = module.path + ":" + strconv.Itoa(f.Line(m[0]))
 			}
+		}
+		if at := schema(f); place == "" && at >= 0 {
+			place = module.path + ":" + strconv.Itoa(f.Line(at))
 		}
 	}
 	return place, place != ""
@@ -167,6 +183,11 @@ func namedToRead(f patternkit.JsFlat, start, end int) bool {
 	if strings.TrimSpace(f.Code[start:end]) == "" {
 		return start > 0 && end < len(f.Text) && strings.ContainsRune("'\"`", rune(f.Text[end])) && f.Text[start-1] == f.Text[end]
 	}
+	return ofEnvObject(f, start)
+}
+
+// ofEnvObject reports a property of an environment kept in a variable.
+func ofEnvObject(f patternkit.JsFlat, start int) bool {
 	return jsEnvOwner.MatchString(f.Code[max(0, start-ownerRoom):start])
 }
 

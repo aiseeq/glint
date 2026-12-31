@@ -50,8 +50,14 @@ func topLevelStarts(code string) []int {
 var (
 	jsClassHeader  = regexp.MustCompile(`(?:^|\s)class\b`)
 	jsControlParen = regexp.MustCompile(`\b(?:if|for|while|switch|catch|with|await)\s*$`)
-	jsAfterParams  = regexp.MustCompile(`^\s*(?::[^=;{}]*)?(?:=>|\{)`)
+	// jsBeforeBody ends what stands above the brace of a body: the parameters,
+	// the type of the result or an arrow.
+	jsBeforeBody  = regexp.MustCompile(`(?:\)|=>|\)\s*:\s*[\w$.<>\[\]| ]+)\s*$`)
+	jsAfterParams = regexp.MustCompile(`^\s*(?::[^=;{}]*)?(?:=>|\{)`)
 )
+
+// bodyLead is room for the type of a result before the brace of a body.
+const bodyLead = 200
 
 // RunsAtLoad reports code that runs as the module is loaded: in no function,
 // neither in its body nor in the defaults of its parameters, and in no class.
@@ -61,7 +67,7 @@ func (f JsFlat) RunsAtLoad(pos int) bool {
 		if _, function := f.FunctionAtBrace(brace); function || jsClassHeader.MatchString(head) {
 			return false
 		}
-		if head == "" && strings.HasSuffix(strings.TrimSpace(f.Code[:brace]), ")") {
+		if head == "" && jsBeforeBody.MatchString(f.Code[max(0, brace-bodyLead):brace]) {
 			return false // a body whose brace stands on a line of its own
 		}
 	}

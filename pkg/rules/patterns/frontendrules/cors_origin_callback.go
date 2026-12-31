@@ -90,13 +90,16 @@ func (r *CORSOriginCallbackThrowsRule) missingOrigin(ctx *core.FileContext, f pa
 	code := f.Code[callback.body.Start:callback.body.End]
 	origin := regexp.QuoteMeta(callback.origin)
 	ofOrigin := regexp.MustCompile(`^\s*` + origin + `\s*(?:&&[^|?]*|\?\.[^|?&=<>]*)$`)
-	asked := regexp.MustCompile(`!\s*` + origin + `\b\s*[)|&]|\b` + origin + `\s*===?\s*(?:undefined|null)\b`)
+	asked := regexp.MustCompile(`!\s*` + origin + `\b\s*[)|&]|\b` + origin + `\s*===?\s*(?:undefined|null)\b|\btypeof\s+` + origin + `\b|\bif\s*\(\s*` + origin + `\s*\)`)
 	for _, answer := range regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(callback.name)+`\s*(\()\s*null\s*,`).FindAllStringSubmatchIndex(code, -1) {
 		arguments := f.CallArgs(callback.body.Start + answer[2])
 		if len(arguments) != 2 {
 			continue
 		}
 		value := f.Code[arguments[1].Start:arguments[1].End]
+		if patternkit.JsIdentifier.MatchString(strings.TrimSpace(value)) {
+			value = keptAnswer(code[:answer[2]], strings.TrimSpace(value))
+		}
 		mayBeMissing := ofOrigin.MatchString(value) && !asked.MatchString(code[:answer[2]])
 		if !mayBeMissing && !endsInSearch(value) {
 			continue
@@ -106,6 +109,13 @@ func (r *CORSOriginCallbackThrowsRule) missingOrigin(ctx *core.FileContext, f pa
 			"Answer true or false: "+callback.name+"(null, !"+callback.origin+" || allowed.has("+callback.origin+"))")
 	}
 	return violations
+}
+
+// keptAnswer returns the value a constant of the callback holds: ok of
+// const ok = origin && allowed.has(origin).
+func keptAnswer(code, name string) string {
+	m := regexp.MustCompile(`\bconst\s+` + regexp.QuoteMeta(name) + `\s*=([^;\n]*)`).FindStringSubmatch(code)
+	return strings.Join(m[min(len(m), 1):], "")
 }
 
 // endsInSearch reports list.find(...) with nothing after it.

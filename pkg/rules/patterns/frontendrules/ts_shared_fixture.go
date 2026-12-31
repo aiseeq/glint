@@ -121,14 +121,27 @@ func matchesAtWords(re *regexp.Regexp, code string, words ...string) [][]int {
 }
 
 // jsMayChange follows a fixture in any of the forms that change it.
-var jsMayChange = regexp.MustCompile(`^(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:\(|[-+*/]?=[^=>]|\+\+|--)`)
+var (
+	jsMayChange = regexp.MustCompile(`^(?:` + jsPart + `)+\s*(?:\(|` + jsAssigns + `)|^\s*,`)
+	// jsChangedBefore stands before a fixture in the forms that start with an
+	// operator: ++cart.size, delete cart.size.
+	jsChangedBefore = regexp.MustCompile(`(?:\+\+|--|\bdelete\s)\s*$`)
+)
+
+const (
+	// jsPart is a property or an element of a fixture, jsAssigns what gives it a
+	// value.
+	jsPart    = `\s*[?!]?\s*\.\s*[\w$]+|\s*!?(?:\?\.)?\s*\[[^\]\n]*\]`
+	jsAssigns = `(?:[-+*/]|\|\||&&|\?\?)?=[^=>]|\+\+|--`
+)
 
 // mayChangeInTest reports a name that a test calls a method of or gives a part a
 // value: without one there is no need to look at the tests closer.
 func mayChangeInTest(code, name string, tests []patternkit.JsSpanRange) bool {
 	return slices.ContainsFunc(tests, func(test patternkit.JsSpanRange) bool {
 		for at := range nameOffsets(code[test.Start:test.End], name) {
-			if jsMayChange.MatchString(code[test.Start+at+len(name) : test.End]) {
+			pos := test.Start + at
+			if jsMayChange.MatchString(code[pos+len(name):test.End]) || jsChangedBefore.MatchString(code[max(test.Start, pos-len("delete  ")):pos]) {
 				return true
 			}
 		}
@@ -172,16 +185,17 @@ type sharedFixture struct {
 func newFixture(name, class string) sharedFixture {
 	const (
 		before   = `(?:^|[^\w$.])`
-		assigned = `(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--)`
+		assigned = `(?:` + jsPart + `)+\s*(?:` + jsAssigns + `)`
 	)
-	mutates := `\s*\.\s*(?:` + jsMutators + `)\s*\(`
+	mutates := `\s*[?!]?\s*\.\s*(?:` + jsMutators + `)\s*\(`
 	quoted := regexp.QuoteMeta(name)
+	operated := `(?:\+\+|--|\bdelete\s)\s*` + quoted + `(?:` + jsPart + `)|\bObject\s*\.\s*assign\s*\(\s*` + quoted + `\s*,`
 	x := sharedFixture{
 		name:       name,
 		collection: class == "" || jsCollection.MatchString(class),
 		used:       regexp.MustCompile(`(?:^|[^\w$.]|\.\.\.)` + quoted + `(?:[^\w$:]|$)`),
 		declared:   regexp.MustCompile(`\b(?:const|let|var)\s+(?:` + quoted + `\b|[{\[][^=;]*\b` + quoted + `\b[^=;]*[}\]]\s*=)|\([^()]*\b` + quoted + `\b[^()]*\)\s*=>|` + before + quoted + `\s*=>`),
-		changed:    regexp.MustCompile(before + quoted + `(?:` + mutates + `|(?:\s*\.\s*[\w$]+)+\s*\.\s*(?:push|pop|shift|unshift|splice|sort)\s*\(|` + assigned + `)`),
+		changed:    regexp.MustCompile(before + quoted + `(?:` + mutates + `|(?:\s*[?!]?\s*\.\s*[\w$]+)+\s*[?!]?\s*\.\s*(?:push|pop|shift|unshift|splice|sort)\s*\(|` + assigned + `)|` + operated),
 		sets:       regexp.MustCompile(before + quoted + `((?:\s*\.\s*[\w$]+)+)\s*=[^=>]`),
 		restored:   regexp.MustCompile(before + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*splice\s*\(\s*0\s*(?:\)|,\s*` + quoted + `\s*\.\s*length)|\s*\.\s*length\s*=\s*0|\s*=[^=>])`),
 	}
@@ -194,7 +208,7 @@ func newFixture(name, class string) sharedFixture {
 	}
 	x.reads = x.used
 	if !x.collection {
-		x.changed = regexp.MustCompile(`(?:(?:^|[;{}\n]|=>)\s*(?:await\s+|void\s+)?` + quoted + mutates + `|` + before + quoted + assigned + `)`)
+		x.changed = regexp.MustCompile(`(?:(?:^|[;{}\n]|=>)\s*(?:await\s+|void\s+)?` + quoted + mutates + `|` + before + quoted + assigned + `|` + operated + `)`)
 		x.reads = regexp.MustCompile(before + quoted + `(?:\s*\.\s*[\w$]+\s*(?:\(\s*\)|[^\w$\s(]|$)|\s*[^\w$:.\s]|$)`)
 	}
 	return x

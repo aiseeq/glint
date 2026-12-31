@@ -141,3 +141,32 @@ func TestFalsyFallbackHidesZero_LongRow(t *testing.T) {
 	code := "import { Row } from './types'\nfunction Table({ rows }: { rows: Row[] }) {\n  return <table>{rows.map(row => <tr key={row.id}>\n      <td>&nbsp;1) {row.name}</td> <td>{row.total || '—'}</td>\n    </tr>)}</table>\n}\n"
 	assert.Equal(t, []string{"src/table.tsx:4"}, importedTypeFindings(t, "export interface Row { name: string; total: number }\n", code))
 }
+
+// The type of a row that may be absent, of a list nobody changes, and of a list
+// filtered or sorted before it is shown.
+func TestFalsyFallbackHidesZero_TypeOfRow(t *testing.T) {
+	types := "export interface Row { name: string; open: boolean; total: number }\n"
+	for _, code := range []string{
+		"const show = (row: Row | null) => row?.total || '—'\n",
+		"const show = (row: undefined | Row) => row?.total || '—'\n",
+		"function Card() { const [row, setRow] = useState<Row | null>(null); return <b>{row?.total || '—'}</b> }\n",
+		"const Card = ({ row }: Props) => <b>{row?.total || '—'}</b>\ninterface Props { row: Row | null }\n",
+		"const show = (rows: readonly Row[]) => rows.map((row) => row.total || '—')\n",
+		"const show = (rows: Row[] | undefined) => rows?.map((row) => row.total || '—')\n",
+		"const show = (rows: Row[]) => rows.filter((row) => row.open).map((row) => row.total || '—')\n",
+		"const show = (rows: Row[]) => rows.slice(0, 5).sort((a, b) => a.total - b.total).map((row) => row.total || '—')\n",
+	} {
+		assert.Equal(t, []string{"src/table.tsx:2"}, importedTypeFindings(t, types, "import { Row } from './types'\n"+code), code)
+	}
+	for _, code := range []string{
+		"const show = (row: Row | Draft) => row.total || '—'\n",
+		"const show = (row: Row | null) => row?.name || '—'\n",
+		"const show = (rows: Row[]) => rows.map(toView).map((row) => row.total || '—')\n",
+		"const show = (rows: Row[]) => group(rows).filter((row) => row.open).map((row) => row.total || '—')\n",
+		"function Card({ rows }: { rows: Row[] }) { log(rows.map((row) => row.name)); const [row] = useOrders(); return row.total || '—' }\n",
+		"function Card({ rows }: { rows: Row[] }) { log(rows.map((row) => row.name)); const [row] = useState<Order | null>(null); return row?.total || '—' }\n",
+		"function Card({ rows, byDay }: { rows: Row[]; byDay: Days }) { log(rows); return [...byDay].map(([day, rows]) => rows.map((row) => row.total || '—')) }\n",
+	} {
+		assert.Empty(t, importedTypeFindings(t, types, "import { Row } from './types'\n"+code), code)
+	}
+}
