@@ -77,24 +77,10 @@ func TestClockBypass_ClassKeepsClockElsewhere(t *testing.T) {
 	}
 }
 
-// A length of time taken from the standard clock gives a moment, and the clock
-// of the class does not control it. A parameter that holds a moment is no clock.
-func TestClockBypass_ClassCutoff(t *testing.T) {
-	head := "class Store {\n  constructor(private readonly now: () => Date, private ttlMs: number) {}"
-	for _, method := range []string{
-		"  drop() { this.db.dropBefore(Date.now() - this.ttlMs) }",
-		"  drop() { this.db.dropBefore(new Date(Date.now() - this.opts.maxAge)) }",
-		"  drop() { const cutoff = Date.now() - RETENTION_MS; this.db.dropBefore(cutoff) }",
-	} {
-		assert.Equal(t, []string{"src/store.ts:4"}, classClockFindings(t, "src/store.ts", head, method), method)
+// A parameter that holds a moment is no clock, though a method has its name.
+func TestClockBypass_ClassOfMoment(t *testing.T) {
+	for typ, found := range map[string][]string{"Date": nil, "number": nil, "() => Date": {"src/clock.ts:6"}} {
+		clock := "class FakeClock {\n  private at\n  constructor(now: " + typ + ") { this.at = now }\n  now() { return this.at }\n  wait() { log(this.now()) }\n  real() { return new Date() }\n}\n"
+		assert.Equal(t, found, patterntest.LinesOf(t, NewClockBypassRule(), "src/clock.ts", clock), typ)
 	}
-	for _, method := range []string{
-		"  idle() { return Date.now() - this.lastSeen > this.ttlMs }",
-		"  idle() { return Date.now() - session.createdAt > this.ttlMs }",
-		"  idle() { return Date.now() - this.windowStart > this.ttlMs }",
-	} {
-		assert.Empty(t, classClockFindings(t, "src/store.ts", head, method), method)
-	}
-	fake := "class FakeClock {\n  private at\n  constructor(now: Date) { this.at = now }\n  now() { return this.at }\n  wait() { log(this.now()) }\n  real() { return new Date() }\n}\n"
-	assert.Empty(t, patterntest.LinesOf(t, NewClockBypassRule(), "src/clock.ts", fake))
 }

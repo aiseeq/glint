@@ -36,8 +36,9 @@ var (
 	// jsVitest is a test that runs as an ES module: its imports load before any
 	// of its lines. CommonJS keeps the order written.
 	jsVitest = regexp.MustCompile(`['"]vitest['"]|\bvi\s*\.`)
-	// jsEnvParsed is a schema that takes the whole environment.
-	jsEnvParsed = regexp.MustCompile(`\.\s*(?:parse|safeParse)\s*\(\s*process\s*\.\s*env\s*\)`)
+	// jsEnvParsed is a schema that takes the whole environment: group 1 is the
+	// constant that holds it.
+	jsEnvParsed = regexp.MustCompile(`([A-Za-z_$][\w$]*)?\s*\.\s*(?:parse|safeParse)\s*\(\s*process\s*\.\s*env\s*\)`)
 	// jsEnvOwner stands before a property of a kept environment.
 	jsEnvOwner = regexp.MustCompile(`(?i)\benv(?:ironment)?\s*\??\.\s*$`)
 	// jsHelperName is a helper by its name, and jsHelperUser a test by its own.
@@ -130,13 +131,7 @@ func importedModules(ctx *core.FileContext, f patternkit.JsFlat) []jsModule {
 func readAtImport(modules []jsModule, key string) (string, bool) {
 	name := regexp.MustCompile(`(?:^|[^\w$])(` + regexp.QuoteMeta(key) + `)\b`)
 	read := regexp.MustCompile(`\bprocess\s*\.\s*env\s*(?:\??\.\s*` + regexp.QuoteMeta(key) + `\b|\[\s*['"]` + regexp.QuoteMeta(key) + `['"]\s*\])|\{[^{}]*\b` + regexp.QuoteMeta(key) + `\b[^{}]*\}\s*=\s*process\s*\.\s*env\s*(?:[;\n]|$)`)
-	schema := func(f patternkit.JsFlat) int { // the place where a schema with the variable reads the whole environment
-		at := jsEnvParsed.FindStringIndex(f.Code)
-		if at == nil || !regexp.MustCompile(`[{,\s]`+regexp.QuoteMeta(key)+`\s*:`).MatchString(f.Code) || !f.RunsAtLoad(at[0]) {
-			return -1
-		}
-		return at[0]
-	}
+	schema := func(f patternkit.JsFlat) int { return schemaRead(f, key) }
 	kept := slices.ContainsFunc(modules, func(module jsModule) bool { return schema(module.flat) >= 0 })
 	place := ""
 	for _, module := range modules {
@@ -166,6 +161,30 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 		}
 	}
 	return place, place != ""
+}
+
+// schemaRead returns the place where a schema that has the variable takes the
+// whole environment as the module is loaded; -1 when none does. The schema stands
+// in the same statement or in a constant: shape of shape.parse(process.env).
+func schemaRead(f patternkit.JsFlat, key string) int {
+	property := regexp.MustCompile(`[{,\s]` + regexp.QuoteMeta(key) + `\s*:`)
+	for _, m := range jsEnvParsed.FindAllStringSubmatchIndex(f.Code, -1) {
+		if !f.RunsAtLoad(m[0]) {
+			continue
+		}
+		described := m[0]
+		if m[2] >= 0 {
+			constant := regexp.MustCompile(`\bconst\s+` + regexp.QuoteMeta(f.Code[m[2]:m[3]]) + `\b`).FindStringIndex(f.Code)
+			if constant == nil {
+				continue // a schema of another module
+			}
+			described = constant[0]
+		}
+		if statement := f.TopLevelStatement(described); property.MatchString(f.Code[statement.Start:statement.End]) {
+			return m[0]
+		}
+	}
+	return -1
 }
 
 func spans(reads [][]int, pos int) bool {

@@ -153,6 +153,9 @@ func TestFalsyFallbackHidesZero_TypeOfRow(t *testing.T) {
 		"const Card = ({ row }: Props) => <b>{row?.total || '—'}</b>\ninterface Props { row: Row | null }\n",
 		"const show = (rows: readonly Row[]) => rows.map((row) => row.total || '—')\n",
 		"const show = (rows: Row[] | undefined) => rows?.map((row) => row.total || '—')\n",
+		"const Table = ({ rows, onSelect }: { rows: Row[]; onSelect: (r: Row | null) => void }) => rows.map((row) => <li onClick={() => onSelect(row.open ? row : null)}>{row.total || '—'}</li>)\n",
+		"const Table = ({ rows, ready }: { rows: Row[]; ready: boolean }) => { log(ready ? rows : undefined); return rows.map((row) => row.total || '—') }\n",
+		"const show = (rows: Row[]) => [...rows].sort((a, b) => a.total - b.total).map((row) => row.total || '—')\n",
 		"const show = (rows: Row[]) => rows.filter((row) => row.open).map((row) => row.total || '—')\n",
 		"const show = (rows: Row[]) => rows.slice(0, 5).sort((a, b) => a.total - b.total).map((row) => row.total || '—')\n",
 	} {

@@ -122,10 +122,10 @@ func matchesAtWords(re *regexp.Regexp, code string, words ...string) [][]int {
 
 // jsMayChange follows a fixture in any of the forms that change it.
 var (
-	jsMayChange = regexp.MustCompile(`^(?:` + jsPart + `)+\s*(?:\(|` + jsAssigns + `)|^\s*,`)
+	jsMayChange = regexp.MustCompile(`^(?:` + jsPart + `)+\s*(?:\(|` + jsAssigns + `)`)
 	// jsChangedBefore stands before a fixture in the forms that start with an
-	// operator: ++cart.size, delete cart.size.
-	jsChangedBefore = regexp.MustCompile(`(?:\+\+|--|\bdelete\s)\s*$`)
+	// operator, and in Object.assign(cart, …).
+	jsChangedBefore = regexp.MustCompile(`(?:\+\+|--|\bdelete\s|\.assign\()[ \t]*$`)
 )
 
 const (
@@ -141,7 +141,7 @@ func mayChangeInTest(code, name string, tests []patternkit.JsSpanRange) bool {
 	return slices.ContainsFunc(tests, func(test patternkit.JsSpanRange) bool {
 		for at := range nameOffsets(code[test.Start:test.End], name) {
 			pos := test.Start + at
-			if jsMayChange.MatchString(code[pos+len(name):test.End]) || jsChangedBefore.MatchString(code[max(test.Start, pos-len("delete  ")):pos]) {
+			if jsMayChange.MatchString(code[pos+len(name):test.End]) || jsChangedBefore.MatchString(code[max(test.Start, pos-len("delete   ")):pos]) {
 				return true
 			}
 		}
@@ -189,7 +189,8 @@ func newFixture(name, class string) sharedFixture {
 	)
 	mutates := `\s*[?!]?\s*\.\s*(?:` + jsMutators + `)\s*\(`
 	quoted := regexp.QuoteMeta(name)
-	operated := `(?:\+\+|--|\bdelete\s)\s*` + quoted + `(?:` + jsPart + `)|\bObject\s*\.\s*assign\s*\(\s*` + quoted + `\s*,`
+	assign := `\bObject\s*\.\s*assign\s*\(\s*` + quoted + `\s*,` // a second one puts back what the first changed
+	operated := `(?:\+\+|--|\bdelete\s)[ \t]*` + quoted + `(?:` + jsPart + `)|` + assign
 	x := sharedFixture{
 		name:       name,
 		collection: class == "" || jsCollection.MatchString(class),
@@ -197,7 +198,7 @@ func newFixture(name, class string) sharedFixture {
 		declared:   regexp.MustCompile(`\b(?:const|let|var)\s+(?:` + quoted + `\b|[{\[][^=;]*\b` + quoted + `\b[^=;]*[}\]]\s*=)|\([^()]*\b` + quoted + `\b[^()]*\)\s*=>|` + before + quoted + `\s*=>`),
 		changed:    regexp.MustCompile(before + quoted + `(?:` + mutates + `|(?:\s*[?!]?\s*\.\s*[\w$]+)+\s*[?!]?\s*\.\s*(?:push|pop|shift|unshift|splice|sort)\s*\(|` + assigned + `)|` + operated),
 		sets:       regexp.MustCompile(before + quoted + `((?:\s*\.\s*[\w$]+)+)\s*=[^=>]`),
-		restored:   regexp.MustCompile(before + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*splice\s*\(\s*0\s*(?:\)|,\s*` + quoted + `\s*\.\s*length)|\s*\.\s*length\s*=\s*0|\s*=[^=>])`),
+		restored:   regexp.MustCompile(before + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*splice\s*\(\s*0\s*(?:\)|,\s*` + quoted + `\s*\.\s*length)|\s*\.\s*length\s*=\s*0|\s*=[^=>])|` + assign + `(?s:.*)` + assign),
 	}
 	method := func(names string) *regexp.Regexp {
 		return regexp.MustCompile(before + quoted + `\s*\.\s*(?:` + names + `)\s*\(`)

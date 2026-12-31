@@ -100,7 +100,7 @@ func TestSharedMutableTestFixture_OtherChanges(t *testing.T) {
 		source := "\n\nconst cart = { size: 0, items: [] }\nit('changes', () => { " + change + " })\n" + emptyCart
 		assert.Equal(t, []string{"src/cart.test.ts:3"}, sharedFixtureFindings(t, source), source)
 	}
-	for _, use := range []string{"run(cart?.items)", "const next = Object.assign({}, cart)", "expect(-cart.size).toBe(0)", "delete other.cart", "cart.size || run()", "++count; run(cart)"} {
+	for _, use := range []string{"run(cart?.items)", "const next = Object.assign({}, cart)", "expect(-cart.size).toBe(0)", "delete other.cart", "cart.size || run()", "++count; run(cart)", "calls++\ncart.items.at(0)", "const saved = { ...cart }; Object.assign(cart, { size: 2 }); run(cart); Object.assign(cart, saved)"} {
 		source := "const cart = { size: 0, items: [] }\nit('uses', () => { " + use + " })\n" + emptyCart
 		assert.Empty(t, sharedFixtureFindings(t, source), source)
 	}

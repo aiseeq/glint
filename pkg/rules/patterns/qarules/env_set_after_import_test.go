@@ -99,6 +99,7 @@ func TestEnvSetAfterInitRead_Schema(t *testing.T) {
 	for _, config := range []string{
 		schema + "export const bucket = env.UPLOAD_BUCKET\n",
 		schema + "export const bucket = () => env.UPLOAD_BUCKET\n",
+		"export const other = () => z.object({ OTHER: z.string() }).parse(process.env)\nconst env = z.object({ UPLOAD_BUCKET: z.string() }).parse(process.env)\nexport const bucket = env.UPLOAD_BUCKET\n",
 		"const shape = z.object({ UPLOAD_BUCKET: z.string() })\nexport const env = shape.parse(process.env)\nexport const bucket = env.UPLOAD_BUCKET\n",
 	} {
 		assert.Equal(t, []string{"src/upload.test.ts:3"}, envImportFindings(t, config, importsUpload+setsEnv), config)
@@ -107,6 +108,7 @@ func TestEnvSetAfterInitRead_Schema(t *testing.T) {
 		"const shape = z.object({ UPLOAD_BUCKET: z.string() })\nexport const bucket = () => shape.parse(process.env).UPLOAD_BUCKET\n",
 		"const env = z.object({ OTHER: z.string() }).parse(process.env)\nexport const bucket = env.OTHER\n",
 		schema + "export const bucket = () => process.env.UPLOAD_BUCKET\n",
+		"const main = z.object({ OTHER: z.string() }).parse(process.env)\nexport const bucket = () => z.object({ UPLOAD_BUCKET: z.string() }).parse(process.env).UPLOAD_BUCKET\n",
 	} {
 		assert.Empty(t, envImportFindings(t, config, importsUpload+setsEnv), config)
 	}

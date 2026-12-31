@@ -2,6 +2,7 @@ package frontendrules
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -90,17 +91,15 @@ func (r *CORSOriginCallbackThrowsRule) missingOrigin(ctx *core.FileContext, f pa
 	code := f.Code[callback.body.Start:callback.body.End]
 	origin := regexp.QuoteMeta(callback.origin)
 	ofOrigin := regexp.MustCompile(`^\s*` + origin + `\s*(?:&&[^|?]*|\?\.[^|?&=<>]*)$`)
-	asked := regexp.MustCompile(`!\s*` + origin + `\b\s*[)|&]|\b` + origin + `\s*===?\s*(?:undefined|null)\b|\btypeof\s+` + origin + `\b|\bif\s*\(\s*` + origin + `\s*\)`)
+	asked := regexp.MustCompile(`!\s*` + origin + `\b\s*[)|&]|\b` + origin + `\s*===?\s*(?:undefined|null)\b|\btypeof\s+` + origin + `\b`)
+	given := regexp.MustCompile(`\bif\s*\(\s*` + origin + `\s*\)\s*(?:return\s*)?`)
 	for _, answer := range regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(callback.name)+`\s*(\()\s*null\s*,`).FindAllStringSubmatchIndex(code, -1) {
 		arguments := f.CallArgs(callback.body.Start + answer[2])
 		if len(arguments) != 2 {
 			continue
 		}
 		value := f.Code[arguments[1].Start:arguments[1].End]
-		if patternkit.JsIdentifier.MatchString(strings.TrimSpace(value)) {
-			value = keptAnswer(code[:answer[2]], strings.TrimSpace(value))
-		}
-		mayBeMissing := ofOrigin.MatchString(value) && !asked.MatchString(code[:answer[2]])
+		mayBeMissing := ofOrigin.MatchString(value) && !asked.MatchString(code[:answer[2]]) && !answersInside(code, given, answer[2])
 		if !mayBeMissing && !endsInSearch(value) {
 			continue
 		}
@@ -111,11 +110,16 @@ func (r *CORSOriginCallbackThrowsRule) missingOrigin(ctx *core.FileContext, f pa
 	return violations
 }
 
-// keptAnswer returns the value a constant of the callback holds: ok of
-// const ok = origin && allowed.has(origin).
-func keptAnswer(code, name string) string {
-	m := regexp.MustCompile(`\bconst\s+` + regexp.QuoteMeta(name) + `\s*=([^;\n]*)`).FindStringSubmatch(code)
-	return strings.Join(m[min(len(m), 1):], "")
+// answersInside reports an answer at pos that a condition the expression finds
+// runs: if (origin) { cb(null, …) } or if (origin) return cb(null, …).
+func answersInside(code string, condition *regexp.Regexp, pos int) bool {
+	return slices.ContainsFunc(condition.FindAllStringIndex(code[:pos], -1), func(m []int) bool {
+		if code[m[1]] != '{' {
+			return !strings.ContainsAny(code[m[1]:pos], ";\n({")
+		}
+		end, ok := (patternkit.JsFlat{Code: code}).Closing(m[1])
+		return ok && pos < end
+	})
 }
 
 // endsInSearch reports list.find(...) with nothing after it.

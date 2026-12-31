@@ -62,8 +62,7 @@ func TestCORSOriginCallbackThrows_MissingOrigin(t *testing.T) {
 	assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", asked))
 }
 
-// The callback asks whether there is an origin in another way, or keeps the
-// answer in a constant first.
+// The callback asks whether there is an origin in another way.
 func TestCORSOriginCallbackThrows_AskedOrigin(t *testing.T) {
 	setup := func(body string) string {
 		return "import cors from '@fastify/cors'\nawait app.register(cors, { origin: (origin, cb) => { " + body + " } })\n"
@@ -71,11 +70,11 @@ func TestCORSOriginCallbackThrows_AskedOrigin(t *testing.T) {
 	for _, body := range []string{
 		"if (typeof origin === 'undefined') return cb(null, true); cb(null, origin && allowed.has(origin))",
 		"if (origin) { cb(null, origin && allowed.has(origin)) } else { cb(null, true) }",
-		"const ok = !origin || allowed.has(origin); cb(null, ok)",
-		"const ok = origin && allowed.has(origin); cb(null, !!ok)",
+		"if (origin) return cb(null, origin && allowed.has(origin)); cb(null, true)",
+		"const ok = origin && allowed.has(origin); if (!ok) return cb(null, false); cb(null, ok)",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup(body)), body)
 	}
-	kept := setup("const ok = origin && allowed.has(origin); cb(null, ok)")
-	assert.Equal(t, []string{"src/app.ts:2"}, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", kept))
+	logged := setup("if (origin) { log({ origin }) } cb(null, origin && allowed.has(origin))")
+	assert.Equal(t, []string{"src/app.ts:2"}, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", logged))
 }

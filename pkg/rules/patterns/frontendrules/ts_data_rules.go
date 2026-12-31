@@ -619,9 +619,9 @@ var (
 	jsTextOrZeroAfterPlus    = regexp.MustCompile("^\\+\\s*(?:['\"`]|0[0_.]*(?:[^\\w.]|$))")
 	jsTypeArgumentsEnd       = regexp.MustCompile(`[\w$]<[\w$.,|\[\] ]+>$`)
 	jsArithmeticPrefix       = regexp.MustCompile(`^\s*[+\-*/%]`)
-	// jsAddedBefore is a number or a name added in front of a fallback, with
-	// nothing before it in the sum: group 1.
-	jsAddedBefore        = regexp.MustCompile(`(?:[=(,:?\[{;]\s*|^\s*|\breturn\s+)(\d[\d_]*(?:\.\d+)?|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\+\s*$`)
+	// jsAddedBefore is a name added in front of a fallback, with nothing before it
+	// in the sum: group 1.
+	jsAddedBefore        = regexp.MustCompile(`=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\+\s*$`)
 	jsArithmeticSuffix   = regexp.MustCompile(`[+\-*/%]\s*$`)
 	jsAssignedBefore     = regexp.MustCompile(`([\w$\])])\s*=\s*$`)
 	jsKeywordBeforeParen = regexp.MustCompile(`(?:^|[^\w$.])(?:return|case|await|yield|typeof|void|else|in|of)$`)
@@ -709,12 +709,8 @@ func metricFallbackStartsCount(f patternkit.JsFlat, start, end, name, nameEnd in
 		return true
 	}
 	property := strings.ReplaceAll(strings.TrimSpace(f.Text[name:nameEnd]), "?.", ".")
-	if m := jsAddedBefore.FindStringSubmatchIndex(before); m != nil && !jsArithmeticPrefix.MatchString(rest) { // 10 + (x ?? 0)
-		head, added := before[:m[2]], before[m[2]:m[3]]
-		if added[0] >= '0' && added[0] <= '9' {
-			return !isZeroNumber(added)
-		}
-		return assignsTo(head, property)
+	if m := jsAddedBefore.FindStringSubmatchIndex(before); m != nil && !jsArithmeticPrefix.MatchString(rest) { // sum = value + (sum ?? 0)
+		return assignsTo(before[:m[2]], property)
 	}
 	restCode := strings.TrimLeft(rest, " \t\r\n")
 	if !strings.HasPrefix(restCode, "+") || jsTextOrZeroAfterPlus.MatchString(restCode) {

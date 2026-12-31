@@ -84,9 +84,10 @@ var (
 	inArrayPattern = regexp.MustCompile(`^\s*(?:,[^\[\]=()]*)?\]\s*(?:=[^=>]|\)\s*=>|,[^()]*\)\s*=>|of\b)`)
 	arrayPattern   = regexp.MustCompile(`(?:\b(?:const|let|var)\s+|\(\s*)\[[^\[\]=()]*$`)
 	// sameElements is a method that returns elements of the same list.
-	sameElements  = regexp.MustCompile(`\.\s*(?:filter|slice|sort|toSorted|reverse|toReversed)\s*$`)
-	chainedList   = regexp.MustCompile(`(\))\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
-	listAtEnd     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??$`)
+	sameElements = regexp.MustCompile(`\.\s*(?:filter|slice|sort|toSorted|reverse|toReversed)\s*$`)
+	chainedList  = regexp.MustCompile(`(\))\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
+	// listAtEnd is the list a chain starts with, or a copy of it: [...rows].
+	listAtEnd     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??$|\[\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\]$`)
 	listOfType    = regexp.MustCompile(`^(?:([A-Z][\w$]*)\[\]|(?:Readonly)?Array\s*<\s*([A-Z][\w$]*)\s*>)$`)
 	tsPrimitive   = regexp.MustCompile(`^(?:number|string|boolean|bigint|any|unknown|object|never)\b`)
 	rowDeclared   = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
@@ -393,7 +394,7 @@ func (t typedNames) declaredAt(pos int, name string, statement patternkit.JsSpan
 	if m := declaredType.FindStringSubmatch(after); m != nil {
 		written := withoutMissing(m[1])
 		if written == "" {
-			return typedName{}, true
+			return typedName{}, false // ready ? rows : null
 		}
 		known := written[0] >= 'A' && written[0] <= 'Z' || tsPrimitive.MatchString(written)
 		return typedName{typ: written}, known // { row: data } is a property of another object
