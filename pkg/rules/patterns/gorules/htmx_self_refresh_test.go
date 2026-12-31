@@ -34,6 +34,7 @@ func TestHtmxSwapTargetTotalReloadsItself(t *testing.T) {
 		"the list loads itself first":           `<section id="items"><div hx-get="/stock/items" hx-trigger="load, stock-changed from:body" hx-target="#items"></div>{{range .Rows}}{{end}}</section><div hx-get="/stock/summary" hx-trigger="stock-changed from:body">{{.TotalOnHand}}</div>`,
 		"a fragment loaded into a place": `{{template "place" (blockAt "summary" events)}}
 ` + listByFunc + place + summary,
+		"a place in with": `{{with blockAt "summary" "load, stock-changed from:body"}}<section hx-get="{{.URL}}" hx-trigger="{{.Trigger}}"></section>{{end}}` + list + summary,
 		"a fragment, events as text": `{{template "place" (blockAt "summary" "load, stock-changed from:body")}}
 ` + list + place + summary,
 	}
@@ -76,6 +77,8 @@ func TestHtmxSwapTargetTotalReloadsItself(t *testing.T) {
 <div hx-get="/stock/summary" hx-trigger="change">{{.TotalOnHand}}</div>`,
 		"a fragment rendered in place": `{{template "place" (blockAt "summary" events)}}{{template "summary" .}}
 ` + listByFunc + place + summary,
+		"a place in with on other events": `{{with blockAt "summary" "price-changed from:body"}}<section hx-get="{{.URL}}" hx-trigger="{{.Trigger}}"></section>{{end}}` + list + summary,
+		"a place after with":              `{{with blockAt "summary" "stock-changed from:body"}}{{end}}<section hx-get="{{.URL}}" hx-trigger="stock-changed from:body"></section>` + list + summary,
 		"a fragment on other events": `{{template "place" (blockAt "summary" "price-changed from:body")}}
 ` + listByFunc + place + summary,
 		"a fragment nobody loads": listByFunc + place + summary,

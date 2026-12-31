@@ -6,6 +6,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -28,7 +29,8 @@ func init() {
 // A step is a call assigning a value and an error, a return on the error, and
 // a call handed the value; the later step does not use anything the earlier
 // one produced. The error cannot travel up from a function without results,
-// so the return ends the whole pass.
+// so the return ends the whole pass. A failure answered through an
+// http.ResponseWriter ends the only response there is, not a pass.
 func NewIndependentChecksAbortTogetherRule() *patternkit.TypedFuncRule {
 	r := &patternkit.TypedFuncRule{
 		BaseRule: rules.NewBaseRule(
@@ -115,6 +117,9 @@ func fetchActStep(info *types.Info, list []ast.Stmt, at int) (passStep, bool) {
 	if name, isCheck := patternkit.ErrNotNilName(check.Cond); !isCheck || name != errIdent.Name {
 		return passStep{}, false
 	}
+	if answersRequest(info, check.Body) {
+		return passStep{}, false
+	}
 	if ret, isReturn := check.Body.List[len(check.Body.List)-1].(*ast.ReturnStmt); !isReturn || len(ret.Results) > 0 {
 		return passStep{}, false
 	}
@@ -127,6 +132,14 @@ func fetchActStep(info *types.Info, list []ast.Stmt, at int) (passStep, bool) {
 		return passStep{}, false
 	}
 	return passStep{at: at, call: call, check: check}, true
+}
+
+// answersRequest reports a block that uses an http.ResponseWriter.
+func answersRequest(info *types.Info, body *ast.BlockStmt) bool {
+	return helpers.ContainsNode(body, func(id *ast.Ident) bool {
+		v, ok := info.Uses[id].(*types.Var)
+		return ok && patternkit.IsNamedType(v.Type(), "net/http", "ResponseWriter")
+	})
 }
 
 // independentStep reports a later step whose call uses nothing defined from

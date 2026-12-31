@@ -406,6 +406,64 @@ func (m *Monitor) Propagates(ctx context.Context) error {
 	}))
 }
 
+// A handler answers the request with its failure: the steps make one response,
+// and nobody waits for the second without the first. A pass a handler starts,
+// or a branch that only logs, answers nobody.
+func TestIndependentChecksAbortTogether_Handler(t *testing.T) {
+	assert.Equal(t, []string{"api/api.go:36"}, patterntest.TypedFuncFindings(t, NewIndependentChecksAbortTogetherRule(), map[string]string{
+		"api/api.go": `package api
+
+import (
+	"log"
+	"net/http"
+)
+
+type API struct{}
+
+func (a *API) links() ([]string, error)                 { return nil, nil }
+func (a *API) marks() ([]string, error)                 { return nil, nil }
+func (a *API) fail(w http.ResponseWriter, err error)    {}
+func (a *API) add(items []string, more []string)        {}
+func (a *API) send(w http.ResponseWriter, i []string)   {}
+
+func (a *API) Feed(w http.ResponseWriter, r *http.Request) {
+	var items []string
+	links, err := a.links()
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	a.add(items, links)
+	marks, err := a.marks()
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	a.add(items, marks)
+	a.send(w, items)
+}
+
+func (a *API) Refresh(w http.ResponseWriter, r *http.Request) {
+	go func() {
+		links, err := a.links()
+		if err != nil {
+			log.Println(err)
+			return
+		}
+		a.add(nil, links)
+		marks, err := a.marks()
+		if err != nil {
+			log.Println(err)
+			return
+		}
+		a.add(nil, marks)
+	}()
+	w.WriteHeader(202)
+}
+`,
+	}))
+}
+
 // A zero passed for a parameter the callee returns as the answer of a case
 // makes that case always answer zero.
 func TestZeroArgumentAnsweredByCallee(t *testing.T) {

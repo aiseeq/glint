@@ -223,7 +223,7 @@ func NewContentDispositionUnescapedRule() *patternkit.TypedFuncRule {
 			if !ok || !setsContentDisposition(scope.Info, call) {
 				return true
 			}
-			if (&nameText{info: scope.Info, fn: fn}).unescaped(call.Args[1], 0) {
+			if (&nameText{scope: scope, fn: fn}).unescaped(call.Args[1], 0) {
 				findings = append(findings, patternkit.FuncFinding{Node: call, Message: "Content-Disposition is built with %s or concatenation from text the server does not choose — a quote or a semicolon in it breaks the header"})
 			}
 			return true
@@ -249,27 +249,28 @@ func setsContentDisposition(info *types.Info, call *ast.CallExpr) bool {
 }
 
 // nameText follows the value of a header through the local variables of a
-// function.
+// function and into the functions of the project that build it.
 type nameText struct {
-	info *types.Info
-	fn   *ast.FuncDecl
+	scope  patternkit.FuncScope
+	fn     *ast.FuncDecl
+	caller *nameText                 // the function that calls fn, nil for the one with the header
+	args   map[types.Object]ast.Expr // what the caller gives to the parameters
 }
 
-// maxNameDepth bounds how many local assignments a value is followed through.
-const maxNameDepth = 3
+// maxNameDepth bounds how many assignments and calls a value is followed through.
+const maxNameDepth = 4
 
 // unescaped reports a header value that puts text the server does not choose
 // in with %s, %v or +.
 func (t *nameText) unescaped(expr ast.Expr, depth int) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
-		return patternkit.IsPkgFunc(t.info, e, "fmt", "Sprintf") && t.sprintfCarries(e, depth)
+		return patternkit.IsPkgFunc(t.scope.Info, e, "fmt", "Sprintf") && t.sprintfCarries(e, depth)
 	case *ast.BinaryExpr:
 		return e.Op == token.ADD && (t.carries(e.X, depth) || t.carries(e.Y, depth))
 	case *ast.Ident:
-		if value := t.local(e); value != nil && depth < maxNameDepth {
-			return t.unescaped(value, depth+1)
-		}
+		values, _ := t.assigned(e)
+		return depth < maxNameDepth && slices.ContainsFunc(values, func(value ast.Expr) bool { return t.unescaped(value, depth+1) })
 	}
 	return false
 }
@@ -279,7 +280,7 @@ func (t *nameText) sprintfCarries(call *ast.CallExpr, depth int) bool {
 	if len(call.Args) == 0 {
 		return false
 	}
-	tv, ok := t.info.Types[call.Args[0]]
+	tv, ok := t.scope.Info.Types[call.Args[0]]
 	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
 		return false
 	}
@@ -292,44 +293,137 @@ func (t *nameText) sprintfCarries(call *ast.CallExpr, depth int) bool {
 }
 
 // carries reports a string value that may hold any text: a field, a
-// parameter, what a call returns. A constant, a formatted time or number, and
-// a String of a non-string value hold no quote.
+// parameter, what a library call returns. A constant, a formatted time or
+// number, and a String of a non-string value hold no quote.
 func (t *nameText) carries(expr ast.Expr, depth int) bool {
-	tv, ok := t.info.Types[expr]
+	tv, ok := t.scope.Info.Types[expr]
 	if !ok || tv.Value != nil {
 		return false
 	}
-	if basic, ok := tv.Type.Underlying().(*types.Basic); !ok || basic.Kind() != types.String {
+	if !mayBeString(tv.Type) {
 		return false
 	}
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
-		if patternkit.IsPkgFunc(t.info, e, "fmt", "Sprintf") {
-			return t.sprintfCarries(e, depth)
-		}
-		if fn := patternkit.StaticFunc(t.info, e); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "strconv" {
-			return false
-		}
-		if sel, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr); ok && (sel.Sel.Name == "Format" || sel.Sel.Name == "String") {
-			return false
-		}
+		return t.resultCarries(e, depth)
 	case *ast.BinaryExpr:
 		return t.carries(e.X, depth) || t.carries(e.Y, depth)
 	case *ast.Ident:
-		if value := t.local(e); value != nil && depth < maxNameDepth {
-			return t.carries(value, depth+1)
-		}
+		return depth >= maxNameDepth || t.variableCarries(e, depth+1)
 	}
 	return true
 }
 
-// local returns the value a local variable is assigned once.
-func (t *nameText) local(ident *ast.Ident) ast.Expr {
-	v, ok := t.info.ObjectOf(ident).(*types.Var)
-	if !ok {
-		return nil
+// mayBeString reports a string type or a type parameter that accepts string.
+func mayBeString(typ types.Type) bool {
+	if parameter, ok := types.Unalias(typ).(*types.TypeParam); ok {
+		constraint, ok := parameter.Constraint().Underlying().(*types.Interface)
+		return ok && types.Satisfies(types.Typ[types.String], constraint)
 	}
-	return patternkit.SingleAssignment(t.info, t.fn, v)
+	basic, ok := typ.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.String
+}
+
+// variableCarries reports a variable that may hold any text: one from outside
+// the function, or with such a text among its values.
+func (t *nameText) variableCarries(ident *ast.Ident, depth int) bool {
+	object := t.scope.Info.ObjectOf(ident)
+	values, known := t.assigned(ident)
+	if arg, given := t.args[object]; given {
+		known = known && !t.caller.carries(arg, depth)
+	} else if object.Pos() < t.fn.Body.Pos() || t.fn.Body.End() < object.Pos() {
+		return true
+	}
+	return !known || slices.ContainsFunc(values, func(value ast.Expr) bool { return t.carries(value, depth) })
+}
+
+// resultCarries reports a call whose result may hold any text: that of a
+// library, or of a function of the project that returns such a text.
+func (t *nameText) resultCarries(call *ast.CallExpr, depth int) bool {
+	if patternkit.IsPkgFunc(t.scope.Info, call, "fmt", "Sprintf") {
+		return t.sprintfCarries(call, depth)
+	}
+	if fn := patternkit.StaticFunc(t.scope.Info, call); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "strconv" {
+		return false
+	}
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && (sel.Sel.Name == "Format" || sel.Sel.Name == "String") {
+		return false
+	}
+	callee, ok := t.scope.Callee(call)
+	if !ok || depth >= maxNameDepth {
+		return true
+	}
+	scope := t.scope
+	scope.Info = callee.Info
+	inner := &nameText{scope: scope, fn: callee.Decl, caller: t, args: make(map[types.Object]ast.Expr)}
+	at := 0
+	for _, field := range callee.Decl.Type.Params.List {
+		for _, name := range field.Names {
+			if at < len(call.Args) {
+				inner.args[callee.Info.Defs[name]] = call.Args[at]
+			}
+			at++
+		}
+	}
+	carries := false
+	patternkit.InspectOwnBody(callee.Decl.Body, func(n ast.Node) {
+		if ret, isReturn := n.(*ast.ReturnStmt); isReturn {
+			carries = carries || len(ret.Results) != 1 || inner.carries(ret.Results[0], depth+1)
+		}
+	})
+	return carries
+}
+
+// assigned returns every value the function gives a variable; known is false
+// when it is also set some other way: by a call with several results, a range
+// or through its address, as the parameter of a closure or by a type switch.
+func (t *nameText) assigned(ident *ast.Ident) (values []ast.Expr, known bool) {
+	object := t.scope.Info.ObjectOf(ident)
+	is := func(expr ast.Expr) bool {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		return ok && t.scope.Info.ObjectOf(id) == object
+	}
+	known = true
+	_, declared := t.args[object]
+	ast.Inspect(t.fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.RangeStmt:
+			known = known && (n.Key == nil || !is(n.Key)) && (n.Value == nil || !is(n.Value))
+		case *ast.UnaryExpr:
+			known = known && (n.Op != token.AND || !is(n.X))
+		}
+		left, right, declares := assignmentIn(n)
+		for i, name := range left {
+			if !is(name) {
+				continue
+			}
+			declared = declared || declares
+			switch len(right) {
+			case len(left):
+				values = append(values, right[i])
+			case 0: // var name string
+			default:
+				known = false
+			}
+		}
+		return true
+	})
+	return values, known && declared
+}
+
+// assignmentIn returns the two sides of an assignment or of a declaration in
+// a node.
+func assignmentIn(n ast.Node) (left, right []ast.Expr, declares bool) {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		return n.Lhs, n.Rhs, n.Tok == token.DEFINE
+	case *ast.ValueSpec:
+		for _, name := range n.Names {
+			left = append(left, name)
+		}
+		return left, n.Values, true
+	}
+	return nil, nil, false
 }
 
 // WebStorageHoldsTokenRule detects a session token written into

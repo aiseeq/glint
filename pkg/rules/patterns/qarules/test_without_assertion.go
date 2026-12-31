@@ -153,24 +153,24 @@ func testingImportNames(file *ast.File) map[string]bool {
 // testingPointer reports whether the type expression is *<testing>.<name>.
 func testingPointer(expr ast.Expr, testingPkgs map[string]bool, name string) bool {
 	star, ok := expr.(*ast.StarExpr)
-	return ok && testingSelector(star.X, testingPkgs, name)
+	return ok && pkgSelector(star.X, testingPkgs, name)
 }
 
-// testingSelector reports whether the expression is <testing>.<name>.
-func testingSelector(expr ast.Expr, testingPkgs map[string]bool, name string) bool {
+// pkgSelector reports whether the expression is <package>.<name>.
+func pkgSelector(expr ast.Expr, pkgs map[string]bool, name string) bool {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != name {
 		return false
 	}
 	pkg, ok := sel.X.(*ast.Ident)
-	return ok && testingPkgs[pkg.Name]
+	return ok && pkgs[pkg.Name]
 }
 
 // isTestingHandleType reports whether a parameter of this type can fail the
 // test: *testing.T, *testing.B, *testing.F or testing.TB.
 func isTestingHandleType(expr ast.Expr, testingPkgs map[string]bool) bool {
 	return testingPointer(expr, testingPkgs, "T") || testingPointer(expr, testingPkgs, "B") ||
-		testingPointer(expr, testingPkgs, "F") || testingSelector(expr, testingPkgs, "TB")
+		testingPointer(expr, testingPkgs, "F") || pkgSelector(expr, testingPkgs, "TB")
 }
 
 // scopeTestingHandles returns the testing handles visible inside a function

@@ -128,6 +128,119 @@ func exportQuoted(w http.ResponseWriter, report Report) {
 	}))
 }
 
+// A function of the project that builds the name is read: one of a number, a
+// date and constants is safe, one that puts its text argument in is not.
+func TestContentDispositionNameOfFunction(t *testing.T) {
+	assert.Equal(t, []string{"api/export.go:40", "api/export.go:44", "api/export.go:49", "api/export.go:53"}, patterntest.TypedRuleFindings(t, NewContentDispositionUnescapedRule(), map[string]string{
+		"api/export.go": `package api
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func numbered(rows int, day time.Time, named bool) string {
+	name := fmt.Sprintf("orders-%d-%s", rows, day.Format(time.DateOnly))
+	if !named {
+		name += "-no-names"
+	}
+	return name + ".csv"
+}
+
+func held(holder string) string { return "orders-" + holder + ".csv" }
+
+func either(holder string, rows int) (name string) {
+	if rows > 0 {
+		return numbered(rows, time.Now(), true)
+	}
+	name = holder
+	return
+}
+
+func exportNumbered(w http.ResponseWriter, rows int) {
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", numbered(rows, time.Now(), false)))
+}
+
+func exportKind(w http.ResponseWriter) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+held("all"))
+}
+
+func set(w http.ResponseWriter, name string) {
+	w.Header().Set("X-Name", name)
+}
+
+func exportHeld(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+held(r.FormValue("holder")))
+}
+
+func exportEither(w http.ResponseWriter, holder string) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+either(holder, 1))
+}
+
+func again(name string) string { return again(name) + "x" }
+func exportAgain(w http.ResponseWriter, holder string) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+again(holder))
+}
+
+func exportGrown(w http.ResponseWriter, holder string) { name := "a"; name += holder
+	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+}
+`,
+	}))
+}
+
+// A variable the function does not assign itself may hold any text.
+func TestContentDispositionNameGivenToVariable(t *testing.T) {
+	assert.Equal(t, []string{"api/export.go:13", "api/export.go:20", "api/export.go:37", "api/export.go:42", "api/export.go:7"}, patterntest.TypedRuleFindings(t, NewContentDispositionUnescapedRule(), map[string]string{
+		"api/export.go": `package api
+
+import ("fmt"; "net/http")
+
+func exportClosure(w http.ResponseWriter, r *http.Request) {
+	send := func(name string) {
+		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+	}
+	send(r.FormValue("name"))
+	switch v := any(r.FormValue("name")).(type) {
+	case string:
+		_ = v
+		w.Header().Set("Content-Disposition", "attachment; filename="+v)
+	}
+}
+
+func same[T ~string](text T) T { return text }
+
+func exportGeneric(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+same(r.FormValue("name")))
+	w.Header().Set("Content-Disposition", "attachment; filename="+same("orders.csv"))
+	var name string
+	if r.Method == http.MethodGet {
+		name = "orders.csv"
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+}
+
+func exportNumber[T ~int | ~int64](w http.ResponseWriter, id T) {
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%v.csv", id))
+}
+
+func exportDefault(w http.ResponseWriter, value, name string) {
+	if value == "" {
+		value = "attachment; filename=" + name
+	}
+	w.Header().Set("Content-Disposition", value)
+}
+
+func exportNamed(w http.ResponseWriter, name string) (value string) {
+	value = "attachment; filename=" + name
+	w.Header().Set("Content-Disposition", value)
+	return value
+}
+`,
+	}))
+}
+
 // A session token written into web storage outlives the session and is open
 // to any script on the page.
 func TestWebStorageHoldsToken(t *testing.T) {

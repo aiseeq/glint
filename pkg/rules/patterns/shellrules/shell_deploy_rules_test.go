@@ -49,6 +49,41 @@ echo "switched"
 	}))
 }
 
+// A list whose last command ends the script is a check: the message after it is
+// printed when nothing bad was found.
+func TestShellAndListFailurePassesCheck(t *testing.T) {
+	assert.Empty(t, patterntest.ShellFindings(t, "shell-and-list-failure-passes", map[string]string{
+		"check.sh": `#!/bin/bash
+set -euo pipefail
+fail() {
+    echo "FAIL: $1" >&2
+    exit 1
+}
+verify() {
+    grep -q extra out.txt && return 1
+    echo "ok"
+}
+grep -q extra out.txt && fail "extra line"
+echo "check: ok"
+grep -q extra out.txt && grep -q more out.txt && exit 2
+echo "check: ok"
+`,
+	}))
+	assert.Equal(t, []string{"check.sh:5", "check.sh:7", "check.sh:9"}, patterntest.ShellFindings(t, "shell-and-list-failure-passes", map[string]string{
+		"check.sh": `#!/bin/bash
+set -euo pipefail
+warn() { echo "WARN: $1" >&2; }
+failed() { [[ -n "$1" ]] && exit 1; }
+grep -q extra out.txt && warn "extra line"
+echo "check: ok"
+proxy -t && exit 0
+echo "switched"
+proxy -t && failed "$1"
+echo "switched"
+`,
+	}))
+}
+
 // docker ps includes restarting containers, and its name filter matches
 // substrings, so grepping its output is not a running-state check.
 func TestDockerPSNameFilterAsRunningCheck(t *testing.T) {

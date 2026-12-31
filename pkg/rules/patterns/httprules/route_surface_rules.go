@@ -418,9 +418,11 @@ func (r *CDNAssetWithoutIntegrityRule) AnalyzeFile(ctx *core.FileContext) []*cor
 	if !ctx.IsTemplate() {
 		return nil
 	}
-	// Pages kept with the documentation (mockups, prototypes, reports) are
-	// not served by the application.
-	if slices.Contains(strings.Split(filepath.ToSlash(ctx.RelPath), "/"), "docs") {
+	// Pages kept with the documentation (mockups, prototypes, reports) and pages
+	// recorded as test data are not served by the application.
+	if ctx.IsTestFile() || slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Dir(ctx.RelPath)), "/"), func(dir string) bool {
+		return dir == "docs" || dir == "fixtures" || dir == "__fixtures__"
+	}) {
 		return nil
 	}
 	text := string(ctx.Content)

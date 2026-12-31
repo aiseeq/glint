@@ -332,6 +332,70 @@ const shown = (s?.openCount || 0) >= 1
 `))
 }
 
+// The zero a step is added to is where a count begins, and the zero of an
+// accumulator is where its sum begins: neither shows a missing value.
+func TestMetricFallbackZeroStartsCount(t *testing.T) {
+	rule := NewMissingAmountCoercedToZeroRule()
+	for _, line := range []string{
+		"const percent = (job.percent ?? 0) + 10",
+		"const percent = ((job.percent ?? 0)) + 0.5",
+		"const percent = Math.min(100, (job.percent || 0) + 1_000)",
+		"const attempt = (job ? job.retryCount : 0) + 1",
+		"const attempt = (Number(job.retryCount) || 0) + 1",
+		"return (job.percent ?? 0) + 10",
+		"const percent = (job.percent ?? 0) + 10\nconst next = 1",
+		"const percent = (job.percent ?? 0)\n  + 10\n",
+		"return (job.percent ?? 0) > 0",
+		"const busy = limit > (job.percent ?? 0)",
+		"const busy = limit >= (job.percent ?? 0)",
+		"totals.sum = (totals.sum ?? 0) + value",
+		"totals.sum = (totals?.sum ?? 0) + value * 2",
+		"if (value) totals.sum = (totals.sum ?? 0) + value",
+		"totals.sum = (Number(totals.sum) || 0) + value",
+		"this.state.byDay[key].total.sum = (this.state.byDay[key].total.sum ?? 0) + value",
+		"days['a'].all.sum = (days['a'].all.sum ?? 0) + value",
+		"totals.sum =\n  (totals.sum ?? 0) + value",
+	} {
+		assert.Empty(t, patterntest.LinesOf(t, rule, "src/lib/progress.ts", line+"\n"), line)
+	}
+	for _, line := range []string{
+		"const rate = stats.rate ?? 0",
+		"const [rate] = useState<number>(stats.rate ?? 0)",
+		"const percent = (t.percent ?? 0) + bonus",
+		"const percent = bonus + (t.percent ?? 0)",
+		"const percent = (t.percent ?? 0) + 0",
+		"const percent = (t.percent ?? 0) + 10 + bonus",
+		"const percent = (t.percent ?? 0) + 10 * bonus",
+		"const percent = bonus + 10 + (t.percent ?? 0)",
+		"const percent = bonus + (t.percent ?? 0) + 10",
+		"const percent = (t.percent ?? 0) * 10",
+		"const percent = (t.percent ?? 0) - 10",
+		"const label = (t.percent ?? 0) + '10'",
+		"const percent = (t.percent ?? 0) + 10\n  + bonus",
+		"const percent = (t.percent ?? 0) + 10\n  * bonus",
+		"stats.rate = (stats.rate ?? 0) + '%'",
+		"stats.rate = (stats.rate ?? 0) + `%`",
+		"stats.rate = (stats.rate ?? 0) + 0",
+		"stats.rate = 'Rate ' + (stats.rate ?? 0)",
+		"stats.rate = value + (stats.rate ?? 0) * 3",
+		"const text = format?.(t.percent ?? 0) + 10",
+		"const text = ц(t.percent ?? 0) + 10",
+		"const percent = t.percent ?? 0 + 10",
+		"const text = format(t.percent ?? 0) + 10",
+		"totals.sum = (order.sum ?? 0) + value",
+		"all.totals.sum = (totals.sum ?? 0) + value",
+		"totals.sum = (totals.sum ?? 0) * value",
+		"totals.sum = (totals.sum ?? 0)",
+		"totals.sum = format(value + (totals.sum ?? 0))",
+		"totals.sum += (totals.sum ?? 0) + value",
+		"totals.sum = totals.sum + (item.sum ?? 0)",
+		"totals.sum = (totals.sum ?? 0) + (item.sum ?? 0)",
+		"days['a'].all.sum = (days['b'].all.sum ?? 0) + value",
+	} {
+		assert.Equal(t, []string{"src/lib/report.ts:1"}, patterntest.LinesOf(t, rule, "src/lib/report.ts", line+"\n"), line)
+	}
+}
+
 func TestMetricFallbackZeroNegatives(t *testing.T) {
 	rule := NewMissingAmountCoercedToZeroRule()
 	assert.Empty(t, patterntest.LinesOf(t, rule, "src/lib/metrics.ts", `export function metrics(stats: Stats, value: number, response: Response) {

@@ -132,11 +132,16 @@ var (
 )
 
 // checkAndListFailurePasses reports, under set -e, a && list of commands
-// ended by a newline or ; and followed by a success message.
+// ended by a newline or ; and followed by a success message. A list that ends in
+// a failure, grep -q bad out && exit 1, is a check: going on is its success.
 func checkAndListFailurePasses(r *shellRule, src *patternkit.ShellSource) []*core.Violation {
 	options := scriptOptionsOf(src)
 	if options == nil {
 		return nil
+	}
+	var failing map[string]bool // functions that always leave with a failure
+	if options.tree != nil {
+		failing = exitingFunctionNames(options.tree)
 	}
 	var out []*core.Violation
 	steps := src.Steps()
@@ -153,6 +158,9 @@ func checkAndListFailurePasses(r *shellRule, src *patternkit.ShellSource) []*cor
 		}
 		first := steps[start].Text
 		if testCommand.MatchString(first) || conditionStart.MatchString(first) || blockEnd.MatchString(first) {
+			continue
+		}
+		if last := parseShellUnit(steps[end].Text); last != nil && branchExitsNonzero(last.Stmts, failing) {
 			continue
 		}
 		next := patternkit.CommandPrefix.ReplaceAllString(steps[end+1].Text, "")
