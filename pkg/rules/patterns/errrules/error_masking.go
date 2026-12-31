@@ -271,16 +271,18 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 	if !sourceOK {
 		return nil
 	}
-	if !guardBodyOnlyAssigns(stmt.Body) {
+	scopes := patternkit.FileScopes(ctx)
+	if !guardBodyOnlyAssigns(scopes, stmt) {
 		return nil
 	}
+	targets := guardAssignTargets(scopes, stmt)
 	// Уточнение готового значения прощается, пока разбирается не запрос
 	// клиента: неразобранный параметр запроса — ошибка клиента, и ответ с
 	// подставленным значением её прячет.
 	sourceCall := errSourceExpr(fn.Body, stmt, errName)
 	fromRequest := parsesRequestInput(fn.Body, sourceCall)
-	if guardOnlyRefinesReadyValues(ctx, fn, stmt) && !fromRequest &&
-		!setsFilterParam(fn, stmt) && !keepsDomainPresetOnRead(fn, stmt, sourceCall) {
+	if guardOnlyRefinesReadyValues(ctx.GoAST, fn, stmt, targets) && !fromRequest &&
+		!setsFilterParam(fn, targets) && !keepsDomainPresetOnRead(fn, stmt, sourceCall, targets) {
 		return nil
 	}
 	// err == nil && v > 0 on a parse is a test of the input's shape: a value
@@ -306,27 +308,19 @@ func (r *ErrorMaskingRule) checkSuccessOnlyGuard(ctx *core.FileContext, fn *ast.
 // «оставить как было» — значение по умолчанию видно в коде рядом. Потеря данных
 // начинается там, где цель пуста (var x T) или накапливается через append: тогда
 // сбой неотличим от «данных не было».
-func guardOnlyRefinesReadyValues(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
-	targets := guardAssignTargets(stmt.Body)
-	if len(targets) == 0 {
-		return false
-	}
-	for name, accumulates := range targets {
-		if accumulates {
+func guardOnlyRefinesReadyValues(file *ast.File, fn *ast.FuncDecl, stmt *ast.IfStmt, targets []*guardTarget) bool {
+	for _, target := range targets {
+		if target.accumulates || !target.hasValueBefore(file, fn, stmt) && !zeroStateHandledAfter(fn, stmt, target.name) {
 			return false
 		}
-		if hasValueBefore(ctx, fn, stmt, name) || zeroStateHandledAfter(fn, stmt, name) {
-			continue
-		}
-		return false
 	}
-	return true
+	return len(targets) > 0
 }
 
 // setsFilterParam reports a guard that writes a field of a filter parameter
 // (*ListFilter, SearchCriteria): input that does not parse drops the bound,
 // and the query widens to rows the caller did not ask for.
-func setsFilterParam(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
+func setsFilterParam(fn *ast.FuncDecl, targets []*guardTarget) bool {
 	filters := make(map[string]bool)
 	for _, field := range fn.Type.Params.List {
 		typeName := ""
@@ -343,8 +337,8 @@ func setsFilterParam(fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
 			filters[name.Name] = true
 		}
 	}
-	for name := range guardAssignTargets(stmt.Body) {
-		if filters[name] {
+	for _, target := range targets {
+		if filters[target.name] {
 			return true
 		}
 	}
@@ -366,12 +360,12 @@ func stripStar(expr ast.Expr) ast.Expr {
 //
 // The preset is not a default of this code but a domain choice made up for
 // the failure: a broken read takes the money path the record never chose.
-func keepsDomainPresetOnRead(fn *ast.FuncDecl, stmt *ast.IfStmt, source *ast.CallExpr) bool {
+func keepsDomainPresetOnRead(fn *ast.FuncDecl, stmt *ast.IfStmt, source *ast.CallExpr, targets []*guardTarget) bool {
 	if source == nil || len(source.Args) == 0 || !helpers.IsIdentNamed(source.Args[0], "ctx") {
 		return false
 	}
-	for name := range guardAssignTargets(stmt.Body) {
-		if presetToPackageConstant(fn.Body, stmt, name) {
+	for _, target := range targets {
+		if presetToPackageConstant(fn.Body, stmt, target.name) {
 			return true
 		}
 	}
@@ -442,25 +436,57 @@ func isZeroCheckOf(cond ast.Expr, name string) bool {
 	return false
 }
 
-// guardAssignTargets собирает имена, в которые пишет блок успеха. Значение флага —
-// накопление (append к самому себе), при нём прежнее содержимое цель не спасает.
-func guardAssignTargets(body *ast.BlockStmt) map[string]bool {
-	targets := make(map[string]bool)
-	ast.Inspect(body, func(n ast.Node) bool {
+// guardTarget — переменная, в которую пишет блок успеха.
+type guardTarget struct {
+	name        string
+	obj         types.Object // nil у имени, объявленного в другом файле пакета
+	scopes      *types.Info
+	accumulates bool // append к самой себе: прежнее содержимое цель не спасает
+}
+
+// is сообщает, что идентификатор — та же переменная. Тёзка цели, h из
+// `if h, ok := cache[id]; ok`, — другая. Чего файл не объявляет, сравнивается по
+// имени.
+func (t *guardTarget) is(ident *ast.Ident) bool {
+	if ident == nil || ident.Name != t.name {
+		return false
+	}
+	obj := t.scopes.ObjectOf(ident)
+	return obj == nil || t.obj == nil || obj == t.obj
+}
+
+// guardAssignTargets собирает переменные, в которые блок успеха пишет наружу.
+func guardAssignTargets(scopes *types.Info, stmt *ast.IfStmt) []*guardTarget {
+	var targets []*guardTarget
+	ast.Inspect(stmt.Body, func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
 		if !ok || assign.Tok != token.ASSIGN {
 			return true
 		}
 		for i, lhs := range assign.Lhs {
-			name := rootIdentName(lhs)
-			if name == "" {
+			ident := rootIdent(lhs)
+			if ident == nil || declaredWithin(scopes, ident, stmt) {
 				continue
 			}
-			targets[name] = targets[name] || i < len(assign.Rhs) && isAppendExprTo(assign.Rhs[i], name)
+			obj := scopes.ObjectOf(ident)
+			at := slices.IndexFunc(targets, func(t *guardTarget) bool { return t.name == ident.Name && t.obj == obj })
+			if at < 0 {
+				at = len(targets)
+				targets = append(targets, &guardTarget{name: ident.Name, obj: obj, scopes: scopes})
+			}
+			if i < len(assign.Rhs) && isAppendExprTo(assign.Rhs[i], ident.Name) {
+				targets[at].accumulates = true
+			}
 		}
 		return true
 	})
 	return targets
+}
+
+// declaredWithin сообщает, что переменная объявлена внутри узла.
+func declaredWithin(scopes *types.Info, ident *ast.Ident, node ast.Node) bool {
+	obj := scopes.ObjectOf(ident)
+	return obj != nil && node.Pos() <= obj.Pos() && obj.Pos() < node.End()
 }
 
 // rootIdentName возвращает имя переменной, в которую в итоге идёт запись:
@@ -502,71 +528,66 @@ func isAppendExprTo(expr ast.Expr, name string) bool {
 }
 
 // hasValueBefore проверяет, получила ли переменная значение до guard'а: параметр
-// или receiver (значение приходит от вызывающего), присваивание или var с
-// инициализатором. Голое `var x T` значением не считается. Тёзка цели, h из
-// `if h, ok := cache[id]; ok`, — другая переменная.
-func hasValueBefore(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
-	scopes := patternkit.FileScopes(ctx)
-	target := assignedVariable(scopes, stmt.Body, name)
-	isTarget := func(ident *ast.Ident) bool {
-		if ident == nil || ident.Name != name {
-			return false
-		}
-		obj := scopes.ObjectOf(ident)
-		return obj == nil || target == nil || obj == target // Имени из другого файла пакета проверка не знает.
-	}
-	// Параметры и receiver лежат в fn.Type.Params и fn.Recv — ast.Inspect по
-	// телу функции их не видит, проверяем явно.
-	for _, list := range []*ast.FieldList{fn.Recv, fn.Type.Params} {
-		if list != nil && slices.ContainsFunc(list.List, func(field *ast.Field) bool { return slices.ContainsFunc(field.Names, isTarget) }) {
-			return true
-		}
-	}
-
+// или receiver (значение приходит от вызывающего), элемент объемлющего range,
+// присваивание или var с инициализатором, в том числе на уровне пакета. Голое
+// `var x T` значением не считается.
+func (t *guardTarget) hasValueBefore(file *ast.File, fn *ast.FuncDecl, stmt *ast.IfStmt) bool {
+	params := []*ast.FieldList{fn.Recv, fn.Type.Params}
 	found := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if n == nil || n.Pos() >= stmt.Pos() {
 			return true
 		}
 		switch node := n.(type) {
+		case *ast.FuncLit:
+			params = append(params, node.Type.Params)
+		case *ast.RangeStmt:
+			// За пределами цикла не видно, была ли хоть одна итерация.
+			if stmt.End() <= node.End() && slices.ContainsFunc([]ast.Expr{node.Key, node.Value}, func(e ast.Expr) bool { return t.is(rootIdent(e)) }) {
+				found = true
+			}
 		case *ast.AssignStmt:
 			for i, lhs := range node.Lhs {
 				// x := decimal.Zero is the zero the failure leaves, not a value.
-				if isTarget(rootIdent(lhs)) && (len(node.Rhs) != len(node.Lhs) || !isZeroInit(node.Rhs[i])) {
+				if t.is(rootIdent(lhs)) && (len(node.Rhs) != len(node.Lhs) || !isZeroInit(node.Rhs[i])) {
 					found = true
 				}
 			}
 		case *ast.ValueSpec:
-			if len(node.Values) == 0 {
-				return true
-			}
-			for _, ident := range node.Names {
-				if isTarget(ident) {
-					found = true
-				}
+			if len(node.Values) > 0 && slices.ContainsFunc(node.Names, t.is) {
+				found = true
 			}
 		}
 		return true
 	})
-	return found
+	for _, list := range params {
+		if list != nil && slices.ContainsFunc(list.List, func(field *ast.Field) bool { return slices.ContainsFunc(field.Names, t.is) }) {
+			return true
+		}
+	}
+	if found {
+		return true
+	}
+	return t.initializedInPackage(file)
 }
 
-// assignedVariable возвращает переменную с этим именем, в которую пишет блок.
-func assignedVariable(scopes *types.Info, body *ast.BlockStmt, name string) types.Object {
-	var target types.Object
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.ASSIGN || target != nil {
-			return target == nil
+func (t *guardTarget) initializedInPackage(file *ast.File) bool {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
 		}
-		for _, lhs := range assign.Lhs {
-			if ident := rootIdent(lhs); ident != nil && ident.Name == name && target == nil {
-				target = scopes.ObjectOf(ident)
+		for _, spec := range gen.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok || len(value.Values) == 0 {
+				continue
+			}
+			if i := slices.IndexFunc(value.Names, t.is); i >= 0 {
+				return len(value.Values) != len(value.Names) || !isZeroInit(value.Values[i])
 			}
 		}
-		return true
-	})
-	return target
+	}
+	return false
 }
 
 // isZeroInit reports a zero value used as an initializer: "", 0, nil, T{},
@@ -673,7 +694,8 @@ func callAssignedToErr(assign *ast.AssignStmt, errName string) (string, bool) {
 
 // guardBodyOnlyAssigns требует, чтобы тело успеха писало наружу и не выходило из
 // функции: return, panic, continue и break — это уже явная развилка, а не тишина.
-func guardBodyOnlyAssigns(body *ast.BlockStmt) bool {
+func guardBodyOnlyAssigns(scopes *types.Info, stmt *ast.IfStmt) bool {
+	body := stmt.Body
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -687,7 +709,10 @@ func guardBodyOnlyAssigns(body *ast.BlockStmt) bool {
 		case *ast.BranchStmt:
 			terminates = true
 		case *ast.AssignStmt:
-			if node.Tok == token.ASSIGN {
+			if node.Tok == token.ASSIGN && slices.ContainsFunc(node.Lhs, func(lhs ast.Expr) bool {
+				ident := rootIdent(lhs)
+				return ident == nil || !declaredWithin(scopes, ident, stmt)
+			}) {
 				hasOuterAssign = true
 			}
 		case *ast.FuncLit:

@@ -381,3 +381,77 @@ func home(homes map[string]string, id, h string) string {
 }
 `), 1)
 }
+
+// Значение, с которым цель приходит к проверке, бывает и не присвоенным рядом:
+// это параметр замыкания, элемент range, инициализатор переменной пакета.
+func TestErrorMasking_ReadyValueBesideNamesake(t *testing.T) {
+	for name, body := range map[string]string{
+		"closure parameter": `func hosts(addr string) func(string) string {
+	return func(addr string) string {
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			addr = host
+		}
+		return addr
+	}
+}`,
+		"range element": `func hosts(addr string, addrs []string) []string {
+	var out []string
+	for _, addr := range addrs {
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			addr = host
+		}
+		out = append(out, addr)
+	}
+	return out
+}`,
+		"two variables of one name": `func hosts(peer *config, peers []*config, raw string) {
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		for _, peer := range peers {
+			peer.Home = host
+		}
+		peer.Home = host
+	}
+}`,
+		"initialized in the package": `var server = "localhost"
+
+func hosts(known map[string]string, raw string) {
+	if server, ok := known[raw]; ok {
+		println(server)
+		return
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		server = host
+	}
+}`,
+		"variable of the guard itself": `func hosts(addr string) string {
+	if addr, port, err := net.SplitHostPort(addr); err == nil {
+		addr = net.JoinHostPort(addr, port)
+		println(addr)
+	}
+	return addr
+}`,
+	} {
+		assert.Empty(t, successGuardViolations(t, "package dashboard\n\nimport \"net\"\n\ntype config struct{ Home string }\n\n"+body+"\n"), name)
+	}
+	for name, body := range map[string]string{
+		"empty in the package": `var server = ""
+
+func hosts(raw string) {
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		server = host
+	}
+}`,
+		"after the loop": `func hosts(addrs []string, raw string) string {
+	var addr string
+	for _, addr = range addrs {
+		println(addr)
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		addr = host
+	}
+	return addr
+}`,
+	} {
+		assert.Len(t, successGuardViolations(t, "package dashboard\n\nimport \"net\"\n\n"+body+"\n"), 1, name)
+	}
+}
