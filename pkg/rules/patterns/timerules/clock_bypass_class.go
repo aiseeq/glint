@@ -62,7 +62,7 @@ var (
 	jsClassHead = regexp.MustCompile(`\bclass\b[^{}();]*\{`)
 	jsClockRead = regexp.MustCompile(`\bnew\s+Date\s*(?:\(\s*\)|[^\s(\w$])|\bDate\s*\.\s*now\s*\(\s*\)`)
 	// jsMomentType is the type of a parameter that holds a moment, not a clock.
-	jsMomentType = regexp.MustCompile(`^\s*\??\s*:\s*(?:Date|number|string)\b`)
+	jsMomentType = regexp.MustCompile(`^\s*\??\s*:\s*(?:Date|number|string)\s*(?:[,;)}=]|$)`)
 	jsClockName  = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)`)
 	// jsClockKept is a field given a clock that a parameter holds.
 	jsClockKept = regexp.MustCompile(`\bthis\s*\.\s*[_#]?[A-Za-z][\w$]*\s*=\s*[\w$]+\s*\.\s*([A-Za-z_$][\w$]*)`)

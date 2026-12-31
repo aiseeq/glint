@@ -60,6 +60,8 @@ func TestClockBypass_ClassTakesItsClock(t *testing.T) {
 
 func TestClockBypass_ClassKeepsClockElsewhere(t *testing.T) {
 	for _, class := range []string{
+		"class Store {\n  constructor(private deps: Deps = { now: Date.now }) {}\n  touch(s) { s.at = this.deps.now() }",
+		"class Store {\n  constructor({ now }: Options = { now: Date.now }) { this.now = now }\n  touch(s) { s.at = this.now() }",
 		"class Store {\n  constructor(now) { this._now = now }\n  touch(s) { s.at = this._now() }",
 		"class Store {\n  #now\n  constructor(now) { this.#now = now } touch(s) { s.at = this.#now() }",
 		"class Store {\n  constructor(private deps: { now: () => Date }) {}\n  touch(s) { s.at = this.deps.now() }",

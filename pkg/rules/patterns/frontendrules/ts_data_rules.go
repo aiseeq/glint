@@ -709,8 +709,9 @@ func metricFallbackStartsCount(f patternkit.JsFlat, start, end, name, nameEnd in
 		return true
 	}
 	property := strings.ReplaceAll(strings.TrimSpace(f.Text[name:nameEnd]), "?.", ".")
-	if m := jsAddedBefore.FindStringSubmatchIndex(before); m != nil && !jsArithmeticPrefix.MatchString(rest) { // sum = value + (sum ?? 0)
-		return assignsTo(before[:m[2]], property)
+	if strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "+") { // sum = value + (sum ?? 0)
+		m := jsAddedBefore.FindStringSubmatchIndex(before)
+		return m != nil && !jsArithmeticPrefix.MatchString(rest) && assignsTo(before[:m[2]], property)
 	}
 	restCode := strings.TrimLeft(rest, " \t\r\n")
 	if !strings.HasPrefix(restCode, "+") || jsTextOrZeroAfterPlus.MatchString(restCode) {
