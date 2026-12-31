@@ -190,6 +190,40 @@ func exportGrown(w http.ResponseWriter, holder string) { name := "a"; name += ho
 	}))
 }
 
+// A variable the function does not assign itself may hold any text.
+func TestContentDispositionNameGivenToVariable(t *testing.T) {
+	assert.Equal(t, []string{"api/export.go:13", "api/export.go:20", "api/export.go:7"}, patterntest.TypedRuleFindings(t, NewContentDispositionUnescapedRule(), map[string]string{
+		"api/export.go": `package api
+
+import "net/http"
+
+func exportClosure(w http.ResponseWriter, r *http.Request) {
+	send := func(name string) {
+		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+	}
+	send(r.FormValue("name"))
+	switch v := any(r.FormValue("name")).(type) {
+	case string:
+		_ = v
+		w.Header().Set("Content-Disposition", "attachment; filename="+v)
+	}
+}
+
+func same[T ~string](text T) T { return text }
+
+func exportGeneric(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Disposition", "attachment; filename="+same(r.FormValue("name")))
+	w.Header().Set("Content-Disposition", "attachment; filename="+same("orders.csv"))
+	var name string
+	if r.Method == http.MethodGet {
+		name = "orders.csv"
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+}
+`,
+	}))
+}
+
 // A session token written into web storage outlives the session and is open
 // to any script on the page.
 func TestWebStorageHoldsToken(t *testing.T) {

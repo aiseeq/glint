@@ -24,7 +24,7 @@ func (t *htmxTemplate) counters() []templateCounter {
 	for _, m := range listCounter.FindAllStringSubmatchIndex(t.text, -1) {
 		path := templatePath.FindString(t.text[m[0]:m[3]])
 		section := t.around(m[0])
-		if section.takesItem([]string{path}) || t.ofItem(section.define, nil) {
+		if section.takesItem([]string{path}) || t.ofItem(section.define) {
 			continue
 		}
 		counters = append(counters, templateCounter{pos: m[0], name: t.text[m[2]:m[3]], path: t.pathInPage(m[0], []string{path}, nil)})
@@ -40,8 +40,8 @@ func (t *htmxTemplate) counters() []templateCounter {
 // so a counter in any block of the page gets old. A click or a filter changes
 // what is shown of the list: that concerns the counters rendered with it.
 func (t *htmxTemplate) staleCounter(pos int, element, id string, start, end int, counters []templateCounter, raised map[string]bool) string {
-	list, ok := t.listIn(start, end, nil)
-	if !ok {
+	lists := t.listsIn(start, end)
+	if len(lists) == 0 {
 		return ""
 	}
 	trigger, _ := htmxAttributeValue(element, "hx-trigger")
@@ -52,14 +52,19 @@ func (t *htmxTemplate) staleCounter(pos int, element, id string, start, end int,
 	}
 	refresh := t.refreshOf(pos, trigger, id, start, end)
 	refresh.raised = maps.Clone(raised)
-	for _, event := range append(t.reloadEvents(start, nil), splitTrigger(trigger)...) {
+	reloading := splitTrigger(trigger)
+	for _, list := range lists {
+		reloading = append(reloading, t.reloadEvents(list.pos, map[string]bool{})...)
+	}
+	for _, event := range reloading {
 		name, _, _ := strings.Cut(event, " ")
 		delete(refresh.raised, name)
 	}
 	repeats := slices.ContainsFunc(splitTrigger(trigger), sharedEvent)
 	for _, counter := range counters {
-		if !repeats && (addsRows.MatchString(style) && wholeCount.MatchString(counter.name) ||
-			!t.shownTogether(start, counter.pos) || !sameData(list, counter.path)) {
+		if !repeats && (addsRows.MatchString(style) && wholeCount.MatchString(counter.name) && !shownCount.MatchString(counter.name) ||
+			!t.shownTogether(start, counter.pos) ||
+			!slices.ContainsFunc(lists, func(list templateList) bool { return sameData(list.path, counter.path) })) {
 			continue
 		}
 		if !refresh.covers(counter.pos) {
@@ -71,10 +76,14 @@ func (t *htmxTemplate) staleCounter(pos int, element, id string, start, end int,
 
 // ofItem reports a fragment that the template renders for the items of a
 // {{range}} only.
-func (t *htmxTemplate) ofItem(fragment string, passed []string) bool {
-	if fragment == "" || slices.Contains(passed, fragment) {
+func (t *htmxTemplate) ofItem(fragment string) bool {
+	if fragment == "" {
 		return false
 	}
+	if ofItem, known := t.itemOnly[fragment]; known {
+		return ofItem
+	}
+	t.itemOnly[fragment] = false // a fragment that calls itself proves nothing
 	used := false
 	for _, call := range t.calls {
 		if call.loads == fragment {
@@ -83,11 +92,12 @@ func (t *htmxTemplate) ofItem(fragment string, passed []string) bool {
 		if call.fragment != fragment {
 			continue
 		}
-		if !call.ofItem && !t.ofItem(t.sectionAt(call.pos).define, append(passed, fragment)) {
+		if !call.ofItem && !t.ofItem(t.sectionAt(call.pos).define) {
 			return false
 		}
 		used = true
 	}
+	t.itemOnly[fragment] = used
 	return used
 }
 
@@ -126,88 +136,107 @@ func (t *htmxTemplate) pathInPage(pos int, arguments, passed []string) string {
 
 // sameData reports a counter that may be of the list: one of them lies in the
 // data that holds the other. .Orders.Rows and .Orders.Total or .Total do,
-// .Orders.Rows and .Clients.Total do not.
+// .Orders.Rows and .Clients.Total do not. A pager is of the data around it:
+// .Orders.Rows and .Pager.Total do.
 func sameData(list, counter string) bool {
 	if list == unknownPath || counter == unknownPath {
 		return true
 	}
 	list, counter = list[:strings.LastIndex(list, ".")+1], counter[:strings.LastIndex(counter, ".")+1]
+	counter = pagerFields.ReplaceAllString(counter, ".")
 	return strings.HasPrefix(list, counter) || strings.HasPrefix(counter, list)
 }
 
-// listIn returns the path of the first list in a part of the template: a
-// {{range}}, its own or of a fragment in it. A fragment of another file may
-// have one, unless it gets no data.
-func (t *htmxTemplate) listIn(start, end int, passed []string) (string, bool) {
-	if m := listStart.FindStringSubmatchIndex(t.text[start:end]); m != nil {
+// templateList is a list the template shows at pos, with the fields from the
+// data of the page to its rows.
+type templateList struct {
+	pos  int
+	path string
+}
+
+// listsIn returns the lists in a part of the template: its {{range}}s and
+// those of the fragments in it. A {{range}} over a part of a row or over
+// constants counts only when there is no other, and so does a fragment of
+// another file, which may have a list unless it gets no data.
+func (t *htmxTemplate) listsIn(start, end int) []templateList {
+	lists, doubtful := t.collectLists(start, end, map[string]bool{})
+	if len(lists) == 0 {
+		return doubtful
+	}
+	return lists
+}
+
+func (t *htmxTemplate) collectLists(start, end int, visited map[string]bool) (lists, doubtful []templateList) {
+	for _, m := range listStart.FindAllStringSubmatchIndex(t.text[start:end], -1) {
 		pipeline := t.text[start+m[2] : start+m[3]]
 		if _, value, ok := strings.Cut(pipeline, ":="); ok {
 			pipeline = value
 		}
-		return t.pathInPage(start+m[0], templateArgument.FindAllString(pipeline, -1), nil), true
+		pos, arguments := start+m[0], templateArgument.FindAllString(pipeline, -1)
+		list := templateList{pos: pos, path: t.pathInPage(pos, arguments, nil)}
+		section := t.around(pos)
+		ofPage := slices.ContainsFunc(arguments, func(argument string) bool { return strings.ContainsRune(".$", rune(argument[0])) }) &&
+			!section.takesItem(arguments) && !t.ofItem(section.define)
+		if ofPage {
+			lists = append(lists, list)
+		} else {
+			doubtful = append(doubtful, list)
+		}
 	}
 	for _, call := range t.calls {
 		if call.pos < start || end <= call.pos {
 			continue
 		}
-		if !call.bare {
-			if path, ok := t.listOf(call.fragment, passed); ok {
-				return path, true
+		for _, fragment := range []string{call.fragment, call.loads} {
+			bodies, known := t.fragments[fragment]
+			if fragment == "" || visited[fragment] {
+				continue
 			}
-		}
-		if t.fragments[call.loads] != nil {
-			if path, ok := t.listOf(call.loads, passed); ok {
-				return path, true
+			if !known && fragment == call.fragment && !call.bare {
+				doubtful = append(doubtful, templateList{pos: call.pos, path: unknownPath})
+			}
+			visited[fragment] = true
+			for _, body := range bodies {
+				inner, doubt := t.collectLists(body[0], body[1], visited)
+				lists, doubtful = append(lists, inner...), append(doubtful, doubt...)
 			}
 		}
 	}
-	return "", false
+	return lists, doubtful
 }
 
 var listStart = regexp.MustCompile(`\{\{-?\s*range\b([^}]*)`)
 
-func (t *htmxTemplate) listOf(fragment string, passed []string) (string, bool) {
-	if slices.Contains(passed, fragment) {
-		return "", false
-	}
-	bodies, known := t.fragments[fragment]
-	if !known {
-		return unknownPath, true
-	}
-	for _, body := range bodies {
-		if path, ok := t.listIn(body[0], body[1], append(passed, fragment)); ok {
-			return path, true
-		}
-	}
-	return "", false
-}
-
 // shownTogether reports two places that one response renders: the page, or
 // the same fragment that no {{template}} of the file calls.
 func (t *htmxTemplate) shownTogether(a, b int) bool {
-	roots := t.rootsOf(t.sectionAt(a).define, nil)
-	return slices.ContainsFunc(t.rootsOf(t.sectionAt(b).define, nil), func(root string) bool { return slices.Contains(roots, root) })
+	roots, others := map[string]bool{}, map[string]bool{}
+	t.collectRoots(t.sectionAt(a).define, roots, map[string]bool{})
+	t.collectRoots(t.sectionAt(b).define, others, map[string]bool{})
+	for root := range others {
+		if roots[root] {
+			return true
+		}
+	}
+	return false
 }
 
-func (t *htmxTemplate) rootsOf(fragment string, passed []string) []string {
-	if fragment == "" {
-		return []string{""}
+// collectRoots adds the page or the uncalled fragments that render a fragment.
+func (t *htmxTemplate) collectRoots(fragment string, roots, visited map[string]bool) {
+	if visited[fragment] {
+		return
 	}
-	if slices.Contains(passed, fragment) {
-		return nil
-	}
+	visited[fragment] = true
 	called := false
-	var roots []string
 	for _, call := range t.calls {
-		if call.fragment == fragment {
+		if fragment != "" && call.fragment == fragment {
 			called = true
-			roots = append(roots, t.rootsOf(t.sectionAt(call.pos).define, append(passed, fragment))...)
+			t.collectRoots(t.sectionAt(call.pos).define, roots, visited)
 		}
 	}
 	if !called {
-		return []string{fragment}
+		roots[fragment] = true
 	}
-	return roots
 }
 
 var (
@@ -215,6 +244,10 @@ var (
 	addsRows = regexp.MustCompile(`^\s*(?:beforeend|afterbegin|beforebegin|afterend)\b`)
 	// wholeCount is a number of the whole list, whatever part of it is shown.
 	wholeCount = regexp.MustCompile(`(?:Total|Count)\w*$`)
+	// shownCount is a number of the rows on the page, which grows with them.
+	shownCount = regexp.MustCompile(`(?i)(?:shown|showing|loaded|visible|displayed|rendered|fetched)`)
+	// pagerFields is a struct beside the rows with the numbers of their list.
+	pagerFields = regexp.MustCompile(`\.(?:Pager|Pagination|Paging|Meta)\.$`)
 	// templatePath is the variable and the fields at the end of a text.
 	templatePath = regexp.MustCompile(`[$.\w]+$`)
 	// templateCondition is an action between the variants of an attribute.

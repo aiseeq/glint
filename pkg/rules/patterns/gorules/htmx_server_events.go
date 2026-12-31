@@ -6,9 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,10 +17,10 @@ import (
 // serverEvents returns the events that the Go code beside a template, in its
 // directory or the one above, raises on the page with every response of a
 // handler: w.Header().Set("HX-Trigger", "items-listed") under no condition.
-func serverEvents(dir string) (map[string]bool, error) {
+func serverEvents(project fs.FS, dir string) (map[string]bool, error) {
 	events := make(map[string]bool)
-	for _, dir := range []string{dir, filepath.Dir(dir)} {
-		files, err := goFilesOf(dir)
+	for _, dir := range slices.Compact([]string{dir, path.Dir(dir)}) {
+		files, err := goFilesOf(project, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -56,17 +56,22 @@ func functionBody(n ast.Node) *ast.BlockStmt {
 	return nil
 }
 
-func goFilesOf(dir string) ([]*ast.File, error) {
-	entries, err := os.ReadDir(dir)
+func goFilesOf(project fs.FS, dir string) ([]*ast.File, error) {
+	entries, err := fs.ReadDir(project, dir)
 	if err != nil {
 		return nil, fmt.Errorf("list the Go files beside a template: %w", err)
 	}
 	var files []*ast.File
 	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".go" || strings.HasSuffix(entry.Name(), "_test.go") {
+		if path.Ext(entry.Name()) != ".go" || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+		name := path.Join(dir, entry.Name())
+		code, err := fs.ReadFile(project, name)
+		if err != nil {
+			return nil, fmt.Errorf("read the Go code beside a template: %w", err)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, code, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("parse the Go code beside a template: %w", err)
 		}
@@ -116,6 +121,9 @@ func eventsRaisedBy(stmt ast.Stmt, constants map[string]string) []string {
 	method, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || method.Sel.Name != "Set" && method.Sel.Name != "Add" {
 		return nil
+	}
+	if field, ok := method.X.(*ast.SelectorExpr); ok && field.Sel.Name == "Header" {
+		return nil // the header of a request the server sends
 	}
 	header, _ := stringOf(call.Args[0], constants)
 	if !slices.Contains([]string{"hx-trigger", "hx-trigger-after-swap", "hx-trigger-after-settle"}, strings.ToLower(header)) {

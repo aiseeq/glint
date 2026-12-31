@@ -42,6 +42,7 @@ func TestHtmxSwapTargetServerEvent(t *testing.T) {
 		`w.Header().Set("HX-Trigger", other)`,
 		`w.Header().Set("HX-Retarget", listed)`,
 		`w.Header().Get("HX-Trigger")`,
+		`request.Header.Set("HX-Trigger", listed)`,
 	} {
 		assert.Equal(t, stale, found(page, handler, "items.go"), handler)
 	}
@@ -53,6 +54,30 @@ func TestHtmxSwapTargetServerEvent(t *testing.T) {
 	} {
 		assert.Equal(t, stale, found(reload+page[strings.Index(page, "\n"):], `w.Header().Set("HX-Trigger", listed)`, "items.go"), reload)
 	}
+	// The event reloads the rows only, and the filter gives the total no event.
+	const total = `<b hx-get="/total" hx-trigger="items-listed from:body">{{.Total}}</b>`
+	const filter = `<select hx-get="/items" hx-target="#items" hx-trigger="change"></select>`
+	const rows = `{{range .Rows}}{{end}}</div>`
+	set := `w.Header().Set("HX-Trigger", listed)`
+	assert.Equal(t, stale, found(filter+`<div id="items" hx-get="/items" hx-trigger="items-listed from:body">`+rows+total, set, "items.go"))
+	assert.Equal(t, stale, found(filter+`<i hx-get="/items" hx-target="#items" hx-trigger="items-listed from:body"></i><div id="items">`+rows+total, set, "items.go"))
+	assert.Empty(t, found(filter+`<div id="items">`+rows+total, set, "items.go"))
 	assert.Equal(t, stale, found(page, `w.Header().Set("HX-Trigger", listed) }}`, "items.go"), "code that does not parse")
 	assert.Equal(t, stale, found(strings.Replace(page, "items-listed from:body", "items-listed", 1), `w.Header().Set("HX-Trigger", listed)`, "items.go"))
+}
+
+// The directory above a template at the root of the project is not its code.
+func TestServerEventsStayInTheProject(t *testing.T) {
+	outside := t.TempDir()
+	root := filepath.Join(outside, "project")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "broken.go"), []byte("package"), 0o600))
+	events, err := serverEvents(os.DirFS(root), ".")
+	require.NoError(t, err)
+	assert.Empty(t, events)
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "broken.go"), []byte("package"), 0o600))
+	_, err = serverEvents(os.DirFS(root), ".")
+	require.ErrorContains(t, err, "broken.go")
+	assert.NotContains(t, err.Error(), outside)
 }

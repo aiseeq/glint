@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	stdmaps "maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1085,7 +1086,7 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 	page := parseHtmxTemplate(string(ctx.Content))
 	counters := page.counters()
 	raisedEvents := sync.OnceValues(func() (map[string]bool, error) {
-		return serverEvents(filepath.Join(ctx.ProjectRoot, filepath.Dir(ctx.RelPath)))
+		return serverEvents(os.DirFS(ctx.ProjectRoot), path.Dir(filepath.ToSlash(ctx.RelPath)))
 	})
 	var violations []*core.Violation
 	for _, tag := range htmxGetTag.FindAllStringIndex(page.text, -1) {

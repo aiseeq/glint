@@ -300,7 +300,8 @@ func (t *nameText) carries(expr ast.Expr, depth int) bool {
 	if !ok || tv.Value != nil {
 		return false
 	}
-	if basic, ok := tv.Type.Underlying().(*types.Basic); !ok || basic.Kind() != types.String {
+	_, generic := types.Unalias(tv.Type).(*types.TypeParam)
+	if basic, ok := tv.Type.Underlying().(*types.Basic); !generic && (!ok || basic.Kind() != types.String) {
 		return false
 	}
 	switch e := ast.Unparen(expr).(type) {
@@ -366,7 +367,7 @@ func (t *nameText) resultCarries(call *ast.CallExpr, depth int) bool {
 
 // assigned returns every value the function gives a variable; known is false
 // when it is also set some other way: by a call with several results, a range
-// or through its address.
+// or through its address, as the parameter of a closure or by a type switch.
 func (t *nameText) assigned(ident *ast.Ident) (values []ast.Expr, known bool) {
 	object := t.scope.Info.ObjectOf(ident)
 	is := func(expr ast.Expr) bool {
@@ -374,37 +375,46 @@ func (t *nameText) assigned(ident *ast.Ident) (values []ast.Expr, known bool) {
 		return ok && t.scope.Info.ObjectOf(id) == object
 	}
 	known = true
+	_, declared := t.args[object]
 	ast.Inspect(t.fn.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.AssignStmt:
-			for i, left := range n.Lhs {
-				if !is(left) {
-					continue
-				}
-				if len(n.Lhs) != len(n.Rhs) {
-					known = false
-					continue
-				}
-				values = append(values, n.Rhs[i])
-			}
-		case *ast.ValueSpec:
-			for i, name := range n.Names {
-				if is(name) && len(n.Values) > 0 {
-					if len(n.Values) != len(n.Names) {
-						known = false
-						continue
-					}
-					values = append(values, n.Values[i])
-				}
-			}
 		case *ast.RangeStmt:
 			known = known && !(n.Key != nil && is(n.Key)) && !(n.Value != nil && is(n.Value))
 		case *ast.UnaryExpr:
 			known = known && !(n.Op == token.AND && is(n.X))
 		}
+		left, right, declares := assignmentIn(n)
+		for i, name := range left {
+			if !is(name) {
+				continue
+			}
+			declared = declared || declares
+			switch len(right) {
+			case len(left):
+				values = append(values, right[i])
+			case 0: // var name string
+			default:
+				known = false
+			}
+		}
 		return true
 	})
-	return values, known
+	return values, known && declared
+}
+
+// assignmentIn returns the two sides of an assignment or of a declaration in
+// a node.
+func assignmentIn(n ast.Node) (left, right []ast.Expr, declares bool) {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		return n.Lhs, n.Rhs, n.Tok == token.DEFINE
+	case *ast.ValueSpec:
+		for _, name := range n.Names {
+			left = append(left, name)
+		}
+		return left, n.Values, true
+	}
+	return nil, nil, false
 }
 
 // WebStorageHoldsTokenRule detects a session token written into

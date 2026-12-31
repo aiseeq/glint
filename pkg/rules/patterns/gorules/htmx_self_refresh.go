@@ -32,6 +32,7 @@ type htmxTemplate struct {
 	loaders   []htmxLoader
 	calls     []fragmentCall
 	fragments map[string][][2]int // the bodies of {{define}} and {{block}}
+	itemOnly  map[string]bool     // the answers of ofItem
 	outOfBand [][2]int            // the elements a response brings beside its target
 }
 
@@ -70,7 +71,7 @@ type fragmentCall struct {
 
 func parseHtmxTemplate(text string) *htmxTemplate {
 	text = templateComment.ReplaceAllStringFunc(text, func(comment string) string { return notNewline.ReplaceAllString(comment, " ") })
-	t := &htmxTemplate{text: text, tags: parseHtmxHTMLTags(text), byID: map[string]int{}}
+	t := &htmxTemplate{text: text, tags: parseHtmxHTMLTags(text), byID: map[string]int{}, itemOnly: map[string]bool{}}
 	t.sections, t.fragments = parseTemplateSections(text)
 	for i, tag := range t.tags {
 		if id, ok := htmxAttributeValue(tag.attrs, "id"); ok {
@@ -385,7 +386,7 @@ func (r *listRefresh) covers(pos int) bool {
 			continue
 		}
 		if r.followed(loader.events, r.sectionAt(loader.pos).branch == r.branch) ||
-			slices.Contains(loader.events, "load") && r.inEveryResponse(loader.pos, nil) {
+			slices.Contains(loader.events, "load") && r.inEveryResponse(loader.pos, map[string]bool{}) {
 			return true
 		}
 	}
@@ -395,15 +396,18 @@ func (r *listRefresh) covers(pos int) bool {
 
 // inEveryResponse reports a place of the list that no condition hides: an
 // element there is new after each request.
-func (r *listRefresh) inEveryResponse(pos int, passed []string) bool {
+func (r *listRefresh) inEveryResponse(pos int, visited map[string]bool) bool {
 	section := r.sectionAt(pos)
 	if r.start <= pos && pos < r.end {
 		return section.branch == r.sectionAt(r.start).branch
 	}
-	return section.define != "" && section.nested == 0 && !slices.Contains(passed, section.define) &&
-		slices.ContainsFunc(r.calls, func(call fragmentCall) bool {
-			return call.fragment == section.define && r.inEveryResponse(call.pos, append(passed, section.define))
-		})
+	if section.define == "" || section.nested > 0 || visited[section.define] {
+		return false
+	}
+	visited[section.define] = true
+	return slices.ContainsFunc(r.calls, func(call fragmentCall) bool {
+		return call.fragment == section.define && r.inEveryResponse(call.pos, visited)
+	})
 }
 
 func (r *listRefresh) coversFragment(fragment string) bool {
@@ -451,7 +455,7 @@ func (r *listRefresh) reloadedByPlace(call fragmentCall) bool {
 
 // reloadEvents returns the events that reload the place at pos: those of the
 // elements around it and around the calls of its fragment.
-func (t *htmxTemplate) reloadEvents(pos int, passed []string) []string {
+func (t *htmxTemplate) reloadEvents(pos int, visited map[string]bool) []string {
 	var events []string
 	for _, loader := range t.loaders {
 		if loader.start <= pos && pos < loader.end {
@@ -459,13 +463,14 @@ func (t *htmxTemplate) reloadEvents(pos int, passed []string) []string {
 		}
 	}
 	fragment := t.sectionAt(pos).define
-	if fragment == "" || slices.Contains(passed, fragment) {
+	if fragment == "" || visited[fragment] {
 		return events
 	}
+	visited[fragment] = true
 	for _, call := range t.calls {
 		switch fragment {
 		case call.fragment:
-			events = append(events, t.reloadEvents(call.pos, append(passed, fragment))...)
+			events = append(events, t.reloadEvents(call.pos, visited)...)
 		case call.loads:
 			events = append(events, call.events...)
 		}
