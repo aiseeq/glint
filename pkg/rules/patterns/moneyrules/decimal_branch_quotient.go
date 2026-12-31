@@ -150,7 +150,8 @@ func asksOnlyAbout(info *types.Info, cond ast.Expr, v *types.Var) bool {
 	case *ast.UnaryExpr:
 		return asksOnlyAbout(info, e.X, v)
 	case *ast.BinaryExpr:
-		if e.Op == token.LAND || e.Op == token.LOR {
+		// Conditions joined by && and ||, or compared: (paid || price.IsZero()) == false.
+		if basic, ok := info.TypeOf(e.X).Underlying().(*types.Basic); ok && basic.Info()&types.IsBoolean != 0 {
 			return asksOnlyAbout(info, e.X, v) && asksOnlyAbout(info, e.Y, v)
 		}
 	}

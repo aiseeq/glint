@@ -457,6 +457,17 @@ func underNegatedFlag(cost, part, total decimal.Decimal, derived bool) decimal.D
 	return cost
 }
 
+func underFlagComparedToFalse(cost, part, total decimal.Decimal, derived bool) decimal.Decimal {
+	ratio := one
+	if derived {
+		ratio = part.Div(total)
+	}
+	if (derived || ratio.IsZero()) == false {
+		return cost.Mul(ratio)
+	}
+	return cost
+}
+
 func limitUnlessDerived(cost, part, total, limit decimal.Decimal, derived bool) (decimal.Decimal, bool) {
 	price := one
 	if derived {
