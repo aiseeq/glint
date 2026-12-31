@@ -265,6 +265,9 @@ func (r *goFixtureReader) assignment(assign *ast.AssignStmt) {
 		}
 	}
 	for i, target := range assign.Lhs {
+		if star, ok := target.(*ast.StarExpr); ok {
+			target = star.X // *cart = Cart{}
+		}
 		switch {
 		case !isIdent(target, r.name):
 			r.change(target)
@@ -382,9 +385,22 @@ func (x goFixture) setsUp(call *ast.CallExpr, seen map[string]bool) bool {
 // the one before: cart.items = append(cart.items, item).
 func (x goFixture) givesValue(assign *ast.AssignStmt) bool {
 	return assign.Tok == token.ASSIGN && slices.ContainsFunc(assign.Lhs, func(target ast.Expr) bool {
+		if star, ok := target.(*ast.StarExpr); ok {
+			target = star.X
+		}
 		_, ok := x.part(target)
 		return ok || isIdent(target, x.name)
-	}) && !slices.ContainsFunc(assign.Rhs, func(value ast.Expr) bool { return namesIdent(value, x.name) })
+	}) && !slices.ContainsFunc(assign.Rhs, func(value ast.Expr) bool { return namesIdent(value, x.name) && !emptied(value) })
+}
+
+// emptied reports items[:0].
+func emptied(value ast.Expr) bool {
+	slice, ok := value.(*ast.SliceExpr)
+	if !ok {
+		return false
+	}
+	high, ok := slice.High.(*ast.BasicLit)
+	return ok && high.Value == "0"
 }
 
 // goParameter returns the name of the i-th parameter; the last one of a

@@ -2,6 +2,7 @@ package timerules
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -130,29 +131,42 @@ func classMethod(f patternkit.JsFlat, class, pos int) (patternkit.JsSpanRange, b
 }
 
 // classReadings is the code of a class and what holds a moment of the clock the
-// class takes: the clock itself and the names given its value.
+// class takes: a call of the clock and the names given its value.
 type classReadings struct {
 	class string
-	own   string // a pattern
+	call  string // a pattern
+	names map[string]bool
 }
 
 func clockReadings(class, clock string) classReadings {
-	call := `\bthis\s*\.\s*` + regexp.QuoteMeta(clock) + `\b[\w$.?]*\s*\(\s*\)`
-	standard := make(map[string]bool)
-	for _, m := range regexp.MustCompile(jsMomentName+`\s*=\s*(?:`+jsStandardMoment+`)`).FindAllStringSubmatch(class, -1) {
-		standard[patternkit.JsCompact(m[1])] = true
+	r := classReadings{class: class, call: `\bthis\s*\.\s*` + regexp.QuoteMeta(clock) + `\b[\w$.?]*\s*\(\s*\)`, names: make(map[string]bool)}
+	for _, m := range regexp.MustCompile(jsMomentName+`\s*=\s*`+r.call).FindAllStringSubmatch(class, -1) {
+		r.names[patternkit.JsCompact(m[1])] = true
 	}
-	own := []string{call}
-	for _, m := range regexp.MustCompile(jsMomentName+`\s*=\s*`+call).FindAllStringSubmatch(class, -1) {
-		if name := patternkit.JsCompact(m[1]); !standard[name] {
-			own = append(own, `(?:^|[^\w$.])`+regexp.QuoteMeta(name)+`\b`)
-		}
+	for _, m := range jsStandardKept.FindAllStringSubmatch(class, -1) {
+		delete(r.names, patternkit.JsCompact(m[1]))
 	}
-	return classReadings{class: class, own: `(?:` + strings.Join(own, "|") + `)`}
+	return r
 }
 
+// own reports a match with a moment of the class's clock: its call, or a name
+// that holds one. The groups of the expression are such moments, see moment.
+func (r classReadings) own(re, code string) bool {
+	return slices.ContainsFunc(regexp.MustCompile(re).FindAllStringSubmatch(code, -1), func(m []string) bool {
+		return slices.ContainsFunc(m[1:], func(moment string) bool {
+			return strings.HasSuffix(moment, ")") || r.names[patternkit.JsCompact(moment)]
+		})
+	})
+}
+
+// moment is a pattern of a group that holds a call of the clock or any name.
+func (r classReadings) moment() string { return `(` + r.call + `|` + jsAnyMoment + `)` }
+
+var jsStandardKept = regexp.MustCompile(jsMomentName + `\s*=\s*(?:` + jsStandardMoment + `)`)
+
 const (
-	jsMomentName     = `((?:\bthis\s*\.\s*[_#]?)?[A-Za-z$][\w$]*)`
+	jsAnyMoment      = `(?:\bthis\s*\.\s*[_#]?)?[A-Za-z$][\w$]*`
+	jsMomentName     = `(` + jsAnyMoment + `)`
 	jsStandardMoment = `Date\s*\.\s*now\b|new\s+Date\s*(?:\(\s*\)|[^\s(\w$])`
 	// jsAsMillis turns a Date into a number.
 	jsAsMillis = `(?:\s*\.\s*(?:getTime|valueOf)\s*\(\s*\))?`
@@ -170,7 +184,7 @@ func (r classReadings) measures(method patternkit.JsSpanRange, from, to int) boo
 	before := strings.TrimRight(r.class[max(method.Start, from-readAround):from], " \t\r\n(")
 	after := strings.TrimLeft(r.class[to:min(method.End, to+readAround)], " \t\r\n)")
 	if strings.HasSuffix(before, "-") || strings.HasPrefix(after, "-") {
-		return !regexp.MustCompile(r.own+jsAsMillis+`\s*\)?\s*-$`).MatchString(before) && !regexp.MustCompile(`^-\s*`+r.own).MatchString(after)
+		return !r.own(`(?:^|[^\w$.])`+r.moment()+jsAsMillis+`\s*\)?\s*-$`, before) && !r.own(`^-\s*`+r.moment(), after)
 	}
 	body := r.class[method.Start:method.End]
 	for _, m := range [][]string{jsCompared.FindStringSubmatch(before), jsComparing.FindStringSubmatch(after)} {
@@ -187,7 +201,7 @@ func (r classReadings) measures(method patternkit.JsSpanRange, from, to int) boo
 		scope = r.class
 	}
 	name := regexp.QuoteMeta(kept[1] + kept[2])
-	if regexp.MustCompile(r.own + jsAsMillis + jsAgainst + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + jsAsMillis + jsAgainst + r.own).MatchString(scope) {
+	if r.own(`(?:^|[^\w$.])`+r.moment()+jsAsMillis+jsAgainst+name+`(?:[^\w$]|$)`, scope) || r.own(`(?:^|[^\w$.])`+name+jsAsMillis+jsAgainst+r.moment(), scope) {
 		return false
 	}
 	return regexp.MustCompile(`(?:-|Date\s*\.\s*now\s*\(\s*\)\s*[<>]=?)\s*` + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + jsAsMillis + `\s*(?:-[^-]|[<>]=?\s*Date\s*\.\s*now\b)`).MatchString(scope)

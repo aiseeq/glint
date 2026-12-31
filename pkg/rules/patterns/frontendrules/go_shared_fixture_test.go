@@ -58,6 +58,8 @@ func TestSharedMutableTestFixture_GoSetUpAgain(t *testing.T) {
 		"var events []string\n\nfunc TestCollect(t *testing.T) { events = append(events, \"x\") }\n\nfunc TestReport(t *testing.T) {\n\tgot := build()\n\tif len(got.events) != 0 {\n\t\tt.Fatal(got)\n\t}\n}\n",
 		"var total []int\n\nfunc TestCollect(t *testing.T) { total = append(total, 1) }\n\nfunc TestReport(t *testing.T) { require.Zero(t, build().total()) }\n",
 		"var cart = NewCart()\n\nfunc reset(c *Cart) { c.items = nil }\n\nfunc TestAdds(t *testing.T) {\n\treset(cart)\n\tcart.Add(\"a\")\n}\n" + goCartEmpty,
+		"var cart = NewCart()\n\nfunc TestAdds(t *testing.T) {\n\t*cart = Cart{}\n\tcart.Add(\"a\")\n}\n" + goCartEmpty,
+		"var cart = NewCart()\n\nfunc seed(c *Cart) { c.items = c.items[:0] }\n\nfunc TestAdds(t *testing.T) {\n\tseed(cart)\n\tcart.Add(\"a\")\n}\n" + goCartEmpty,
 		"var cart = NewCart()\n\nfunc seed(c *Cart) { c.items = map[string]int{} }\n\nfunc TestAdds(t *testing.T) {\n\tseed(cart)\n\tcart.Add(\"a\")\n}\n" + goCartEmpty,
 		"var srv = &Srv{}\n\nfunc TestAddUser(t *testing.T) { srv.AddUser(\"a\") }\n\nfunc TestPing(t *testing.T) {\n\tif err := srv.Ping(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
 		"var srv = &Srv{}\n\nfunc TestAddUser(t *testing.T) { srv.AddUser(\"a\") }\n\nfunc TestVersion(t *testing.T) {\n\tgot := srv.Version()\n\tif got != \"1\" {\n\t\tt.Fatal(got)\n\t}\n}\n",

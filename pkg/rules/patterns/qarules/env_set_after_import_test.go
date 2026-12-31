@@ -39,6 +39,7 @@ func TestEnvSetAfterInitRead_Module(t *testing.T) {
 		"const settings = {\n  bucket: process.env.UPLOAD_BUCKET,\n}\nexport const { bucket } = settings\n",
 		"export const { UPLOAD_BUCKET: bucket } = process.env\n",
 		"export const UPLOAD_BUCKET = process.env.UPLOAD_BUCKET ?? 'main'\nexport const bucket = UPLOAD_BUCKET\n",
+		"export const bucket = process.env.UPLOAD_BUCKET\nif (!bucket) throw new Error('UPLOAD_BUCKET is required')\n",
 		"const { UPLOAD_BUCKET } = process.env\nexport const bucket = () => UPLOAD_BUCKET\n",
 		"export const list = ['a'].map((x) => x)\nexport const bucket =\n  process.env.UPLOAD_BUCKET\n",
 		"export const settings = {\n  name: () => 'x',\n  bucket: process.env.UPLOAD_BUCKET,\n}\n",

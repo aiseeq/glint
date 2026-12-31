@@ -66,6 +66,9 @@ var (
 	rowParameter = regexp.MustCompile(`^\s*(?:,[^()]*)?\)?\s*=>`)
 	rowArrow     = regexp.MustCompile(`^\s*(?:,[^(){}]*)?\)\s*=>|^\s*=>`)
 	rowOfLoop    = regexp.MustCompile(`^\s+of\s+([A-Za-z_$][\w$]*)\s*\)`)
+	// parameterEnd is what stands between a parameter and the body of its arrow
+	// function: the rest of a pattern, other parameters, types.
+	parameterEnd = regexp.MustCompile(`^[^(){}=;]*(?:\}[^(){}=;]*)?(?:\{[^{}]*\}[^(){}=;]*)?\)?[^(){}=;,]*=>\s*`)
 	// patternOfProps ends a pattern that takes an object apart, stateOfHook the
 	// pair of useState, and listOfType is a list of a named type.
 	patternOfProps = regexp.MustCompile(`^[^{}()]*\}\s*(?::\s*([A-Z][\w$]*)\s*[,)=]|\)\s*=>|=[^=>])`)
@@ -81,7 +84,7 @@ var (
 // check replaces with a placeholder.
 func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var out []*core.Violation
-	numbers := knownNumbers{ctx: ctx, f: f, declared: make(map[string]writtenAs), imported: make(map[importedValue]bool)}
+	numbers := knownNumbers{ctx: ctx, f: f, declared: make(map[string]writtenAs), names: typedNames{f: f, known: make(map[nameInStatement][]typedName)}, members: make(map[memberOfType]bool)}
 	before := placesBeforePlaceholders(f.Text)
 	for _, re := range []*regexp.Regexp{falsyOrPlaceholder, falsyTernaryPlaceholder} {
 		for _, m := range matchesWithin(re, f.Text, before) {
@@ -167,23 +170,21 @@ func givenTo(shown, text, name, value string, form *regexp.Regexp, following ...
 	return false
 }
 
-// knownNumbers answers which values of a file are numbers. A name is looked up
-// once: a table repeats it in every cell.
+// knownNumbers answers which values of a file are numbers. A name and a type are
+// looked up once: a table repeats them in every cell.
 type knownNumbers struct {
 	ctx      *core.FileContext
 	f        patternkit.JsFlat
 	declared map[string]writtenAs
-	imported map[importedValue]bool
+	names    typedNames
+	members  map[memberOfType]bool
 }
 
 // writtenAs is what the types written after a name in the file say of it.
 type writtenAs struct{ number, other bool }
 
-// importedValue is a value in a statement of the top level.
-type importedValue struct {
-	statement int
-	value     string
-}
+// memberOfType is a property of a type under its name in the file.
+type memberOfType struct{ typ, property string }
 
 // has reports a value the file, or the module it takes the type of the row
 // from, types as a number, or one the shown branch formats with toFixed while
@@ -197,13 +198,32 @@ func (n knownNumbers) has(pos int, value, name, shown string) bool {
 	if written.other || written.number {
 		return !written.other
 	}
-	key := importedValue{statement: n.f.TopLevelStatement(pos).Start, value: patternkit.JsCompact(value)}
-	number, seen := n.imported[key]
-	if !seen {
-		number = importedNumber(n.ctx, n.f, pos, value)
-		n.imported[key] = number
+	value = patternkit.JsCompact(value)
+	return n.imported(pos, value) || strings.Contains(patternkit.JsCompact(shown), value+".toFixed(") && !jsDecimalType.MatchString(n.f.Code)
+}
+
+// imported reports row.total whose row has a type of another module, where
+// total is a number.
+func (n knownNumbers) imported(pos int, value string) bool {
+	row, property, dotted := strings.Cut(strings.ReplaceAll(value, "?.", "."), ".")
+	if strings.Contains(property, ".") {
+		return false
 	}
-	return number || strings.Contains(patternkit.JsCompact(shown), key.value+".toFixed(") && !jsDecimalType.MatchString(n.f.Code)
+	member := memberOfType{property: property}
+	if dotted {
+		member.typ = n.names.typeOf(row, pos)
+	} else {
+		member = memberOfType{typ: n.names.givenProperties(row, pos), property: row}
+	}
+	if member.typ == "" || rowTypeName.FindString(member.typ) != member.typ {
+		return false
+	}
+	number, seen := n.members[member]
+	if !seen {
+		number = numberInModules(n.ctx, moduleType{file: filepath.ToSlash(n.ctx.RelPath), flat: n.f, name: member.typ}, member.property)
+		n.members[member] = number
+	}
+	return number
 }
 
 func declaredAs(code, name string) writtenAs {
@@ -238,28 +258,6 @@ func numberType(written string) (numeric, other bool) {
 		}
 	}
 	return numeric, false
-}
-
-// importedNumber reports row.total whose row has a type of another module,
-// where total is a number.
-func importedNumber(ctx *core.FileContext, f patternkit.JsFlat, pos int, value string) bool {
-	row, property, dotted := strings.Cut(strings.ReplaceAll(patternkit.JsCompact(value), "?.", "."), ".")
-	if strings.Contains(property, ".") {
-		return false
-	}
-	statement := f.TopLevelStatement(pos)
-	scope := typeScope{f: f, code: f.Code[statement.Start:statement.End]}
-	typ := ""
-	if dotted {
-		typ = scope.typeOf(row, 0)
-	} else {
-		property = row
-		typ = scope.givenProperties(row)
-	}
-	if rowTypeName.FindString(typ) != typ {
-		return false
-	}
-	return typ != "" && numberInModules(ctx, moduleType{file: filepath.ToSlash(ctx.RelPath), flat: f, name: typ}, property)
 }
 
 // moduleType is a name a module imports a type under.
@@ -299,33 +297,65 @@ func numberInModules(ctx *core.FileContext, start moduleType, property string) b
 
 type moduleTypeKey struct{ file, name string }
 
-// typeScope is a statement of the top level, a component or a function, where
-// the types of its names are looked up.
-type typeScope struct {
-	f    patternkit.JsFlat
-	code string
+// typedNames looks up the types of the names of a file, each within a statement
+// of the top level: a component or a function.
+type typedNames struct {
+	f     patternkit.JsFlat
+	known map[nameInStatement][]typedName
 }
 
-// around returns the code before and after a name, no more than a declaration
-// of it needs.
-func (s typeScope) around(at int, name string) (before, after string) {
-	end := at + len(name)
-	return s.code[max(0, at-120):at], s.code[end:min(len(s.code), end+400)]
+type nameInStatement struct {
+	statement int
+	name      string
+}
+
+// typedName is a declaration of a name: the type it is written with, empty when
+// that is not to be seen, and the code where the name has it.
+type typedName struct {
+	typ   string
+	props string // the type of the object it is taken from: ({ total }: CellProps)
+	span  patternkit.JsSpanRange
+}
+
+// declarations returns those of the name in the statement that holds pos. One
+// that depends on itself, rows.map((rows) => ...), gets no type.
+func (t typedNames) declarations(name string, pos int) []typedName {
+	statement := t.f.TopLevelStatement(pos)
+	key := nameInStatement{statement: statement.Start, name: name}
+	if known, seen := t.known[key]; seen {
+		return known
+	}
+	t.known[key] = []typedName{{span: statement}}
+	var found []typedName
+	for at := range nameOffsets(t.f.Code[statement.Start:statement.End], name) {
+		if declared, ok := t.declaredAt(statement.Start+at, name, statement); ok {
+			found = append(found, declared)
+		}
+	}
+	t.known[key] = found
+	return found
+}
+
+// typeOf returns the type every declaration of the name that is seen at pos
+// gives it: row: Row, an element of rows: Row[], a property of the Props of the
+// component. Empty when they differ or one has no type to be seen.
+func (t typedNames) typeOf(name string, pos int) string {
+	return t.agreed(name, pos, func(declared typedName) string { return declared.typ })
 }
 
 // givenProperties returns the type of the parameter whose properties the name
 // is among: ({ total }: CellProps) =>. Empty when it is also something else.
-func (s typeScope) givenProperties(name string) string {
+func (t typedNames) givenProperties(name string, pos int) string {
+	return t.agreed(name, pos, func(declared typedName) string { return declared.props })
+}
+
+func (t typedNames) agreed(name string, pos int, of func(typedName) string) string {
 	found := ""
-	for at := range nameOffsets(s.code, name) {
-		before, after := s.around(at, name)
-		typ, taken := takenApart(before, after)
-		if !taken && (rowDeclared.MatchString(before) || rowArrow.MatchString(after)) {
-			return ""
-		}
-		if !taken {
+	for _, declared := range t.declarations(name, pos) {
+		if pos < declared.span.Start || pos >= declared.span.End {
 			continue
 		}
+		typ := of(declared)
 		if typ == "" || found != "" && found != typ {
 			return ""
 		}
@@ -346,56 +376,55 @@ func takenApart(before, after string) (typ string, taken bool) {
 	return strings.Join(m[min(len(m), 1):], ""), m != nil
 }
 
-// typeOf returns the type every declaration of the name in the statement gives
-// it: row: Row, an element of rows: Row[], a property of the Props of the
-// component. Empty when they differ or one has no type to be seen.
-func (s typeScope) typeOf(name string, depth int) string {
-	if depth > 3 {
-		return "" // a list of a list named alike
+// declaredAt returns the declaration of the name at pos; false for a use of it.
+func (t typedNames) declaredAt(pos int, name string, statement patternkit.JsSpanRange) (typedName, bool) {
+	end := pos + len(name)
+	before, after := t.f.Code[max(statement.Start, pos-120):pos], t.f.Code[end:min(statement.End, end+400)]
+	if strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "...") {
+		return typedName{}, false
 	}
-	found := ""
-	for at := range nameOffsets(s.code, name) {
-		before, after := s.around(at, name)
-		if strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "...") {
-			continue
-		}
-		typ, declares := s.declaredAt(before, after, name, depth)
-		if !declares {
-			continue
-		}
-		if typ == "" || found != "" && found != typ {
-			return ""
-		}
-		found = typ
-	}
-	return found
-}
-
-// declaredAt returns the type a name gets between before and after; declares is
-// false for a use of it.
-func (s typeScope) declaredAt(before, after, name string, depth int) (typ string, declares bool) {
 	if m := declaredType.FindStringSubmatch(after); m != nil {
 		written := m[1]
 		known := written[0] >= 'A' && written[0] <= 'Z' || tsPrimitive.MatchString(written)
-		return written, known // { row: data } is a property of another object
+		return typedName{typ: written, span: statement}, known // { row: data } is a property of another object
 	}
 	if props, taken := takenApart(before, after); taken {
-		written, _ := propertyType(s.f, props, name)
-		return written, true
+		written, _ := propertyType(t.f, props, name)
+		return typedName{typ: written, props: props, span: t.arrowSpan(pos, end, statement)}, true
 	}
-	if m := rowOfList.FindStringSubmatch(before); m != nil && rowParameter.MatchString(after) {
-		return elementType(s.typeOf(m[1], depth+1)), true
+	if m := rowOfList.FindStringSubmatchIndex(before); m != nil && rowParameter.MatchString(after) {
+		list := pos - len(before) + m[2]
+		return typedName{typ: elementType(t.typeOf(before[m[2]:m[3]], list)), span: t.arrowSpan(pos, end, statement)}, true
 	}
 	if m := stateOfHook.FindStringSubmatch(after); m != nil && strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "[") {
-		return strings.TrimSpace(m[1]), true
+		return typedName{typ: strings.TrimSpace(m[1]), span: statement}, true
 	}
 	if !rowDeclared.MatchString(before) {
-		return "", rowArrow.MatchString(after)
+		return typedName{span: t.arrowSpan(pos, end, statement)}, rowArrow.MatchString(after)
 	}
-	if m := rowOfLoop.FindStringSubmatch(after); m != nil {
-		return elementType(s.typeOf(m[1], depth+1)), true
+	if m := rowOfLoop.FindStringSubmatchIndex(after); m != nil {
+		return typedName{typ: elementType(t.typeOf(after[m[2]:m[3]], end+m[2])), span: statement}, true
 	}
-	return "", true // a value whose type is not written
+	return typedName{span: statement}, true // a value whose type is not written
+}
+
+// arrowSpan returns the code where a parameter of an arrow function is seen; for
+// a name that is no such parameter, the whole statement.
+func (t typedNames) arrowSpan(pos, end int, statement patternkit.JsSpanRange) patternkit.JsSpanRange {
+	m := parameterEnd.FindStringIndex(t.f.Code[end:min(statement.End, end+400)])
+	if m == nil {
+		return statement
+	}
+	body := end + m[1]
+	last := t.f.ExpressionEnd(body, statement.End)
+	if body < len(t.f.Code) && t.f.Code[body] == '{' {
+		closing, ok := t.f.Closing(body)
+		if !ok {
+			return statement
+		}
+		last = closing
+	}
+	return patternkit.JsSpanRange{Start: pos, End: last}
 }
 
 // elementType returns the type of the elements of a list, Row of Row[].

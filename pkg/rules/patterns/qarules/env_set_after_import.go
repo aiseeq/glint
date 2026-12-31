@@ -136,7 +136,7 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 		f := module.flat
 		reads := read.FindAllStringIndex(f.Text, -1)
 		for _, m := range name.FindAllStringSubmatchIndex(f.Text, -1) {
-			if !spans(reads, m[2]) && namedToRead(f, m[2]) {
+			if !spans(reads, m[2]) && namedToRead(f, m[2], m[3]) {
 				return "", false
 			}
 		}
@@ -160,10 +160,14 @@ func spans(reads [][]int, pos int) bool {
 const ownerRoom = 40
 
 // namedToRead reports a name of the variable that some other code may read it
-// by: a string, envOr('KEY'), or a property of an environment kept in a
-// variable, env.KEY. A constant named like the variable is none.
-func namedToRead(f patternkit.JsFlat, pos int) bool {
-	return strings.TrimSpace(f.Code[pos:pos+1]) == "" || jsEnvOwner.MatchString(f.Code[max(0, pos-ownerRoom):pos])
+// by: a string of nothing else, envOr('KEY'), or a property of an environment
+// kept in a variable, env.KEY. A constant named like the variable is none, and
+// neither is a message, 'KEY is required'.
+func namedToRead(f patternkit.JsFlat, start, end int) bool {
+	if strings.TrimSpace(f.Code[start:end]) == "" {
+		return start > 0 && end < len(f.Text) && strings.ContainsRune("'\"`", rune(f.Text[end])) && f.Text[start-1] == f.Text[end]
+	}
+	return jsEnvOwner.MatchString(f.Code[max(0, start-ownerRoom):start])
 }
 
 // testHelper reports a module that only tests use: it stands with them, or the

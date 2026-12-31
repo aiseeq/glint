@@ -141,3 +141,9 @@ func TestFormSubmitDoubleHandler_HandlerIsAProperty(t *testing.T) {
 	}
 	assert.Equal(t, []string{"src/Edit.tsx:3"}, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Edit.tsx", outer+"export function Edit() {\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n"))
 }
+
+// A call that is given the function is no declaration of it.
+func TestFormSubmitDoubleHandler_HandlerPassedOn(t *testing.T) {
+	code := "async function submit() { await api.save() }\nexport function Edit() {\n  useHotkeys({ submit })\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n"
+	assert.Equal(t, []string{"src/Edit.tsx:4"}, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Edit.tsx", code))
+}

@@ -240,6 +240,12 @@ func functionSpanAt(f patternkit.JsFlat, name string, pos int) (patternkit.JsSpa
 // wins; -1 when there is none, or it is a property taken from an object.
 func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, function bool) {
 	at, block := -1, -2
+	statement := f.TopLevelStatement(max(pos, 0))
+	// hidden reports a place inside another function: only what stands outside
+	// every block is seen from a statement to the next.
+	hidden := func(place int) bool {
+		return pos >= 0 && (place < statement.Start || place >= statement.End) && strings.Contains(f.Code[f.TopLevelStatement(place).Start:place], "{")
+	}
 	consider := func(place, brace int, isFunction bool) {
 		if brace >= 0 {
 			if end, ok := f.Closing(brace); !ok || brace > pos || end < pos {
@@ -251,6 +257,9 @@ func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, fun
 		}
 	}
 	for place := range nameOffsets(f.Code, name) {
+		if hidden(place) {
+			continue
+		}
 		if strings.IndexByte(f.Code[place:], '(') >= 0 && strings.HasSuffix(strings.TrimRight(f.Code[max(0, place-20):place], " \t\r\n"), "function") {
 			if pos < 0 {
 				return place, true
@@ -261,7 +270,7 @@ func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, fun
 		}
 	}
 	for place := range variableOffsets(f.Code, name) {
-		if _, ok := jsAssignedValue(f.Code, place+len(name)); ok {
+		if _, ok := jsAssignedValue(f.Code, place+len(name)); ok && !hidden(place) {
 			if pos < 0 {
 				return place, false
 			}
@@ -271,7 +280,10 @@ func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, fun
 	return at, function
 }
 
-var jsPatternEnd = regexp.MustCompile(`^[^{}()]*\}\s*(?:=[^=>]|:|\))`)
+var (
+	jsPatternEnd      = regexp.MustCompile(`^[^{}()]*\}\s*(?:=[^=>]|:|\))`)
+	jsAfterParameters = regexp.MustCompile(`^\s*(?::\s*[\w$.<>\[\]| ]+)?(?:=>|\{)`)
+)
 
 // patternScope returns the block where a name taken from an object is seen:
 // const { submit } = useEditor(), ({ submit }: Props) => {.
@@ -291,6 +303,9 @@ func patternScope(f patternkit.JsFlat, place int, name string) (int, bool) {
 	}
 	if !strings.HasSuffix(head, "(") {
 		return 0, false
+	}
+	if end, ok := f.Closing(len(head) - 1); !ok || !jsAfterParameters.MatchString(f.Code[end+1:min(len(f.Code), end+200)]) {
+		return 0, false // a call: useHotkeys({ submit })
 	}
 	body, ok := jsParametersBody(f, len(head)-1)
 	return body.Start, ok && f.Code[body.Start] == '{'
