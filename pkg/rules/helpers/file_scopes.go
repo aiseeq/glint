@@ -1,4 +1,4 @@
-package patternkit
+package helpers
 
 import (
 	"fmt"
@@ -21,6 +21,15 @@ func FileScopes(ctx *core.FileContext) *types.Info {
 	return core.FileShared(ctx, fileScopesKey{}, func() *types.Info { return checkFileScopes(ctx) })
 }
 
+// VarInfo returns the type information of the file, or FileScopes when the run
+// loaded no types: enough to tell which variable a name is.
+func VarInfo(ctx *core.FileContext) *types.Info {
+	if ctx.GoTypesInfo != nil {
+		return ctx.GoTypesInfo
+	}
+	return FileScopes(ctx)
+}
+
 // IsPackageName reports whether ident names an imported package in the file
 // the scopes were checked from, and not a local declaration of the same name.
 // The parser's own resolution (ast.Ident.Obj) cannot tell: the project load
@@ -35,6 +44,8 @@ func checkFileScopes(ctx *core.FileContext) *types.Info {
 		Defs:   make(map[*ast.Ident]types.Object),
 		Uses:   make(map[*ast.Ident]types.Object),
 		Scopes: make(map[ast.Node]*types.Scope),
+		// What a selector on a type of this file means.
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
 	conf := types.Config{
 		Importer: unresolvedImporter{},

@@ -277,7 +277,7 @@ func rejectsBranch(pkg *packages.Package, block *ast.BlockStmt) bool {
 		result := ast.Unparen(last.Results[len(last.Results)-1])
 		return !helpers.IsNilIdent(result) && patternkit.IsErrorValue(result, pkg.TypesInfo)
 	case *ast.ExprStmt:
-		return patternkit.StmtNoReturn(last, pkg.TypesInfo, nil) != patternkit.CallReturns
+		return patternkit.StmtNoReturn(last, pkg.TypesInfo, nil) != helpers.CallReturns
 	}
 	return false
 }

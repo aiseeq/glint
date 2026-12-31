@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -249,7 +250,7 @@ func (f *deferLoopFlow) SimpleStmt(stmt ast.Stmt, state deferLoopState, _ struct
 	case *ast.ReturnStmt:
 		return deferLoopState{}, true
 	}
-	return state, patternkit.StmtNoReturn(stmt, f.info, nil) != patternkit.CallReturns
+	return state, patternkit.StmtNoReturn(stmt, f.info, nil) != helpers.CallReturns
 }
 
 func (f *deferLoopFlow) IfCondition(_ *ast.IfStmt, state deferLoopState, _ struct{}) (deferLoopState, deferLoopState) {

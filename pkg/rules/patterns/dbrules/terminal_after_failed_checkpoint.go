@@ -319,11 +319,11 @@ func (a *checkpointFlowAnalyzer) SimpleStmt(
 	default:
 		a.findTerminalsOnPaths(node, paths, scope)
 		switch patternkit.StmtNoReturn(node, nil, a.file) {
-		case patternkit.CallUnwinds:
+		case helpers.CallUnwinds:
 			// panic and runtime.Goexit still run the deferred calls.
 			a.runDeferred(paths)
 			return nil, true
-		case patternkit.CallExits:
+		case helpers.CallExits:
 			return nil, true
 		}
 		return paths, false

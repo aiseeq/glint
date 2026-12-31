@@ -140,6 +140,61 @@ func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			expects: []string{"app/app.go:10"},
 		},
 		{
+			name: "key from a range over the request",
+			source: `package app
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Counter struct {
+	mu      sync.Mutex
+	byGroup map[string]int
+}
+
+var counter = &Counter{byGroup: map[string]int{}}
+
+func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, group := range r.Header.Values("X-Group") {
+		c.byGroup[group]++
+	}
+}
+`,
+			expects: []string{"app/app.go:10"},
+		},
+		{
+			name: "key assigned outside the closure that writes",
+			source: `package app
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Counter struct {
+	mu      sync.Mutex
+	byGroup map[string]int
+}
+
+var counter = &Counter{byGroup: map[string]int{}}
+
+func locked(mu *sync.Mutex, f func()) {
+	mu.Lock()
+	defer mu.Unlock()
+	f()
+}
+
+func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	group := r.Header.Get("X-Group")
+	locked(&c.mu, func() { c.byGroup[group]++ })
+}
+`,
+			expects: []string{"app/app.go:10"},
+		},
+		{
 			// Ключи из конечного набора, заданного кодом или конфигурацией:
 			// имена клиентов, эндпоинтов, чатов, параметры корридора. Такая
 			// карта не растёт с трафиком, и сообщать о ней — шум.

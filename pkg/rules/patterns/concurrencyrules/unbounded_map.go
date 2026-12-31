@@ -417,7 +417,7 @@ var externalKeyPhrases = map[[2]string]bool{
 // assigned from, followed through the declaration's body — names such a
 // value, or the key is read from the HTTP request.
 func externalKey(info *types.Info, body *ast.BlockStmt, key ast.Expr) bool {
-	seen := map[*types.Var]bool{}
+	seen := map[*ast.Ident]bool{}
 	queue := []ast.Expr{key}
 	for len(queue) > 0 {
 		expr := queue[0]
@@ -432,10 +432,13 @@ func externalKey(info *types.Info, body *ast.BlockStmt, key ast.Expr) bool {
 				found = true
 				return false
 			}
-			variable, ok := info.Uses[ident].(*types.Var)
-			if ok && body != nil && !seen[variable] && variable.Pos() > body.Pos() && variable.Pos() < body.End() {
-				seen[variable] = true
-				queue = append(queue, localSources(info, body, variable)...)
+			if body != nil && !seen[ident] {
+				seen[ident] = true
+				for _, def := range helpers.ReachingDefinitionsOf(info, body, ident).List {
+					if source := def.Source(); source != nil {
+						queue = append(queue, source)
+					}
+				}
 			}
 			return true
 		})
@@ -464,47 +467,6 @@ func externalName(name string) bool {
 func requestData(t types.Type) bool {
 	return patternkit.IsPointerToNamedType(t, "net/http", "Request") || patternkit.IsNamedType(t, "net/http", "Header") ||
 		patternkit.IsNamedType(t, "net/url", "Values") || patternkit.IsPointerToNamedType(t, "net/url", "URL")
-}
-
-// localSources returns the expressions a local variable is assigned from in
-// the body: assignments, declarations, and the collection a range variable
-// walks.
-func localSources(info *types.Info, body *ast.BlockStmt, variable *types.Var) []ast.Expr {
-	names := func(ident *ast.Ident) bool { return info.Defs[ident] == variable || info.Uses[ident] == variable }
-	var sources []ast.Expr
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && names(ident) {
-					sources = append(sources, assignedValue(node.Rhs, len(node.Lhs), i))
-				}
-			}
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				if names(name) && len(node.Values) > 0 {
-					sources = append(sources, assignedValue(node.Values, len(node.Names), i))
-				}
-			}
-		case *ast.RangeStmt:
-			for _, bound := range []ast.Expr{node.Key, node.Value} {
-				if ident, ok := bound.(*ast.Ident); ok && names(ident) {
-					sources = append(sources, node.X)
-				}
-			}
-		}
-		return true
-	})
-	return sources
-}
-
-// assignedValue returns the value assigned to the i-th of n targets: its own
-// expression, or the single multi-value call they all come from.
-func assignedValue(values []ast.Expr, n, i int) ast.Expr {
-	if len(values) == n {
-		return values[i]
-	}
-	return values[0]
 }
 
 // longLivedMap reports a map-typed struct field or package-level variable.

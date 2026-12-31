@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -388,7 +389,7 @@ func fieldNilBranchGoesOn(method fieldNilMethod, field *types.Var, body *ast.Blo
 		return false
 	}
 	last, ok := body.List[len(body.List)-1].(*ast.ExprStmt)
-	if !ok || patternkit.StmtNoReturn(last, method.info, nil) != patternkit.CallReturns {
+	if !ok || patternkit.StmtNoReturn(last, method.info, nil) != helpers.CallReturns {
 		return false
 	}
 	call, ok := ast.Unparen(last.X).(*ast.CallExpr)
@@ -1277,7 +1278,7 @@ func (a *fieldNilFlow) SimpleStmt(stmt ast.Stmt, state fieldNilState, _ struct{}
 	if isReturn && a.onReturn != nil {
 		a.onReturn(ret, state.checked)
 	}
-	return state, isReturn || patternkit.StmtNoReturn(stmt, a.info, nil) != patternkit.CallReturns
+	return state, isReturn || patternkit.StmtNoReturn(stmt, a.info, nil) != helpers.CallReturns
 }
 
 // answerAfter gives the variable that holds a guard method's answer after the

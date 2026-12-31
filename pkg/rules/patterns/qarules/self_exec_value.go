@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -106,7 +107,7 @@ func selfExecTestingValue(b *selfExecBody, x ast.Expr) bool {
 		return false
 	}
 	pkg, ok := sel.X.(*ast.Ident)
-	return ok && selfExecImports(b.file, pkg.Name, "testing") && patternkit.TestingHandleType(sel.Sel.Name)
+	return ok && selfExecImports(b.file, pkg.Name, "testing") && helpers.TestingHandleType(sel.Sel.Name)
 }
 
 // selfExecImports reports that a file names an import path by a qualifier.
