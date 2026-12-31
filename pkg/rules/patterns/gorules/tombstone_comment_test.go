@@ -704,3 +704,40 @@ type Queue struct{}
 		t.Fatalf("want tombstones on lines 3, 6, 9, 13, 17, 23, 26, got %v", lines)
 	}
 }
+
+// A removal word alone inside quotes, with its brackets and spaces, is a value
+// the program reads or writes: the kernel appends " (deleted)" to the target of
+// /proc/<pid>/fd/N. A quoted name ahead of the word is what went away, and a
+// note after such a value on the same line is still a note.
+func TestTombstoneComment_QuotedRemovalWordIsValue(t *testing.T) {
+	code := `package procfs
+
+// target is the path the link points to. The kernel appends " (deleted)" to the name of a removed file.
+func cleanTarget(target string) string {
+	return strings.TrimSuffix(target, " (deleted)")
+}
+
+// К имени удалённого файла ядро дописывает « (deleted)».
+func cleanName() {}
+
+// The suffix is “ (deleted)”, or '(deleted)' in older kernels.
+// A mapping of a missing file ends in (" (deleted)").
+// The mark is «удалено».
+func cleanMap() {}
+
+// oldHandler (deleted)
+// removed: parseV1
+// "oldHandler" (deleted), "newHandler" stays
+// «oldHandler» (deleted), «newHandler» stays
+// The " (deleted)" trimming removed.
+// The "legacy importer" removed.
+func g() {}
+`
+	var lines []int
+	for _, v := range NewTombstoneCommentRule().AnalyzeFile(core.NewFileContext("procfs/a.go", ".", []byte(code), nil)) {
+		lines = append(lines, v.Line)
+	}
+	if fmt.Sprint(lines) != "[16 17 18 19 20 21]" {
+		t.Fatalf("want findings on lines 16-21 only, got %v", lines)
+	}
+}

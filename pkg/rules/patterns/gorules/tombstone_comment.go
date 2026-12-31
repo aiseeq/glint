@@ -32,7 +32,8 @@ func init() {
 // ("lines added and removed", "rows inserted, updated or deleted"), godoc
 // deprecation markers (owned by the deprecated-comment rule), policy quotes,
 // Go doc code blocks (//<tab>), which quote an example instead of annotating
-// the code around them, and a
+// the code around them, a removal word alone inside quotes (the " (deleted)"
+// the kernel appends to a path), which is a value of the program, and a
 // status word in capitals that a string literal of the file spells too (a
 // note on rows over the query filtering that status): it names the value, not
 // code that went away.
@@ -138,14 +139,9 @@ func (r *TombstoneCommentRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 		if ctx.IsGoFile() && strings.HasPrefix(comment, "\t") {
 			continue // gofmt keeps doc code blocks as //<tab>: an example, not a note
 		}
-		loc := r.tombstone.FindStringIndex(comment)
+		loc := r.removalWord(comment)
 		if loc == nil {
 			continue
-		}
-		// The Cyrillic branch ends on the character after the word: the
-		// text after the note starts there.
-		if last, size := utf8.DecodeLastRuneInString(comment[loc[0]:loc[1]]); !unicode.IsLetter(last) {
-			loc[1] -= size
 		}
 		before := sentenceBefore(comment[:loc[0]], ctx.Lines, i)
 		if r.behaviorAux.MatchString(before) || r.remover.MatchString(before) || r.runtimeState.MatchString(before) || r.isWithProcessingPhrase(before, ctx.Lines, i) {
@@ -186,6 +182,32 @@ func (r *TombstoneCommentRule) AnalyzeFile(ctx *core.FileContext) []*core.Violat
 	}
 
 	return violations
+}
+
+// removalWord returns the bounds of the first removal word of a comment that is
+// not a quoted value, or nil when there is none.
+func (r *TombstoneCommentRule) removalWord(comment string) []int {
+	for _, loc := range r.tombstone.FindAllStringIndex(comment, -1) {
+		// The Cyrillic branch ends on the character after the word: the
+		// text after the note starts there.
+		if last, size := utf8.DecodeLastRuneInString(comment[loc[0]:loc[1]]); !unicode.IsLetter(last) {
+			loc[1] -= size
+		}
+		if !isQuotedAlone(comment[:loc[0]], comment[loc[1]:]) {
+			return loc
+		}
+	}
+	return nil
+}
+
+// isQuotedAlone reports a word that quotes hold with nothing but spaces and
+// punctuation around it, given the text before and after the word: " (deleted)"
+// is a value. The opening quote follows a space or an opening mark, which tells
+// it from the closing quote of a name: "oldHandler" (deleted).
+func isQuotedAlone(before, after string) bool {
+	opening := quoteBeforeWord.FindStringSubmatch(before)
+	closing := quoteAfterWord.FindStringSubmatch(after)
+	return opening != nil && closing != nil && closingQuotes[opening[1]] == closing[1]
 }
 
 // isWithProcessingPhrase reports whether the removal word follows a short
@@ -284,7 +306,15 @@ func isCommentLine(line string) bool {
 // sentenceMarks end a sentence or a clause of a comment.
 const sentenceMarks = ".!?:;—–"
 
+// closingQuotes maps an opening quote to the one that closes it.
+var closingQuotes = map[string]string{`"`: `"`, "'": "'", "`": "`", "«": "»", "“": "”", "‘": "’", "„": "“"}
+
 var (
+	// quoteBeforeWord captures the opening quote ahead of a word, with only
+	// spaces and punctuation between them.
+	quoteBeforeWord = regexp.MustCompile("(?:^|[\\s(\\[{=:,])([\"'`«“‘„])[^\\p{L}\\p{N}\"'`«»“”‘’„]*$")
+	// quoteAfterWord captures the closing quote after a word the same way.
+	quoteAfterWord = regexp.MustCompile("^[^\\p{L}\\p{N}\"'`«»“”‘’„]*([\"'`»”’“])")
 	// sentenceEnd matches the end of a sentence inside a comment.
 	sentenceEnd = regexp.MustCompile(`[` + sentenceMarks + `](?:\s|$)`)
 	// declaration captures the name a code line declares: after a keyword,
