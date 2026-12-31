@@ -178,6 +178,41 @@ func amountSetInLoop(part, total decimal.Decimal, costs []decimal.Decimal) decim
 
 var packageScale = decimal.New(1, 6)
 
+func divisorOfCallerGuarded(cost, part, total decimal.Decimal, percent bool) decimal.Decimal {
+	if total.IsZero() {
+		total = one
+	}
+	scale := total
+	if percent {
+		scale = decimal.NewFromInt(100)
+	}
+	return cost.Mul(part.Div(scale)) // want
+}
+
+func divisorRead(cost, part decimal.Decimal, data []byte) (decimal.Decimal, error) {
+	var scale decimal.Decimal
+	if len(data) == 0 {
+		scale = decimal.NewFromInt(100)
+	} else if err := scale.UnmarshalText(data); err != nil {
+		return decimal.Decimal{}, err
+	}
+	return cost.Mul(part.Div(scale)), nil // want
+}
+
+func divisorOfTypeSwitch(cost, part decimal.Decimal, value any, percent, whole bool) decimal.Decimal {
+	switch scale := value.(type) {
+	case decimal.Decimal:
+		if percent {
+			scale = decimal.NewFromInt(100)
+		}
+		if whole {
+			scale = one
+		}
+		return cost.Mul(part.Div(scale)) // want
+	}
+	return cost
+}
+
 func packageDivisorSetHere(cost, part, total decimal.Decimal) decimal.Decimal {
 	packageScale = total
 	return cost.Mul(part.Div(packageScale)) // want
@@ -339,6 +374,18 @@ func copiedBeforeDivided(cost, ratio, part, total decimal.Decimal, whole bool) d
 	}
 	ratio = part.Div(total)
 	return cost.Mul(share).Add(ratio)
+}
+
+func copiedTwiceBeforeDivided(cost, rate, part, total decimal.Decimal, update, waived bool) (decimal.Decimal, decimal.Decimal) {
+	old := rate
+	if update {
+		rate = part.Div(total)
+	}
+	applied := old
+	if waived {
+		applied = decimal.Zero
+	}
+	return cost.Mul(applied), rate
 }
 
 func namedResultCopied(cost, part, total decimal.Decimal, whole bool) (ratio decimal.Decimal) {

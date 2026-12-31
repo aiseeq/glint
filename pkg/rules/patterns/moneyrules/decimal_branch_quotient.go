@@ -26,7 +26,7 @@ type decimalValues struct {
 
 type decimalVar struct {
 	owner    *ast.BlockStmt // the body of the function the variable belongs to
-	param    bool           // the first value is the caller's
+	param    bool           // the first value comes from outside: a parameter, a type switch
 	shared   bool           // a closure or a pointer may set it at any time
 	followed bool           // SingleDefinitions does not tell its value, the paths do
 	writes   []ast.Expr     // nil for a result among several or an element of a range
@@ -59,16 +59,21 @@ func (d *decimalValues) ratio(expr ast.Expr, depth int) *ast.CallExpr {
 }
 
 // assigned is ratio for a value a branch passes on to another variable. The
-// single assignment of a parameter or of a named result need not reach it.
-func (d *decimalValues) assigned(value ast.Expr) *ast.CallExpr {
-	if ident, ok := ast.Unparen(value).(*ast.Ident); ok {
-		if v := d.variable(d.info.ObjectOf(ident)); v == nil || v.shared {
-			return nil
-		} else if v.followed {
-			return d.reads[ident]
-		}
+// single assignment of a parameter or of a named result need not reach it, nor
+// any variable it is copied through.
+func (d *decimalValues) assigned(value ast.Expr, depth int) *ast.CallExpr {
+	ident, ok := ast.Unparen(value).(*ast.Ident)
+	if !ok {
+		return d.ratio(value, depth)
 	}
-	return d.ratio(value, 0)
+	obj := d.info.ObjectOf(ident)
+	switch v := d.variable(obj); {
+	case v == nil || v.shared || depth > 3:
+		return nil
+	case v.followed:
+		return d.reads[ident]
+	}
+	return d.assigned(d.defs[obj], depth+1)
 }
 
 // constant reports an expression, or the only value of the local variable it
@@ -82,20 +87,28 @@ func (d *decimalValues) constant(expr ast.Expr, depth int) bool {
 	return depth <= 3 && constantDecimal(d.info, expr)
 }
 
-// scale reports a divisor that only changes the unit: a constant, a power of
-// ten, or a local variable given nothing else anywhere in the function.
+// scale reports a divisor that only changes the unit: a constant or a power of
+// ten, by itself, as the only value of a variable, or as each value a local
+// variable is given.
 func (d *decimalValues) scale(expr ast.Expr, depth int) bool {
+	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok && depth <= 3 {
+		if def, ok := d.defs[d.info.ObjectOf(ident)]; ok {
+			return d.scale(def, depth+1)
+		}
+	}
+	return depth <= 3 && d.givenScales(expr, depth)
+}
+
+// givenScales is scale by all the function writes: the only assignment of a
+// parameter is not its only value.
+func (d *decimalValues) givenScales(expr ast.Expr, depth int) bool {
 	if depth > 3 {
 		return false
 	}
 	if ident, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		obj := d.info.ObjectOf(ident)
-		if def, ok := d.defs[obj]; ok {
-			return d.scale(def, depth+1)
-		}
-		if v := d.variable(obj); v != nil {
+		if v := d.variable(d.info.ObjectOf(ident)); v != nil {
 			return !v.param && !v.shared && len(v.writes) > 0 &&
-				!slices.ContainsFunc(v.writes, func(value ast.Expr) bool { return value == nil || !d.scale(value, depth+1) })
+				!slices.ContainsFunc(v.writes, func(value ast.Expr) bool { return value == nil || !d.givenScales(value, depth+1) })
 		}
 	}
 	return constantDecimal(d.info, expr) || unitScale(d.info, expr)
@@ -153,6 +166,17 @@ func (d *decimalValues) collect(signature *ast.FuncType, body *ast.BlockStmt) {
 					v.shared = true
 				}
 			}
+		case *ast.SelectorExpr:
+			// s.Scan(src) and s.UnmarshalText(data) write to s.
+			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && pointerMethod(d.info, node) {
+				if v := local(d.info.ObjectOf(ident)); v != nil {
+					v.shared = true
+				}
+			}
+		case *ast.CaseClause:
+			if v := local(d.info.Implicits[node]); v != nil {
+				v.param, v.followed = true, true
+			}
 		case *ast.ValueSpec:
 			for _, name := range node.Names {
 				local(d.info.Defs[name])
@@ -166,6 +190,16 @@ func (d *decimalValues) collect(signature *ast.FuncType, body *ast.BlockStmt) {
 		})
 		return true
 	})
+}
+
+// pointerMethod reports a method that takes its receiver by pointer.
+func pointerMethod(info *types.Info, sel *ast.SelectorExpr) bool {
+	method, ok := info.ObjectOf(sel.Sel).(*types.Func)
+	if !ok || method.Signature().Recv() == nil {
+		return false
+	}
+	_, ok = method.Signature().Recv().Type().(*types.Pointer)
+	return ok
 }
 
 // eachWrite hands over every variable a node gives a value. var x T gives none.
@@ -258,7 +292,7 @@ func (r *ratioFlow) SimpleStmt(stmt ast.Stmt, state ratioState, _ struct{}) (rat
 		if v := r.values.variable(obj); v != nil && v.followed && !v.shared && v.owner == r.body {
 			given[obj] = nil
 			if value != nil {
-				given[obj] = r.values.assigned(value)
+				given[obj] = r.values.assigned(value, 0)
 			}
 		}
 	}
