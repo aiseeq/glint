@@ -159,7 +159,7 @@ func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
 		}
 		for i, arg := range call.Args { // metrics.Observe("load", start, err)
 			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && (startName.MatchString(id.Name) || startName.MatchString(parameterName(called, i))) {
-				reads.mark(reads.momentOf(arg)...)
+				reads.markStarts(reads.momentOf(arg))
 			}
 		}
 		switch called.Name() {
@@ -203,6 +203,25 @@ func (r *clockReads) momentOf(expr ast.Expr) []ast.Expr {
 		return r.moments[r.info.Uses[id]]
 	}
 	return nil
+}
+
+// markStarts marks the moments that are the time of the read itself. A shifted
+// one, since := time.Now().Add(-time.Hour), is the bound of a window, which the
+// clock of the type has to move.
+func (r *clockReads) markStarts(moments []ast.Expr) {
+	for _, moment := range moments {
+		call, ok := ast.Unparen(moment).(*ast.CallExpr)
+		for ok && !isNamedStandardCall(r.info, call, "Now") {
+			zone, isSelector := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+			if !isSelector || !slices.Contains([]string{"UTC", "Local", "In"}, zone.Sel.Name) {
+				break
+			}
+			call, ok = ast.Unparen(zone.X).(*ast.CallExpr)
+		}
+		if ok && isNamedStandardCall(r.info, call, "Now") {
+			r.real[call] = true
+		}
+	}
 }
 
 func (r *clockReads) markArguments(call *ast.CallExpr) {

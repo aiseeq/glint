@@ -188,10 +188,13 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 	return violations
 }
 
-// changesDirectory reports t.Chdir or os.Chdir: a path is counted from there,
-// often from a directory where the test has a generator write its files.
+// changesDirectory reports t.Chdir, os.Chdir or a helper named after them: a
+// path is counted from there, often from a directory where the test has a
+// generator write its files.
 func changesDirectory(body ast.Node) bool {
-	return helpers.ContainsNode(body, func(selector *ast.SelectorExpr) bool { return selector.Sel.Name == "Chdir" })
+	return helpers.ContainsNode(body, func(call *ast.CallExpr) bool {
+		return strings.Contains(strings.ToLower(patternkit.CalledName(call)), "chdir")
+	})
 }
 
 // goSourceRead returns the source of the project a call reads.

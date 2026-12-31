@@ -33,6 +33,10 @@ func TestSharedMutableTestFixture(t *testing.T) {
 		"describe('cart', () => {\n  beforeEach(() => { vi.clearAllMocks() })\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
 		"beforeEach(() => { resetDatabase() })\n\nconst rows = [1]\nit('adds', () => { rows.push(2) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
 		"function setup() { render() }\ndescribe('cart', () => {\n  const cart = new Cart()\n  beforeEach(setup)\n" + addsToCart + emptyCart + "})\n",
+		"describe('cart', () => {\n  afterEach(() => { sinon.restore() })\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
+		"describe('cart', () => {\n  beforeEach(() => { user = userEvent.setup() })\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
+		"\ndescribe('cart', () => {\n  const cart = new Cart()\n" + addsToCart + "  it('deletes', () => { cart.add(2); cart.delete(2); expect(cart.has(2)).toBe(false) })\n" + emptyCart + "})\n",
+		"beforeEach(() => { log('SELECT 1') })\n\nconst cart = new Cart('/tmp/cart')\n" + addsToCart + emptyCart,
 		"\n\nconst rows = [1]\nit('adds', () => { rows.pop(); rows.push(2) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
 	} {
 		assert.Equal(t, []string{"src/cart.test.ts:3"}, sharedFixtureFindings(t, source), source)
@@ -46,6 +50,10 @@ func TestSharedMutableTestFixture_FreshOrUnchanged(t *testing.T) {
 		declared + "  beforeEach(() => { cart.clear() })\n" + addsToCart + emptyCart + "})\n",
 		declared + "  beforeEach(async () => { await truncateAll() })\n" + addsToCart + emptyCart + "})\n",
 		declared + "  beforeEach(resetDatabase)\n" + addsToCart + emptyCart + "})\n",
+		declared + "  beforeEach(async () => { await Item.deleteMany({}) })\n" + addsToCart + emptyCart + "})\n",
+		declared + "  afterEach(() => prisma.item.deleteMany())\n" + addsToCart + emptyCart + "})\n",
+		declared + "  beforeEach(async () => { await pool.query('DELETE FROM items') })\n" + addsToCart + emptyCart + "})\n",
+		"const cart = new Cart('/tmp/cart')\nbeforeEach(() => { fs.rmSync('/tmp/cart', { force: true }) })\n" + addsToCart + emptyCart,
 		declared + "  beforeEach(() => { localStorage.clear() })\n" + addsToCart + emptyCart + "})\n",
 		"import { setupTestDb } from './db'\nsetupTestDb()\n" + declared + addsToCart + emptyCart + "})\n",
 		"const rows = [1]\nit('adds', () => { rows.push(2); run(rows); rows.pop() })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",

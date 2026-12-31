@@ -195,6 +195,46 @@ func (c *shifted) Real() time.Time     { return time.Now() }
 	assert.Empty(t, patterntest.FoundLines(violations))
 }
 
+// The bound of a window is counted from the clock of the type, whatever the
+// variable and the parameter are called; the start of a measured interval is not
+// shifted.
+func TestClockBypassFieldClockWindow(t *testing.T) {
+	violations, err := NewClockBypassRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{
+		"go.mod": "module example.test/project\n\ngo 1.24\n",
+		"limit/limit.go": `package limit
+
+import "time"
+
+type repo interface {
+	CountSince(since time.Time) int
+	Record(start time.Time)
+}
+
+type Limiter struct {
+	now  func() time.Time
+	repo repo
+}
+
+func (l *Limiter) Allowed() bool {
+	since := time.Now().Add(-time.Hour)
+	return l.repo.CountSince(since) < 10
+}
+
+func (l *Limiter) AllowedCutoff() bool {
+	cutoff := time.Now().UTC().Truncate(time.Hour)
+	return l.repo.CountSince(cutoff) < 10
+}
+
+func (l *Limiter) Measured() {
+	start := (time.Now().UTC())
+	l.repo.Record(start)
+}
+`,
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"limit/limit.go:16", "limit/limit.go:21"}, patterntest.FoundLines(violations))
+}
+
 // The type of package main is the whole program: its clock serves one part.
 func TestClockBypassFieldClockMain(t *testing.T) {
 	violations, err := NewClockBypassRule().AnalyzeGoProject(rulestest.Project(t, map[string]string{

@@ -19,14 +19,19 @@ func init() {
 
 var (
 	// jsResetName is a function that puts a store back: truncateAll(), resetDatabase().
-	jsResetName = regexp.MustCompile(`(?i)^(?:reset|clear|truncate|clean|restore|wipe|seed|setup|drop|flush|migrate|rollback|begin|purge|empty|prepare|init)`)
+	jsResetName = regexp.MustCompile(`(?i)^(?:reset|clear|truncate|clean|restore|wipe|seed|setup|drop|flush|migrate|rollback|begin|purge|empty|prepare|init|(?:delete|remove)(?:Many|All))`)
 	// jsToolReset are those that deal with mocks, timers and the page only.
 	jsToolReset = regexp.MustCompile(`^(?:(?:clear|reset|restore)All(?:Mocks|Timers|Stubs|Globals|Envs)|resetModules|resetHandlers|clear(?:Timeout|Interval)|cleanup|setup(?:Server|User|Worker))$`)
-	jsAnyCall   = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(`)
-	jsFileCall  = regexp.MustCompile(`(?m)^(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*\(`)
-	jsFixture   = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+([A-Za-z_$][\w$.]*)|[\[{])`)
-	jsTestCall  = regexp.MustCompile(`(?:^|[^\w$.])(?:it|test)((?:\s*\.\s*(?:only|skip|concurrent|each|fails))*)\s*(\()`)
-	jsTestHook  = regexp.MustCompile(`\b(?:beforeEach|afterEach|beforeAll|afterAll)\s*(\()`)
+	// jsToolCall is a call of a test tool: sinon.restore(), userEvent.setup().
+	jsToolCall = regexp.MustCompile(`(?i)(?:^|[^\w$.])(?:sinon|sandbox|userEvent|vi|jest|nock|\w*mock\w*|\w*clock|\w*server|console|screen|cy)\s*\.\s*$`)
+	// sqlReset is a query that puts a table back.
+	sqlReset   = regexp.MustCompile(`(?i)['"\x60]\s*(?:delete\s+from|truncate|drop\s+(?:table|schema)|rollback)\b`)
+	jsLiteral  = regexp.MustCompile(`'[^'\n]{3,}'|"[^"\n]{3,}"|\x60[^\x60\n]{3,}\x60`)
+	jsAnyCall  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(`)
+	jsFileCall = regexp.MustCompile(`(?m)^(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*\(`)
+	jsFixture  = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+([A-Za-z_$][\w$.]*)|[\[{])`)
+	jsTestCall = regexp.MustCompile(`(?:^|[^\w$.])(?:it|test)((?:\s*\.\s*(?:only|skip|concurrent|each|fails))*)\s*(\()`)
+	jsTestHook = regexp.MustCompile(`\b(?:beforeEach|afterEach|beforeAll|afterAll)\s*(\()`)
 	// jsInOrder is a suite that says its tests run one after another.
 	jsInOrder    = regexp.MustCompile(`\bmode\s*:\s*['"]serial['"]|\b(?:describe|test)\s*\.\s*(?:serial|sequential)\b`)
 	jsCollection = regexp.MustCompile(`^(?:Map|Set|WeakMap|WeakSet|Array|\w+Array|URLSearchParams|Headers|FormData)$`)
@@ -61,9 +66,10 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 		if !ok {
 			continue
 		}
-		class, made := "", ""
+		class, made, given := "", "", ""
 		if m[4] >= 0 {
-			class, made = f.Code[m[4]:m[5]], f.Code[m[5]:f.ExpressionEnd(m[5], len(f.Code))]
+			end := f.ExpressionEnd(m[5], len(f.Code))
+			class, made, given = f.Code[m[4]:m[5]], f.Code[m[5]:end], f.Text[m[5]:end]
 		}
 		if class != "" && !jsCollection.MatchString(class) && (storeSetUp || slices.ContainsFunc(hooks, func(hook testHook) bool { return hook.resets && hook.reaches(m[0], scope) })) {
 			continue // the state may live in the store the hook puts back
@@ -73,7 +79,9 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 		for _, part := range jsImportedName.FindAllString(made, -1) {
 			touched = append(touched, regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(part)+`(?:[^\w$:]|$)`))
 		}
-		if slices.ContainsFunc(hooks, func(hook testHook) bool { return hook.reaches(m[0], scope) && hook.touches(touched) }) {
+		if slices.ContainsFunc(hooks, func(hook testHook) bool {
+			return hook.reaches(m[0], scope) && (hook.touches(touched) || hook.namesAny(jsLiteral.FindAllString(given, -1)))
+		}) {
 			continue
 		}
 		changer, reader, ok := fixture.changerAndReader(f, tests, scope)
@@ -137,8 +145,11 @@ func (x sharedFixture) changerAndReader(f patternkit.JsFlat, tests []patternkit.
 		if test.Start < scope.Start || test.End > scope.End || !x.used.MatchString(body) || x.declared.MatchString(body) {
 			continue
 		}
-		if x.restored.MatchString(body) || setsTwice(x.sets, body) || x.undoes(body) {
+		if x.restored.MatchString(body) || setsTwice(x.sets, body) {
 			return -1, -1, false
+		}
+		if x.undoes(body) {
+			continue // leaves the fixture as it was, and the others may not
 		}
 		if changer < 0 && x.changed.MatchString(body) && (x.collection || !strings.Contains(body, "toHaveBeenCalled")) {
 			changer = test.Start
@@ -208,6 +219,7 @@ var (
 type testHook struct {
 	suite  patternkit.JsSpanRange // the describe it stands in, or the file
 	bodies []string               // its code and that of the functions it calls
+	texts  []string               // the same with the strings
 	resets bool                   // calls a function of another file that puts a store back
 }
 
@@ -222,7 +234,7 @@ func resetsStore(f patternkit.JsFlat, name string) bool {
 }
 
 func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) testHook {
-	hook := testHook{suite: patternkit.JsSpanRange{End: len(f.Code)}, bodies: []string{f.Code[span.Start:span.End]}}
+	hook := testHook{suite: patternkit.JsSpanRange{End: len(f.Code)}, bodies: []string{f.Code[span.Start:span.End]}, texts: []string{f.Text[span.Start:span.End]}}
 	if brace := f.EnclosingBrace(pos); brace >= 0 {
 		if end, ok := f.Closing(brace); ok {
 			hook.suite = patternkit.JsSpanRange{Start: brace, End: end}
@@ -236,17 +248,19 @@ func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) test
 		if !patternkit.JsIdentifier.MatchString(name) {
 			continue
 		}
-		if body, ok := functionText(f, name); ok {
-			hook.bodies = append(hook.bodies, body)
+		if body, ok := functionSpan(f, name); ok {
+			hook.bodies = append(hook.bodies, f.Code[body.Start:body.End])
+			hook.texts = append(hook.texts, f.Text[body.Start:body.End])
 		} else if resetsStore(f, name) {
 			hook.resets = true // beforeEach(resetDatabase)
 		}
 	}
 	for _, body := range hook.bodies {
-		for _, m := range jsAnyCall.FindAllStringSubmatch(body, -1) {
-			hook.resets = hook.resets || resetsStore(f, m[1])
+		for _, m := range jsAnyCall.FindAllStringSubmatchIndex(body, -1) {
+			hook.resets = hook.resets || !jsToolCall.MatchString(body[:m[2]]) && resetsStore(f, body[m[2]:m[3]])
 		}
 	}
+	hook.resets = hook.resets || slices.ContainsFunc(hook.texts, sqlReset.MatchString)
 	return hook
 }
 
@@ -259,6 +273,14 @@ func (h testHook) reaches(pos int, scope patternkit.JsSpanRange) bool {
 func (h testHook) touches(names []*regexp.Regexp) bool {
 	return slices.ContainsFunc(h.bodies, func(body string) bool {
 		return slices.ContainsFunc(names, func(name *regexp.Regexp) bool { return name.MatchString(body) })
+	})
+}
+
+// namesAny reports a hook with one of the strings the fixture is made with: the
+// file of new FileStore('/tmp/x').
+func (h testHook) namesAny(literals []string) bool {
+	return slices.ContainsFunc(h.texts, func(text string) bool {
+		return slices.ContainsFunc(literals, func(literal string) bool { return strings.Contains(text, literal) })
 	})
 }
 

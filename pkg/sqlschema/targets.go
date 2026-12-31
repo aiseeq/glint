@@ -156,7 +156,8 @@ func notNullReads(qual *pgquery.Node, sources []targetSource) map[columnRead]boo
 // strictFunctions give NULL for NULL.
 var strictFunctions = map[string]bool{
 	"abs": true, "age": true, "btrim": true, "ceil": true, "date": true, "date_part": true, "date_trunc": true, "extract": true,
-	"floor": true, "length": true, "lower": true, "ltrim": true, "round": true, "rtrim": true, "timezone": true, "to_char": true, "upper": true,
+	"floor": true, "left": true, "length": true, "lower": true, "ltrim": true, "md5": true, "replace": true, "right": true, "round": true,
+	"rtrim": true, "split_part": true, "substr": true, "substring": true, "timezone": true, "to_char": true, "trunc": true, "upper": true,
 }
 
 // strictColumns returns the columns an expression cannot do without: it is NULL
@@ -209,8 +210,16 @@ func functionName(call *pgquery.FuncCall) string {
 // without AND and OR holds.
 func notNullOperands(qual *pgquery.Node) []*pgquery.Node {
 	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_NOT_EXPR { // NOT (at IS NULL)
-		if test := boolExpr.GetArgs()[0].GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
+		denied := boolExpr.GetArgs()[0]
+		if test := denied.GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
 			return []*pgquery.Node{test.GetArg()}
+		}
+		// NOT (at < $1) is NULL where at is; NOT of a row comparison may hold.
+		if expr := denied.GetAExpr(); expr != nil && expr.GetLexpr().GetRowExpr() == nil && expr.GetRexpr().GetRowExpr() == nil {
+			switch expr.GetKind() {
+			case pgquery.A_Expr_Kind_AEXPR_OP, pgquery.A_Expr_Kind_AEXPR_LIKE, pgquery.A_Expr_Kind_AEXPR_ILIKE:
+				return []*pgquery.Node{expr.GetLexpr(), expr.GetRexpr()}
+			}
 		}
 	}
 	if test := qual.GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NOT_NULL {

@@ -182,28 +182,35 @@ func preventsDefault(f patternkit.JsFlat, brace int, action handlerAction) bool 
 	return strings.Contains(definition, "preventDefault") || !known && action.event
 }
 
-// functionText returns the code of a function of the file; false when the name
-// is not defined here as one: a property, or what a call gives, useSave().
+// functionText returns the code of a function functionSpan finds.
 func functionText(f patternkit.JsFlat, name string) (string, bool) {
+	span, ok := functionSpan(f, name)
+	return f.Code[span.Start:span.End], ok
+}
+
+// functionSpan returns the code of a function of the file; false when the name
+// is not defined here as one: a property, or what a call gives, useSave().
+func functionSpan(f patternkit.JsFlat, name string) (patternkit.JsSpanRange, bool) {
 	for at := range nameOffsets(f.Code, name) {
 		open := strings.IndexByte(f.Code[at:], '(')
 		if open < 0 || !strings.HasSuffix(strings.TrimRight(f.Code[max(0, at-20):at], " \t\r\n"), "function") {
 			continue
 		}
 		if body, ok := jsParametersBody(f, at+open); ok {
-			return f.Code[body.Start:body.End], true
+			return body, true
 		}
-		return "", false
+		return patternkit.JsSpanRange{}, false
 	}
 	for at := range variableOffsets(f.Code, name) {
 		start, ok := jsAssignedValue(f.Code, at+len(name))
 		if !ok {
 			continue
 		}
-		value := f.Code[start:f.ExpressionEnd(start, len(f.Code))]
-		return value, strings.Contains(value, "=>") || strings.Contains(value, "function")
+		span := patternkit.JsSpanRange{Start: start, End: f.ExpressionEnd(start, len(f.Code))}
+		value := f.Code[span.Start:span.End]
+		return span, strings.Contains(value, "=>") || strings.Contains(value, "function")
 	}
-	return "", false
+	return patternkit.JsSpanRange{}, false
 }
 
 // jsAssignedValue returns where the value of a declaration starts, past the

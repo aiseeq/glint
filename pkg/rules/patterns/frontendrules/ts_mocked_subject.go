@@ -45,8 +45,12 @@ var (
 	jsAfterEach   = regexp.MustCompile(`\bafterEach\s*(\()`)
 	jsLaterCall   = regexp.MustCompile(`\bexpect\s*\(|\bawait\b[^\n]*[;\n]`)
 	jsSpyRestored = regexp.MustCompile(`\.\s*(?:mockRestore|restoreAllMocks|resetAllMocks)\s*\(`)
-	jsCallMatcher = regexp.MustCompile(`^\s*\.\s*(?:not\s*\.\s*)?(?:toHaveBeen|toBeCalled|lastCalledWith|nthCalledWith)`)
-	jsExpectOpen  = regexp.MustCompile(`\bexpect\s*(\()`)
+	jsCallMatcher = regexp.MustCompile(`^\s*\.\s*(?:not\s*\.\s*)?(?:toHaveBeen|toBeCalled|lastCalledWith|nthCalledWith|toHave(?:Last|Nth)?Return|toReturn|lastReturned|nthReturned)`)
+	// jsCallRecord is what a stub remembers of its calls: router.push.mock.calls.
+	jsCallRecord = regexp.MustCompile(`\.\s*mock\s*\.\s*(?:calls|results|lastCall|instances|contexts|invocationCallOrder)\b`)
+	// jsStepCall is a call that stands alone: await handle().
+	jsStepCall   = regexp.MustCompile(`(?:^|[;{}\n])[ \t]*(?:await\s+)?([A-Za-z_$][\w$]*)[\w$.]*\s*\(`)
+	jsExpectOpen = regexp.MustCompile(`\bexpect\s*(\()`)
 )
 
 // AnalyzeFile reports the assertions of a test file on its own stubs.
@@ -96,8 +100,11 @@ func (s replacedFunc) asserted(f patternkit.JsFlat) []int {
 			continue // the work of other code on the stub: expect(router.push).toHaveBeenCalled()
 		}
 		subject := f.Code[open+1 : end]
+		if jsCallRecord.MatchString(subject) {
+			continue
+		}
 		ofResult := slices.ContainsFunc(results, func(r callResult) bool {
-			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.passedOn(f.Code[r.span.Start:open])
+			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.mayChange(subject, f.Code[r.span.Start:open])
 		})
 		if ofResult || call.MatchString(subject) && !s.restored(f, open) {
 			opens = append(opens, open)
@@ -148,9 +155,15 @@ type callResult struct {
 	given *regexp.Regexp // passed to other code, which may change it
 }
 
-// passedOn reports a result given to other code, which may have changed it.
-func (r callResult) passedOn(code string) bool {
-	return slices.ContainsFunc(r.given.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "expect" })
+// mayChange reports a result other code may have changed by the time of the
+// assertion: it was given to a function, or a step between them ran the code
+// under test, which gets the same object from the stub.
+func (r callResult) mayChange(subject, code string) bool {
+	if slices.ContainsFunc(r.given.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "expect" && m[1] != "isArray" }) {
+		return true
+	}
+	return strings.Contains(subject, ".") &&
+		slices.ContainsFunc(jsStepCall.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "expect" && m[1] != "console" })
 }
 
 // replacedFunc is a function of a module given a result of the test's own.

@@ -54,6 +54,9 @@ func TestTypeCode(t *testing.T) {
 		"const a = new Map<string, X>()",
 		"const a = load<X>(b)",
 		"export type { X }",
+		"export type { A, X }",
+		"class A extends Guard('jwt') { b: X }",
+		"class A extends mix(B, C) implements D { b: X }",
 	} {
 		assert.True(t, at(code), code)
 	}
@@ -89,6 +92,9 @@ func TestTypeCode(t *testing.T) {
 		"const a = <X />",
 		"return <X />",
 		"export { X }",
+		"export { A, X }",
+		"class A extends Guard('jwt') { b = { c: X } }",
+		"class A extends mix(B, X) { b: C }",
 		"@X",
 		"X",
 	} {

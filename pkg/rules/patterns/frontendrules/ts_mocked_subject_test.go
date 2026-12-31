@@ -21,6 +21,7 @@ func TestMockedSubjectUnderTest(t *testing.T) {
 		"const sync = require('../src/sync')\n\n\njest.spyOn(sync, 'fetchWithRetry').mockImplementation(() => 1)\nit('retries', () => { expect(sync.fetchWithRetry(url)).toBe(1) })\n",
 		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(got).toBeDefined(); expect(1).toBe(1)\n})\n",
+		imports + "it('retries', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  expect(Array.isArray(got)).toBe(true)\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "const spy = vi.spyOn(sync, 'fetchWithRetry')\nspy.mockResolvedValue({ ok: true })\n" + check,
 		imports + "describe('sync', () => {\nbeforeEach(() => {\n" + stubsRetry + "})\nafterEach(() => { vi.restoreAllMocks() })\n" + check + "})\n",
 	} {
@@ -43,6 +44,8 @@ func TestMockedSubjectUnderTest_StubbedDependency(t *testing.T) {
 		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await run(url)\n  expect(got).toBe(1)\n})\n",
 		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  await run(url)\n  expect(got.release).toHaveBeenCalledWith(1)\n})\n",
 		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  run(url, got)\n  expect(got.log).toEqual(['x'])\n})\n",
+		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  await handle()\n  expect(got.log).toEqual(['x'])\n})\n",
+		imports + "it('a', async () => {\n" + stubsRetry + "  const got = await sync.fetchWithRetry(url)\n  click()\n  expect(got.push.mock.calls[0][0]).toBe('/home')\n  expect(got.push).toHaveReturned()\n})\n",
 		imports + "it('a', async () => {\n" + stubsRetry + "  vi.restoreAllMocks()\n  const got = await sync.fetchWithRetry(url)\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "it('a', async () => {\n" + stubsRetry + "  if (warm) { const got = await sync.fetchWithRetry(url) }\n  const got = await run(url)\n  expect(got.ok).toBe(true)\n})\n",
 		imports + "const spy = vi.spyOn(sync, 'fetchWithRetry')\nother.mockResolvedValue(1)\nit('a', async () => { expect(await sync.fetchWithRetry(url)).toBe(1) })\n",

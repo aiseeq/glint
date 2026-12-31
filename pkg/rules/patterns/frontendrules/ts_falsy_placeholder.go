@@ -31,12 +31,22 @@ var (
 	valueStart = regexp.MustCompile(`(?:^|[(,{\[:;?]|=>|[^=!<>]=|\breturn|&&|\|\|)\s*$`)
 	// neverZero are numbers that have no zero: identifiers, moments, positions.
 	neverZero = regexp.MustCompile(`(?:^id|I[dD]|At|Ts|[tT]imestamp|^(?:ts|year|month|day|port|page|line|version|pid|rank|number)|Year|Month|Day|Port|Pid|PID|Rank|Number|[dD]ate|[dD]eadline|[eE]xpires|[eE]xpiry|[sS]een|(?:[sS]tart|[eE]nd|[bB]egin|[fF]inish|[oO]pen|[cC]lose|[cC]reate|[uU]pdate|[eE]vent|[dD]ue|[eE]xpir\w*|[lL]ast\w*)Time|(?:^|[a-z])(?:[sS]tatus|[cC]ode|[pP]hone|[zZ]ip|[uU]id|[cC]hapter|[wW]eek|[sS]eq|[iI]ssue))$`)
-	// aRate ends as a moment does and is a quantity: ordersPerDay.
-	aRate = regexp.MustCompile(`Per[A-Z]\w*$`)
-	// showsMoment and dividesBy are what a value is given to in the shown branch:
-	// formatAgo(lastRun), dayjs(lastSync), percent(done, total).
-	showsMoment   = regexp.MustCompile(`(?i)(?:date|time|ago|moment|dayjs|unix|relative|tonow|fromnow|millis|fromseconds|day|clock|timestamp)\s*\(\s*$`)
-	dividesBy     = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$`)
+	// hasZero ends as one of neverZero does and may be 0: ordersPerDay, exitCode.
+	hasZero = regexp.MustCompile(`Per[A-Z]\w*$|(?i:exit|return|result|grpc)_?(?i:code|status)$`)
+	// aQuantity is an amount of time or things, whatever function shows it.
+	aQuantity = regexp.MustCompile(`(?i)(?:elapsed|duration|total|latency|uptime|took|spent|remaining|count|size|amount)`)
+	// showsMoment is what a moment is given to in the shown branch:
+	// formatAgo(lastRun), dateFmt.format(lastRun), <TimeAgo date={lastRun} />.
+	// noQuantity is what makes a value a moment or a divisor, whatever its name:
+	// new Date(total), percent(done, total).
+	showsMoment = regexp.MustCompile(`(?i)(?:date|time|ago|moment|dayjs|unix|relative|tonow|fromnow|millis|fromseconds|day|clock|timestamp)\s*\(\s*$|` +
+		`(?:datetimeformat\s*\([^()]*\)|[\w$]*(?:date|time|day)[\w$]*)\s*\.\s*format\w*\s*\(\s*$|` +
+		`<[\w$.]*(?:date|time|ago|moment|clock)[\w$.]*\s[^<>]*=\s*\{\s*$|\s(?:date|datetime|timestamp)\s*=\s*\{\s*$`)
+	// momentPattern and momentBase follow a moment in a call: format(at, 'dd.MM'),
+	// formatDistance(at, new Date()).
+	momentPattern = regexp.MustCompile(`^\s*,\s*['"\x60](?:[^'"\x60]*(?:yy|YY|MM|dd|DD|HH|hh|mm|LT)|[Pp]+['"\x60]|L+['"\x60])`)
+	momentBase    = regexp.MustCompile(`^\s*,\s*(?:new\s+Date\b|Date\s*\.\s*now\b|now\b)`)
+	noQuantity    = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$|\bnew\s+date\s*\(\s*$|\bdayjs\s*\(\s*$`)
 	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
@@ -56,16 +66,17 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 			shown := ""
 			if len(m) > 4 {
 				shown = f.Code[m[4]:m[5]]
+				moment := !aQuantity.MatchString(name) && givenTo(shown, f.Text[m[4]:m[5]], name, value, showsMoment, momentPattern, momentBase)
 				quoted := regexp.QuoteMeta(value)
 				if !regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:[^\w$]|$)`).MatchString(shown) {
 					continue
 				}
 				// A share of zero does not exist, and a moment is not a quantity.
-				if regexp.MustCompile(`[/%]\s*\(?\s*`+quoted+`(?:[^\w$]|$)`).MatchString(shown) || givenTo(shown, name, value, showsMoment, dividesBy) {
+				if regexp.MustCompile(`[/%]\s*\(?\s*`+quoted+`(?:[^\w$]|$)`).MatchString(shown) || moment || givenTo(shown, "", name, value, noQuantity) {
 					continue
 				}
 			}
-			if neverZero.MatchString(name) && !aRate.MatchString(name) || !numberValue(f, value, name, shown) || zeroHandled(f, m[0], value) {
+			if neverZero.MatchString(name) && !hasZero.MatchString(name) || !numberValue(f, value, name, shown) || zeroHandled(f, m[0], value) {
 				continue
 			}
 			out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
@@ -76,11 +87,13 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 	return out
 }
 
-// givenTo reports a value passed to a function one of the forms names.
-func givenTo(shown, name, value string, forms ...*regexp.Regexp) bool {
+// givenTo reports a value in the shown branch after the form, or before one of
+// the forms that follow it; text is the branch with its strings.
+func givenTo(shown, text, name, value string, form *regexp.Regexp, following ...*regexp.Regexp) bool {
 	for at := range nameOffsets(shown, name) {
-		before, whole := strings.CutSuffix(shown[:at+len(name)], value)
-		if whole && slices.ContainsFunc(forms, func(form *regexp.Regexp) bool { return form.MatchString(before) }) {
+		end := at + len(name)
+		before, whole := strings.CutSuffix(shown[:end], value)
+		if whole && (form.MatchString(before) || slices.ContainsFunc(following, func(next *regexp.Regexp) bool { return next.MatchString(text[end:]) })) {
 			return true
 		}
 	}

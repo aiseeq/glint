@@ -60,6 +60,12 @@ func TestSelectTargetsFilteredNulls(t *testing.T) {
 		"SELECT p.comment FROM positions p JOIN accounts a ON a.note = p.comment":                        false,
 		"SELECT a.note FROM positions p LEFT JOIN accounts a ON a.note = p.comment":                      true,
 		"SELECT comment FROM positions WHERE comment IS NOT NULL OR amount > 0":                          true,
+		"SELECT comment FROM positions WHERE left(comment, 3) = $1":                                      false,
+		"SELECT comment FROM positions WHERE NOT (comment < $1)":                                         false,
+		"SELECT comment FROM positions WHERE NOT (comment ILIKE $1)":                                     false,
+		"SELECT comment FROM positions WHERE NOT ((comment, id) = ($1, $2))":                             true,
+		"SELECT comment FROM positions WHERE NOT (comment IS DISTINCT FROM $1)":                          true,
+		"SELECT comment FROM positions WHERE NOT (comment = $1 AND amount > 0)":                          true,
 		"SELECT comment FROM positions WHERE comment IS DISTINCT FROM $1":                                true,
 		"SELECT comment FROM positions WHERE id IN (SELECT id FROM positions WHERE comment IS NOT NULL)": true,
 	}

@@ -21,7 +21,7 @@ const (
 var (
 	typeAliasHead = regexp.MustCompile(`(?:^|[;{}\n]|\bexport\s|\bdeclare\s)\s*type\s+[\w$]+\s*(?:<[^;{}]*>)?\s*$`)
 	typeListHead  = regexp.MustCompile(`\bimplements\b[^;{}]*$|\binterface\b[^;{}]*\bextends\b[^;{}]*$`)
-	typeBodyHead  = regexp.MustCompile(`\b(?:class|interface)\b[^;{}()]*$`)
+	typeBodyHead  = regexp.MustCompile(`\b(?:class|interface)\b[^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*$`)
 	classWord     = regexp.MustCompile(`\bclass\b`)
 	typedVariable = regexp.MustCompile(`\b(?:const|let|var)\s*$`)
 )
@@ -82,12 +82,16 @@ func (c typeCode) equalsOfType(pos int) bool {
 	return open >= 0 && c[open] == '<' || typeAliasHead.MatchString(string(c[max(0, pos-typeHead):pos]))
 }
 
-// inTypeList reports a comma of a type list: Map<K, V>, [A, B], implements A, B.
+// inTypeList reports a comma of a type list: Map<K, V>, [A, B], implements A, B,
+// export type { A, B }.
 func (c typeCode) inTypeList(comma, depth int) bool {
 	if typeListHead.MatchString(string(c[c.statementStart(comma):comma])) {
 		return true
 	}
 	open := c.openBefore(comma)
+	if open >= 0 && c[open] == '{' {
+		return c.wordBefore(open) == "type" // export type { A, X }
+	}
 	return open >= 0 && (c[open] == '<' || c[open] == '[' && c.isType(open, depth))
 }
 
