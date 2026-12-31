@@ -194,15 +194,10 @@ func killedRun(call *shellcmd.Call, amongTests bool) string {
 	if call.Name != "timeout" && call.Name != "gtimeout" {
 		return ""
 	}
-	// The options are read here and not by shellcmd.Unwrap: it gives the command
-	// behind timeout but not the duration, and a duration of zero is no deadline.
-	args := call.Args
-	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		if slices.Contains([]string{"-k", "--kill-after", "-s", "--signal"}, args[0]) {
-			args = args[1:]
-		}
-		args = args[min(1, len(args)):]
-	}
+	// The duration follows the options; one of zero is no deadline. gtimeout is
+	// the same program, but akit knows its options by the name timeout only.
+	_, end := shellcmd.WrapperOptions("timeout", call.Args)
+	args := call.Args[end:]
 	if len(args) < 2 {
 		return ""
 	}
@@ -217,7 +212,7 @@ func killedRun(call *shellcmd.Call, amongTests bool) string {
 		// A word with an expansion comes as it is written, the script of
 		// bash -c '... "$@"' without its quotes.
 		if !strings.ContainsAny(a, "$`") || !isShellWord(a) {
-			a = patternkit.QuoteShellWord(a)
+			a = shellcmd.Quote(a)
 		}
 		words = append(words, a)
 	}

@@ -809,6 +809,21 @@ f() { trap - TERM; }
 f
 while poll-once; do sleep 5; done
 `,
+		"source_options_dev_null.sh": `#!/bin/bash
+trap 'echo bye' TERM
+f() { trap - TERM; }
+. -- /dev/null
+source -p "$dir" -- /dev/null
+f
+while poll-once; do sleep 5; done
+`,
+		"source_options_file.sh": `#!/bin/bash
+f() { trap - TERM; }
+trap 'echo bye' TERM # want
+. -p /dev/null -- override.inc
+f
+while poll-once; do sleep 5; done
+`,
 	} {
 		shellWanted(t, "shell-trap-signal-without-exit", name, source)
 	}

@@ -142,6 +142,12 @@ func TestRunKilledByDeadlineTimeout(t *testing.T) {
 timeout 10m npm run build # want
 timeout -k 5 600 ./deploy.sh prod # want
 timeout --signal=KILL 1h graft gate # want
+# The options end where timeout ends them: -vk takes the next word, and the
+# zero is the wait before KILL, not the deadline.
+timeout -vk 0s 10s make test # want
+timeout -v -k 0s 10s make test # want
+gtimeout -k 5 10m make test # want
+timeout -vk 5 0 make test
 timeout 30m ssh host 'cd /app && bash deploy-blue-green.sh' # want
 timeout 600 bash -c 'go build ./... && ./run-tests.sh' # want
 timeout "$LIMIT" make test # want

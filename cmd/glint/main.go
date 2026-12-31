@@ -442,13 +442,13 @@ func runInstructionSize(cmd *cobra.Command, args []string) error {
 			if info.IsDir() {
 				root = path
 			}
-			configRoot, found, err := nearestConfigRoot(root)
+			configPath, err := core.FindConfig(root)
 			if err != nil {
 				fileErrors = append(fileErrors, fmt.Errorf("%s: find config: %w", arg, err))
 				continue
 			}
-			if found {
-				root = configRoot
+			if configPath != "" {
+				root = filepath.Dir(configPath)
 			}
 			cfg, enabledRules, err := loadConfig(root)
 			if err != nil {
@@ -539,22 +539,6 @@ func instructionSizeWalker(root string, cfg *core.Config) *core.Walker {
 	return core.NewWalker(root, cfg).WithGoParsing(false).
 		WithRequiredFilePredicate(func(path string) bool { return core.InstructionKindOf(path) != core.NotInstruction }).
 		WithExcludedInstructions(true)
-}
-
-func nearestConfigRoot(dir string) (string, bool, error) {
-	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
-		info, err := os.Stat(filepath.Join(current, core.ConfigFileName))
-		if err == nil && !info.IsDir() {
-			return current, true, nil
-		}
-		if err != nil && !os.IsNotExist(err) {
-			return "", false, err
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", false, nil
-		}
-	}
 }
 
 func runCheck(_ *cobra.Command, args []string) (runErr error) {

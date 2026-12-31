@@ -126,7 +126,11 @@ func (s *scriptFuncs) noteRunner(args []*syntax.Word) {
 			s.opaque = s.opaque || wordLit(arg) != "-p"
 		}
 	case name == "." || name == "source":
-		if len(args) < 2 || wordLit(args[1]) != "/dev/null" {
+		words := make([]string, 0, len(args)-1)
+		for _, arg := range args[1:] {
+			words = append(words, wordLit(arg))
+		}
+		if file, ok := shellcmd.SourceFile(words); !ok || words[file] != "/dev/null" {
 			s.sourced, s.opaque = true, true
 		}
 	}

@@ -472,13 +472,9 @@ func sshExecutionScript(call *ast.CallExpr, info *types.Info) (string, bool) {
 			words = append(words, `"$ARG"`)
 			continue
 		}
-		words = append(words, shellQuote(word))
+		words = append(words, shellcmd.Quote(word))
 	}
 	return strings.Join(words, " "), true
-}
-
-func shellQuote(word string) string {
-	return "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
 }
 
 func singleKillFixture(value string) bool {

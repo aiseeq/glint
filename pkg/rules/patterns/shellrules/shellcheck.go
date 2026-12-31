@@ -300,6 +300,9 @@ func sourcedNames(content string) (names, places []string, ok bool) {
 		if len(args) == 0 {
 			return true
 		}
+		// The options are read as shellcheck reads them, not as bash does
+		// (shellcmd.SourceFile): it skips one -- or one -p PATH and takes the
+		// next word for the file, so -p PATH -- lib.sh makes it look for "--".
 		switch option, _ := shellcmd.WordValue(args[0]); {
 		case len(args) > 2 && option == "-p":
 			args = args[2:]

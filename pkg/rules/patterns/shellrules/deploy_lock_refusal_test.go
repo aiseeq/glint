@@ -36,15 +36,16 @@ run_switch
 	}))
 }
 
-// The switch is run by a function of a sourced file.
+// The switch is run by a function of a sourced file, named after the options
+// of source when it has any.
 func TestLockRefusalThroughSourcedFunction(t *testing.T) {
-	assert.Equal(t, []string{"ops/vps/switch.sh:3"}, lockFindings(t, map[string]string{
-		"ops/vps/deploy-test.sh": `#!/bin/bash
-. ops/vps/remote.sh
+	for _, source := range []string{". ops/vps/remote.sh", "source -- ops/vps/remote.sh", `source -p "$dir" remote.sh`} {
+		assert.Equal(t, []string{"ops/vps/switch.sh:3"}, lockFindings(t, map[string]string{
+			"ops/vps/deploy-test.sh": "#!/bin/bash\n" + source + `
 docker build -t app .
 if remote_switch "$host" "$version"; then echo ok; fi
 `,
-		"ops/vps/remote.sh": `remote_switch() {
+			"ops/vps/remote.sh": `remote_switch() {
   local host=$1 rc=0
   while true; do
     ssh -o BatchMode=yes "$host" "/opt/app/ops/vps/switch.sh --version $version" 2>"$pipe" || rc=$?
@@ -53,11 +54,12 @@ if remote_switch "$host" "$version"; then echo ok; fi
   return "$rc"
 }
 `,
-		"ops/vps/switch.sh": `#!/bin/bash
+			"ops/vps/switch.sh": `#!/bin/bash
 exec 9>/var/lock/app
 flock -w 30 9 || { echo busy; exit 1; }
 `,
-	}))
+		}), source)
+	}
 }
 
 func TestLockRefusalAfterOwnWork(t *testing.T) {

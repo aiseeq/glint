@@ -3,6 +3,7 @@ package patternkit
 import (
 	"strings"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/glint/pkg/core"
 	"gopkg.in/yaml.v3"
 )
@@ -80,22 +81,10 @@ func shellText(argv []*yaml.Node) string {
 	words := make([]string, 0, len(argv))
 	for _, arg := range argv {
 		if arg = resolveAlias(arg); arg.Kind == yaml.ScalarNode {
-			words = append(words, QuoteShellWord(arg.Value))
+			words = append(words, shellcmd.Quote(arg.Value))
 		}
 	}
 	return strings.Join(words, " ")
-}
-
-// QuoteShellWord writes a literal word as shell text; a word of plain
-// characters stays as it is, so a command keeps its name readable.
-func QuoteShellWord(word string) string {
-	plain := func(r rune) bool {
-		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-./=:,@%+", r)
-	}
-	if word != "" && strings.IndexFunc(word, func(r rune) bool { return !plain(r) }) < 0 {
-		return word
-	}
-	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 func resolveAlias(n *yaml.Node) *yaml.Node {

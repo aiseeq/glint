@@ -316,8 +316,8 @@ func (w *lockWalk) simple(s *lockScript, funcs map[string]lockFunc, stmt *syntax
 	case "trap":
 		return st
 	case "source", ".":
-		if len(args) > 0 {
-			if sourced := w.find(s, strings.Trim(args[0], `"'`)); sourced != nil && !slices.Contains(w.stack, any(sourced)) {
+		if file, ok := shellcmd.SourceFile(args); ok {
+			if sourced := w.find(s, strings.Trim(args[file], `"'`)); sourced != nil && !slices.Contains(w.stack, any(sourced)) {
 				w.stack = append(w.stack, sourced)
 				st = w.stmts(sourced, funcs, sourced.file.Stmts, st)
 				w.stack = w.stack[:len(w.stack)-1]

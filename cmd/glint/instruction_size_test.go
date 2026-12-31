@@ -134,3 +134,28 @@ func TestInstructionSizeArgumentsUseTheirOwnTrees(t *testing.T) {
 		t.Fatalf("output = %q", out.String())
 	}
 }
+
+// Settings under the former name nearer to the file than a .glint.yaml are an
+// error here too, as in a check: the limit of the outer project is not theirs.
+func TestInstructionSizeNamesTheFormerConfig(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	for path, content := range map[string]string{
+		filepath.Join(root, ".glint.yaml"):  "version: 1\n",
+		filepath.Join(nested, "glint.yaml"): "version: 1\n",
+		filepath.Join(nested, "CLAUDE.md"):  "text\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	err := runInstructionSize(cmd, []string{filepath.Join(nested, "CLAUDE.md")})
+	if err == nil || !strings.Contains(err.Error(), "rename it to .glint.yaml") {
+		t.Fatalf("want the advice to rename glint.yaml, got: %v", err)
+	}
+}
