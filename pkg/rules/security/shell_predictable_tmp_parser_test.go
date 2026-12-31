@@ -68,3 +68,17 @@ sudo cp "$TARGET" "$T"
 `
 	assert.Equal(t, []int{5, 6, 7, 8}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
 }
+
+// A script of another shell inside leaves the file to be read line by line:
+// "$T"_new is still $T there, and $TARGET is still not.
+func TestShellPredictableTmpVariableNextToItsQuotes(t *testing.T) {
+	script := `#!/bin/bash
+T=/tmp/app
+fish -c 'for x in a; echo $x; end'
+sudo mv "$T"_new /usr/bin/app
+sudo mv $T'_new' /usr/bin/app
+sudo mv "$TARGET" /usr/bin/app
+sudo mv "$T" /usr/bin/app
+`
+	assert.Equal(t, []int{4, 5, 7}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
+}

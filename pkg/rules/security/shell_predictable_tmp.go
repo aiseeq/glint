@@ -325,6 +325,7 @@ func rootCommand(line string) (string, bool) {
 	if m := sudoOtherUser.FindStringSubmatch(command); m != nil && m[1] != "root" {
 		return "", false
 	}
+	command = plainVariable.ReplaceAllString(command, "$${$1$2}") // "$T"_new without its quotes is not $T_new
 	command = strings.NewReplacer(`"`, "", "'", "").Replace(command)
 	if end := strings.IndexAny(command, ";|&"); end >= 0 {
 		command = command[:end]
