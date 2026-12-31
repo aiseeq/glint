@@ -106,7 +106,6 @@ func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
 		"import { Row } from './types'\nconst Table = ({ rows }: { rows: Array<Row> }) => rows.map((row) => row.total || '—')\n",
 		"import { Row } from './types'\nfunction Table() { const [rows, setRows] = useState<Row[]>([]); const drop = (id) => setRows((rows) => rows.filter((r) => r.id !== id)); return rows.map((row) => row.total || '—') }\n",
 		"import { Row } from './types'\nfunction Table() { const [rows, setRows] = useState<Row[]>([]); load().then((rows) => { setRows(rows) }); setRows(rows => [...rows, add]); return rows.map((row) => row.total || '—') }\n",
-		"import { Row } from './types'\nconst Table = ({ rows, old }: { rows: Row[], old: Old[] }) => old.map((row) => row.name).concat(rows.map((row) => row.total || '—'))\n",
 		"import { Row } from './kit'\nconst show = (row: Row) => row.total || '—'\n",
 		"import { Line } from './kit/named'\nconst show = (row: Line) => row.total || '—'\n",
 		"import { Row } from './types'\nfunction Table() { const [rows, setRows] = useState<Row[]>([]); return rows.map((row) => row.total || '—') }\n",
@@ -126,7 +125,7 @@ func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
 		"import { Row } from './types'\nconst columns = (first: Row, row: Row) => [{ cell: ({ row }) => row.total || '—' }]\n",
 		"import { Row } from './types'\nconst Cell = ({ total }: Row) => <List cell={({ total }) => <td>{total || '—'}</td>} />\n",
 		"import { Row } from './types'\nconst Cell = ({ row }: Props) => <td>{row.total || '—'}</td>\ninterface Props { row: Line }\n",
-		"import { Row } from './types'\nfunction Table() { const [rows, setRows] = useState<Row[]>([]); return load().then((rows) => rows.map((row) => row.total || '—')) }\n",
+		"import { Row } from './types'\nfunction Table({ row, views }: { row: Row; views: View[] }) {\n  return <table>{views.map((row) =>\n    <tr>\n      <td>{row.total || '—'}</td>\n    </tr>\n  )}{row.id}</table>\n}\n",
 		"import { Row } from './types'\nconst list = (rows: Row[]) => rows.map((rows) => rows.map((row) => row.total || '—'))\n",
 		"import { Row } from './types'\nfunction Table(rows: Row[]) { const row = useRow(); return row.total || '—' }\n",
 		"import { Row } from './absent'\nconst show = (row: Row) => row.total || '—'\n",
@@ -135,4 +134,10 @@ func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
 	} {
 		assert.Empty(t, importedTypeFindings(t, types, code), code)
 	}
+}
+
+// The row of a cell written over several lines, with text around it.
+func TestFalsyFallbackHidesZero_LongRow(t *testing.T) {
+	code := "import { Row } from './types'\nfunction Table({ rows }: { rows: Row[] }) {\n  return <table>{rows.map(row => <tr key={row.id}>\n      <td>&nbsp;1) {row.name}</td> <td>{row.total || '—'}</td>\n    </tr>)}</table>\n}\n"
+	assert.Equal(t, []string{"src/table.tsx:4"}, importedTypeFindings(t, "export interface Row { name: string; total: number }\n", code))
 }

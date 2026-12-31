@@ -66,9 +66,6 @@ var (
 	rowParameter = regexp.MustCompile(`^\s*(?:,[^()]*)?\)?\s*=>`)
 	rowArrow     = regexp.MustCompile(`^\s*(?:,[^(){}]*)?\)\s*=>|^\s*=>`)
 	rowOfLoop    = regexp.MustCompile(`^\s+of\s+([A-Za-z_$][\w$]*)\s*\)`)
-	// parameterEnd is what stands between a parameter and the body of its arrow
-	// function: the rest of a pattern, other parameters, types.
-	parameterEnd = regexp.MustCompile(`^[^(){}=;]*(?:\}[^(){}=;]*)?(?:\{[^{}]*\}[^(){}=;]*)?\)?[^(){}=;,]*=>\s*`)
 	// patternOfProps ends a pattern that takes an object apart, stateOfHook the
 	// pair of useState, and listOfType is a list of a named type.
 	patternOfProps = regexp.MustCompile(`^[^{}()]*\}\s*(?::\s*([A-Z][\w$]*)\s*[,)=]|\)\s*=>|=[^=>])`)
@@ -310,11 +307,11 @@ type nameInStatement struct {
 }
 
 // typedName is a declaration of a name: the type it is written with, empty when
-// that is not to be seen, and the code where the name has it.
+// that is not to be seen.
 type typedName struct {
 	typ   string
 	props string // the type of the object it is taken from: ({ total }: CellProps)
-	span  patternkit.JsSpanRange
+	arrow bool   // a parameter of an arrow function without a type
 }
 
 // declarations returns those of the name in the statement that holds pos. One
@@ -325,7 +322,7 @@ func (t typedNames) declarations(name string, pos int) []typedName {
 	if known, seen := t.known[key]; seen {
 		return known
 	}
-	t.known[key] = []typedName{{span: statement}}
+	t.known[key] = []typedName{{}}
 	var found []typedName
 	for at := range nameOffsets(t.f.Code[statement.Start:statement.End], name) {
 		if declared, ok := t.declaredAt(statement.Start+at, name, statement); ok {
@@ -336,25 +333,30 @@ func (t typedNames) declarations(name string, pos int) []typedName {
 	return found
 }
 
-// typeOf returns the type every declaration of the name that is seen at pos
-// gives it: row: Row, an element of rows: Row[], a property of the Props of the
-// component. Empty when they differ or one has no type to be seen.
+// typeOf returns the type every declaration of the name in the statement that
+// holds pos gives it: row: Row, an element of rows: Row[], a property of the
+// Props of the component. Empty when they differ or one has no type to be seen.
 func (t typedNames) typeOf(name string, pos int) string {
-	return t.agreed(name, pos, func(declared typedName) string { return declared.typ })
+	return agreed(t.declarations(name, pos), func(declared typedName) string { return declared.typ })
+}
+
+// elementOf returns the type of the elements of a list. A parameter named like
+// the list, setRows((rows) => ...), is the same list in its next state.
+func (t typedNames) elementOf(list string, pos int) string {
+	declared := slices.DeleteFunc(slices.Clone(t.declarations(list, pos)), func(declared typedName) bool { return declared.arrow })
+	return elementType(agreed(declared, func(declared typedName) string { return declared.typ }))
 }
 
 // givenProperties returns the type of the parameter whose properties the name
 // is among: ({ total }: CellProps) =>. Empty when it is also something else.
 func (t typedNames) givenProperties(name string, pos int) string {
-	return t.agreed(name, pos, func(declared typedName) string { return declared.props })
+	written := func(declared typedName) bool { return declared.typ != "" && declared.props == "" } // a property of another object
+	return agreed(slices.DeleteFunc(slices.Clone(t.declarations(name, pos)), written), func(declared typedName) string { return declared.props })
 }
 
-func (t typedNames) agreed(name string, pos int, of func(typedName) string) string {
+func agreed(declarations []typedName, of func(typedName) string) string {
 	found := ""
-	for _, declared := range t.declarations(name, pos) {
-		if pos < declared.span.Start || pos >= declared.span.End {
-			continue
-		}
+	for _, declared := range declarations {
 		typ := of(declared)
 		if typ == "" || found != "" && found != typ {
 			return ""
@@ -362,18 +364,6 @@ func (t typedNames) agreed(name string, pos int, of func(typedName) string) stri
 		found = typ
 	}
 	return found
-}
-
-// takenApart reports a name among those a pattern takes from an object, and the
-// name of the object's type: ({ total }: CellProps), const { total } = useCell().
-// A type written in place, ({ row }: { row: Row }), declares the name itself.
-func takenApart(before, after string) (typ string, taken bool) {
-	before = strings.TrimRight(before, " \t\r\n")
-	if !strings.HasSuffix(before, "{") && !strings.HasSuffix(before, ",") {
-		return "", false
-	}
-	m := patternOfProps.FindStringSubmatch(after)
-	return strings.Join(m[min(len(m), 1):], ""), m != nil
 }
 
 // declaredAt returns the declaration of the name at pos; false for a use of it.
@@ -386,45 +376,37 @@ func (t typedNames) declaredAt(pos int, name string, statement patternkit.JsSpan
 	if m := declaredType.FindStringSubmatch(after); m != nil {
 		written := m[1]
 		known := written[0] >= 'A' && written[0] <= 'Z' || tsPrimitive.MatchString(written)
-		return typedName{typ: written, span: statement}, known // { row: data } is a property of another object
+		return typedName{typ: written}, known // { row: data } is a property of another object
 	}
 	if props, taken := takenApart(before, after); taken {
 		written, _ := propertyType(t.f, props, name)
-		return typedName{typ: written, props: props, span: t.arrowSpan(pos, end, statement)}, true
+		return typedName{typ: written, props: props}, true
 	}
 	if m := rowOfList.FindStringSubmatchIndex(before); m != nil && rowParameter.MatchString(after) {
-		list := pos - len(before) + m[2]
-		return typedName{typ: elementType(t.typeOf(before[m[2]:m[3]], list)), span: t.arrowSpan(pos, end, statement)}, true
+		return typedName{typ: t.elementOf(before[m[2]:m[3]], pos)}, true
 	}
 	if m := stateOfHook.FindStringSubmatch(after); m != nil && strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "[") {
-		return typedName{typ: strings.TrimSpace(m[1]), span: statement}, true
+		return typedName{typ: strings.TrimSpace(m[1])}, true
 	}
 	if !rowDeclared.MatchString(before) {
-		return typedName{span: t.arrowSpan(pos, end, statement)}, rowArrow.MatchString(after)
+		return typedName{arrow: true}, rowArrow.MatchString(after)
 	}
 	if m := rowOfLoop.FindStringSubmatchIndex(after); m != nil {
-		return typedName{typ: elementType(t.typeOf(after[m[2]:m[3]], end+m[2])), span: statement}, true
+		return typedName{typ: t.elementOf(after[m[2]:m[3]], pos)}, true
 	}
-	return typedName{span: statement}, true // a value whose type is not written
+	return typedName{}, true // a value whose type is not written
 }
 
-// arrowSpan returns the code where a parameter of an arrow function is seen; for
-// a name that is no such parameter, the whole statement.
-func (t typedNames) arrowSpan(pos, end int, statement patternkit.JsSpanRange) patternkit.JsSpanRange {
-	m := parameterEnd.FindStringIndex(t.f.Code[end:min(statement.End, end+400)])
-	if m == nil {
-		return statement
+// takenApart reports a name among those a pattern takes from an object, and the
+// name of the object's type: ({ total }: CellProps), const { total } = useCell().
+// A type written in place, ({ row }: { row: Row }), declares the name itself.
+func takenApart(before, after string) (typ string, taken bool) {
+	before = strings.TrimRight(before, " \t\r\n")
+	if !strings.HasSuffix(before, "{") && !strings.HasSuffix(before, ",") {
+		return "", false
 	}
-	body := end + m[1]
-	last := t.f.ExpressionEnd(body, statement.End)
-	if body < len(t.f.Code) && t.f.Code[body] == '{' {
-		closing, ok := t.f.Closing(body)
-		if !ok {
-			return statement
-		}
-		last = closing
-	}
-	return patternkit.JsSpanRange{Start: pos, End: last}
+	m := patternOfProps.FindStringSubmatch(after)
+	return strings.Join(m[min(len(m), 1):], ""), m != nil
 }
 
 // elementType returns the type of the elements of a list, Row of Row[].
