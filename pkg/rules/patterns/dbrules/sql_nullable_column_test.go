@@ -84,7 +84,7 @@ func TestNotInNullableSubquery_NullKeptOut(t *testing.T) {
 func TestOrderByNullableWithoutNulls(t *testing.T) {
 	findings := func(sql string) int {
 		return len(moduleSQLRuleLines(t, NewOrderByNullableWithoutNullsRule(), map[string]string{
-			"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL, owner_id BIGINT);",
+			"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL, owner_id BIGINT, status TEXT, active BOOLEAN, seen_at TIMESTAMPTZ DEFAULT now());",
 			"storage/repo.go":            "package storage\n\nconst query = `" + sql + "`\n",
 		}, "storage/repo.go"))
 	}
@@ -94,6 +94,10 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id, finished_at AS finished_at FROM jobs ORDER BY finished_at DESC FETCH FIRST 5 ROWS ONLY",
 		"SELECT * FROM (SELECT id FROM jobs ORDER BY finished_at DESC LIMIT 1) latest",
 		"SELECT a.id FROM jobs a LEFT JOIN jobs b ON b.owner_id = a.id ORDER BY b.created_at DESC LIMIT 1",
+		"SELECT a.id FROM jobs a LEFT JOIN jobs b ON b.owner_id = a.id ORDER BY b.seen_at DESC LIMIT 1",
+		"SELECT id FROM jobs WHERE status = $1 ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status = 'done') ORDER BY finished_at DESC LIMIT 20",
+		"SELECT a.id FROM jobs a JOIN jobs b ON b.id = a.owner_id WHERE b.status = 'done' ORDER BY a.finished_at DESC LIMIT 20",
 	} {
 		assert.Equal(t, 1, findings(sql), sql)
 	}
@@ -109,6 +113,10 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id, COALESCE(finished_at, created_at) AS finished_at FROM jobs ORDER BY finished_at DESC LIMIT 20",
 		"WITH jobs AS (SELECT 1 AS finished_at) SELECT finished_at FROM jobs ORDER BY finished_at DESC LIMIT 1",
 		"SELECT id FROM unknown ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs ORDER BY seen_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE owner_id = $1 AND status = 'done' ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs j WHERE j.active = true ORDER BY j.finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE status IS NOT NULL ORDER BY finished_at DESC LIMIT 20",
 	} {
 		assert.Zero(t, findings(sql), sql)
 	}

@@ -96,6 +96,14 @@ func (s *Store) Read(ctx context.Context) error {
 	return s.conn.SetReadDeadline(time.Now().Add(time.Second))
 }
 
+func (s *Store) Bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(time.Second)
+	if own, ok := ctx.Deadline(); ok && own.Before(deadline) {
+		deadline = own
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
 func (s *Store) Wait(limit time.Duration) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {

@@ -18,7 +18,7 @@ func sourceTextGo(t *testing.T, body string) []string {
 func TestSourceTextAssertion(t *testing.T) {
 	for _, body := range []string{
 		"\tsrc, _ := os.ReadFile(\"../handler.go\")\n\tif !strings.Contains(string(src), \"ctx.Done()\") {\n\t\tt.Fatal(\"no\")\n\t}",
-		"\tsrc, err := os.ReadFile(filepath.Join(\"..\", \"web\", \"app.tsx\"))\n\tassert.NotContains(t, string(src), \"eval\")",
+		"\tsrc, err := os.ReadFile(filepath.Join(\"..\", \"web\", \"page.go\"))\n\tassert.NotContains(t, string(src), \"eval\")",
 		"\tsrc, err := os.ReadFile(\"handler.go\"); text := string(src)\n\trequire.Regexp(t, `ctx\\.Done`, text)",
 	} {
 		assert.Equal(t, []string{"api/handler_test.go:5"}, sourceTextGo(t, body), body)
@@ -37,6 +37,9 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"\tsrc, _ := os.ReadFile(path)\n\tassert.Contains(t, string(src), \"a\")",
 		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tassert.Contains(t, format(src), \"a\")",
 		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tsrc = render()\n\tassert.Contains(t, string(src), \"a\")",
+		"\tsrc, _ := os.ReadFile(\"static/app.js\")\n\tassert.Contains(t, string(src), \"storageKey\")",
+		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tassert.Contains(t, string(src), \"limit = \"+limit)",
+		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tstart := strings.Index(string(src), \"const query = \")",
 		"\terr := handle(ctx, req)\n\trequire.ErrorIs(t, err, context.Canceled)",
 	} {
 		assert.Empty(t, sourceTextGo(t, body), body)
@@ -45,6 +48,9 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"package lint\n\nimport \"go/parser\"\n\nfunc TestA(t *testing.T) {\n\tsrc, _ := os.ReadFile(\"handler.go\")\n\tparser.ParseFile(nil, \"\", src, 0)\n\tassert.Contains(t, string(src), \"a\")\n}\n"))))
 	for _, source := range []string{
 		"it('a', () => {\n  const src = readFileSync('fixtures/app.ts', 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const src = readFileSync('../api/gift.go', 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(`\"${label}\"`)\n})\n",
+		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(label)\n})\n",
 		"it('a', () => {\n  const src = readFileSync('schema.sql', 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(lint(src)).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n})\nit('b', () => { const src = run(); expect(src).toContain('a') })\n",

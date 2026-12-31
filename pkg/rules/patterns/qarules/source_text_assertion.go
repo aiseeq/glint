@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -25,9 +24,11 @@ func init() {
 //	if !strings.Contains(string(src), "ctx.Done()") {
 //
 // The test passes while the text is there, whatever the code does with it, and
-// fails on a rename that changes nothing. Files that are the data of the test
-// are left out: testdata, fixtures, generated code, and a source the test
-// parses.
+// fails on a rename that changes nothing. Only a source in the language of the
+// test counts, since that code the test can call: a Go test that looks for a key in a
+// script holds the two sides of a contract together. So does a string the test
+// computes. Files that are the data of the test are left out too: testdata,
+// fixtures, generated code, and a source the test parses.
 type SourceTextAssertionRule struct {
 	*rules.BaseRule
 }
@@ -43,7 +44,9 @@ func NewSourceTextAssertionRule() *SourceTextAssertionRule {
 }
 
 var (
-	sourceFileName = regexp.MustCompile(`\.(?:go|tsx?|jsx?|mjs|cjs|py)$`)
+	goSourceName   = regexp.MustCompile(`\.go$`)
+	jsSourceName   = regexp.MustCompile(`\.(?:tsx?|jsx?|mjs|cjs)$`)
+	jsLiteral      = regexp.MustCompile("^\\s*(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`$]*`|/[^\n]+/[a-z]*)\\s*$")
 	notSubjectPath = regexp.MustCompile(`(?i)(?:^|/)(?:testdata|__?fixtures?__?|fixtures?|snapshots?|dist|build|generated|gen)(?:/|$)|generated|\.gen\.|_gen\.|\.pb\.|\.d\.ts$|\.config\.`)
 	jsSourceRead   = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:fs\s*\.\s*(?:promises\s*\.\s*)?)?readFile(?:Sync)?\s*(\()`)
 	jsStringText   = regexp.MustCompile(`['"` + "`" + `]([^'"` + "`" + `\n]+)['"` + "`" + `]`)
@@ -68,7 +71,7 @@ func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		for _, part := range jsStringText.FindAllStringSubmatch(f.Text[args[0].Start:args[0].End], -1) {
 			parts = append(parts, part[1])
 		}
-		source, ok := projectSource(parts)
+		source, ok := projectSource(parts, jsSourceName)
 		if !ok {
 			continue
 		}
@@ -80,8 +83,13 @@ func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 			}
 		}
 		check := regexp.MustCompile(`\bexpect\s*\(\s*` + name + `\s*\)\s*\.\s*(?:not\s*\.\s*)?(?:toContain|toMatch)\s*\(|\bexpect\s*\(\s*` + name + `\s*\.\s*(?:includes|match|indexOf)\s*\(|\bassert(?:\s*\.\s*\w+)?\s*\(\s*` + name + `\s*\.\s*(?:includes|match)\s*\(|\bassert\s*\.\s*match\s*\(\s*` + name + `\b`)
-		if found := check.FindStringIndex(f.Code[m[1]:end]); found != nil {
-			violations = r.report(violations, ctx, f.Line(m[1]+found[0]), source)
+		for _, found := range check.FindAllStringIndex(f.Code[m[1]:end], -1) {
+			open := m[1] + found[0] + strings.LastIndexByte(f.Code[m[1]+found[0]:m[1]+found[1]], '(')
+			needle := f.CallArgs(open)
+			if len(needle) > 0 && jsLiteral.MatchString(f.Text[needle[len(needle)-1].Start:needle[len(needle)-1].End]) {
+				violations = r.report(violations, ctx, f.Line(m[1]+found[0]), source)
+				break
+			}
 		}
 	}
 	return violations
@@ -95,7 +103,7 @@ func (r *SourceTextAssertionRule) report(violations []*core.Violation, ctx *core
 
 // projectSource joins the literal parts of a path and reports a source file
 // that is the subject of the project, not the data of a test.
-func projectSource(parts []string) (string, bool) {
+func projectSource(parts []string, language *regexp.Regexp) (string, bool) {
 	if len(parts) == 0 {
 		return "", false
 	}
@@ -104,7 +112,7 @@ func projectSource(parts []string) (string, bool) {
 		return "", false
 	}
 	joined := path.Join(parts...)
-	return path.Base(name), sourceFileName.MatchString(name) && !notSubjectPath.MatchString(joined)
+	return path.Base(name), language.MatchString(name) && !notSubjectPath.MatchString(joined)
 }
 
 func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violation {
@@ -162,7 +170,7 @@ func goSourceRead(expr ast.Expr) (string, bool) {
 		}
 		return true
 	})
-	return projectSource(parts)
+	return projectSource(parts, goSourceName)
 }
 
 // goTextOf reports string(src) and src itself.
@@ -179,14 +187,26 @@ func goTextOf(expr ast.Expr, sources map[string]string) (string, bool) {
 	return "", false
 }
 
-// goSearchedSource reports a search for a string in the text of a source.
+// goSearchedSource reports a search for a literal string in the text of a source.
 func goSearchedSource(call *ast.CallExpr, sources map[string]string) (string, bool) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || !slices.Contains([]string{"Contains", "NotContains", "Count", "Index", "Regexp", "NotRegexp", "MatchString", "Match"}, selector.Sel.Name) {
+	if !ok {
 		return "", false
 	}
-	for _, arg := range call.Args {
-		if source, ok := goTextOf(arg, sources); ok {
+	step := 1 // Contains(text, "a")
+	switch selector.Sel.Name {
+	case "Contains", "NotContains":
+	case "Regexp", "NotRegexp", "MatchString":
+		step = -1 // Regexp(t, "a", text)
+	default:
+		return "", false
+	}
+	for i, arg := range call.Args {
+		source, ok := goTextOf(arg, sources)
+		if !ok || i+step < 0 || i+step >= len(call.Args) {
+			continue
+		}
+		if literal, ok := call.Args[i+step].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 			return source, true
 		}
 	}

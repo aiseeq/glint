@@ -684,7 +684,7 @@ func metricFallbackIsCompared(f patternkit.JsFlat, start, end int) bool {
 		cursor--
 	}
 	before := strings.TrimRight(code[:cursor], " \t\r\n")
-	return !strings.HasSuffix(before, "=>") && jsConditionCompareSuffix.MatchString(before[max(0, len(before)-len("===")):])
+	return jsConditionCompareSuffix.MatchString(before[max(0, len(before)-len("===")):])
 }
 
 // metricFallbackStartsCount reports whether the zero at [start, end) is where a

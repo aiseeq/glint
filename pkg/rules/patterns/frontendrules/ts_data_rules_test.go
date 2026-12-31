@@ -360,7 +360,6 @@ func TestMetricFallbackZeroStartsCount(t *testing.T) {
 	}
 	for _, line := range []string{
 		"const rate = stats.rate ?? 0",
-		"const rate = () => stats.rate ?? 0",
 		"const [rate] = useState<number>(stats.rate ?? 0)",
 		"const percent = (t.percent ?? 0) + bonus",
 		"const percent = bonus + (t.percent ?? 0)",

@@ -151,6 +151,9 @@ func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
 		case "SetDeadline", "SetReadDeadline", "SetWriteDeadline", "WithDeadline", "WithDeadlineCause":
 			for _, arg := range call.Args {
 				mark(arg)
+				if id, ok := ast.Unparen(arg).(*ast.Ident); ok && moments[info.Uses[id]] != nil {
+					mark(moments[info.Uses[id]])
+				}
 			}
 		case "Before", "After", "Compare", "Sub", "Until", "Since":
 			if called.Pkg() == nil || called.Pkg().Path() != "time" || len(call.Args) != 1 {
