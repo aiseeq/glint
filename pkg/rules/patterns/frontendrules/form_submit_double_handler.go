@@ -25,6 +25,10 @@ func init() {
 // Enter in a field presses the same button. A click handler that prevents the
 // default does not submit, and one that does something else is fine, also
 // through the same function: dispatch({ type: 'touch' }).
+//
+// The other owner may be the browser: an onSubmit that starts a request and
+// does not call preventDefault() leaves the native submission in place, and the
+// page reloads under the request. Reported when the handler is seen here whole.
 type FormSubmitDoubleHandlerRule struct {
 	*rules.BaseRule
 }
@@ -34,14 +38,17 @@ func NewFormSubmitDoubleHandlerRule() *FormSubmitDoubleHandlerRule {
 	return &FormSubmitDoubleHandlerRule{BaseRule: rules.NewBaseRule(
 		"form-submit-double-handler",
 		"patterns",
-		"Detects a form whose onSubmit and submit button's onClick call the same function — one press sends the action twice",
+		"Detects a form submitted twice by one press: its onSubmit and its submit button's onClick call the same function, or its onSubmit leaves out preventDefault() and the browser submits the form too",
 		core.SeverityHigh,
 	)}
 }
 
 var (
-	jsxFormStart    = regexp.MustCompile(`<form\b`)
-	jsxButtonStart  = regexp.MustCompile(`<(?:button|\w*Button)\b`)
+	jsxFormStart   = regexp.MustCompile(`<form\b`)
+	jsxButtonStart = regexp.MustCompile(`<(?:button|\w*Button)\b`)
+	// jsxFormTarget is a form meant for the browser to submit, or one whose
+	// attributes are not all seen.
+	jsxFormTarget   = regexp.MustCompile(`\s(?:action|method|target)\s*=|\{\s*\.\.\.`)
 	jsxFormSubmit   = regexp.MustCompile(`\bonSubmit\s*=\s*\{`)
 	jsxButtonClick  = regexp.MustCompile(`\bonClick\s*=\s*\{`)
 	jsxButtonName   = regexp.MustCompile(`^<(button|\w*Button)\b`)
@@ -71,6 +78,11 @@ func (r *FormSubmitDoubleHandlerRule) AnalyzeFile(ctx *core.FileContext) []*core
 		length := strings.Index(f.Code[end:], "</form")
 		if submit == nil || length < 0 {
 			continue
+		}
+		if !jsxFormTarget.MatchString(f.Code[start:end]) && submitsNatively(f, start+submit[1]-1) {
+			violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(start+submit[0]),
+				"onSubmit does not call preventDefault() — the browser submits the form as well, and the page reloads under the request",
+				"Take the event and call event.preventDefault() first")
 		}
 		submitted := handlerActions(f, start+submit[1]-1)
 		for _, button := range jsxButtonStart.FindAllStringIndex(f.Code[end:end+length], -1) {
@@ -148,7 +160,7 @@ func handlerActions(f patternkit.JsFlat, brace int) []handlerAction {
 	for _, m := range jsCalledName.FindAllStringSubmatchIndex(f.Code[brace+1:end], -1) {
 		name := strings.ReplaceAll(patternkit.JsCompact(f.Code[brace+1+m[2]:brace+1+m[3]]), "?.", ".")
 		last := name[strings.LastIndexByte(name, '.')+1:]
-		if slices.Contains(jsNotAnAction, last) || last == "preventDefault" || last == "stopPropagation" || jsStateSetter.MatchString(last) || strings.HasPrefix(name, "console.") {
+		if notAnAction(name, last) {
 			continue
 		}
 		open := brace + m[1]
@@ -163,6 +175,12 @@ func handlerActions(f patternkit.JsFlat, brace int) []handlerAction {
 		})
 	}
 	return actions
+}
+
+// notAnAction reports a call that starts nothing: a conversion, a state setter,
+// a log line; last is the last part of the name.
+func notAnAction(name, last string) bool {
+	return slices.Contains(jsNotAnAction, last) || last == "preventDefault" || last == "stopPropagation" || jsStateSetter.MatchString(last) || strings.HasPrefix(name, "console.")
 }
 
 // preventsDefault reports a click that does not submit the form: its handler

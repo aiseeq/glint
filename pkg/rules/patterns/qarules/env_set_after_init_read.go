@@ -32,7 +32,6 @@ func init() {
 // read again), a test that starts a process, itself or through a function of
 // its directory, since the process inherits the variable, and one that assigns the package variable itself.
 type EnvSetAfterInitReadRule struct {
-	rules.GoFileFindingRule
 	*rules.BaseRule
 }
 
@@ -41,13 +40,10 @@ func NewEnvSetAfterInitReadRule() *EnvSetAfterInitReadRule {
 	return &EnvSetAfterInitReadRule{BaseRule: rules.NewBaseRule(
 		"env-set-after-init-read",
 		"patterns",
-		"Detects a test that sets an environment variable its package has already read at initialization — the test runs with the old value",
+		"Detects a test that sets an environment variable its package has already read at initialization, or a module it imports at import — the test runs with the old value",
 		core.SeverityHigh,
 	)}
 }
-
-// AnalyzeFile is a no-op: the read and the test are in different files.
-func (r *EnvSetAfterInitReadRule) AnalyzeFile(_ *core.FileContext) []*core.Violation { return nil }
 
 // RequiresSSA reports that syntax is enough for this rule.
 func (r *EnvSetAfterInitReadRule) RequiresSSA() bool { return false }

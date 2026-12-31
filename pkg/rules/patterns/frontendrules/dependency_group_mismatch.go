@@ -26,7 +26,8 @@ func init() {
 //
 // npm ci --omit=dev leaves the package out, and the import fails when the
 // service starts. A project with a bundler is left out: its output holds the
-// package, and node_modules is not read.
+// package, and node_modules is not read. In such a project a test runner in
+// dependencies is reported too: it is installed in production with the server.
 type DependencyGroupMismatchRule struct {
 	*rules.BaseRule
 }
@@ -36,7 +37,7 @@ func NewDependencyGroupMismatchRule() *DependencyGroupMismatchRule {
 	return &DependencyGroupMismatchRule{BaseRule: rules.NewBaseRule(
 		"dependency-group-mismatch",
 		"patterns",
-		"Detects a server source importing a package that is only in devDependencies — an install without them fails at the import",
+		"Detects a server source importing a package that is only in devDependencies — an install without them fails at the import; and a test runner in dependencies, which a production install brings along",
 		core.SeverityHigh,
 	)}
 }
@@ -55,6 +56,7 @@ var (
 
 // npmManifest is what a package.json says about its packages and its start.
 type npmManifest struct {
+	Name                                                                  string
 	Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]any
 	Scripts                                                               map[string]string
 }
@@ -63,6 +65,9 @@ type npmManifest struct {
 // install leaves out.
 func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 	rel := filepath.ToSlash(ctx.RelPath)
+	if path.Base(rel) == "package.json" {
+		return r.testTools(ctx)
+	}
 	if !productionFrontendFile(ctx) || ctx.IsGenerated() {
 		return nil
 	}
@@ -97,6 +102,46 @@ func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core
 		violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(at),
 			"Package "+name+" is imported at run time and stands in devDependencies — npm ci --omit=dev leaves it out, and the import fails",
 			"Move "+name+" to dependencies of package.json, or make it import type")
+	}
+	return violations
+}
+
+// RequiresAdditionalFile includes the manifests, which the walker leaves out.
+func (r *DependencyGroupMismatchRule) RequiresAdditionalFile(file string) bool {
+	file = filepath.ToSlash(file)
+	return path.Base(file) == "package.json" && !strings.Contains(file, "/node_modules/")
+}
+
+var (
+	// testTool is a package that does nothing outside a test run.
+	// @playwright/test is not one: servers take a browser from it.
+	testTool = regexp.MustCompile(`^(?:vitest|jest|mocha|ava|jasmine|cypress|supertest|nyc|c8|ts-jest|babel-jest|@vitest/.+|@jest/.+|@testing-library/.+)$`)
+	// testProject is a package made of tests.
+	testProject      = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:e2e|tests?|testing|qa|spec)(?:[^a-z]|$)`)
+	jsonDependencies = regexp.MustCompile(`"dependencies"\s*:\s*\{([^{}]*)\}`)
+	jsonKey          = regexp.MustCompile(`"([^"]+)"\s*:`)
+)
+
+// testTools reports the test runners a manifest lists in dependencies.
+func (r *DependencyGroupMismatchRule) testTools(ctx *core.FileContext) []*core.Violation {
+	var manifest npmManifest
+	if ctx.IsTestFile() || json.Unmarshal(ctx.Content, &manifest) != nil || !manifest.runsFromNodeModules() || testProject.MatchString(manifest.Name) {
+		return nil
+	}
+	text := string(ctx.Content)
+	group := jsonDependencies.FindStringSubmatchIndex(text)
+	if group == nil {
+		return nil
+	}
+	var violations []*core.Violation
+	for _, m := range jsonKey.FindAllStringSubmatchIndex(text[group[2]:group[3]], -1) {
+		name := text[group[2]+m[2] : group[2]+m[3]]
+		if !testTool.MatchString(name) {
+			continue
+		}
+		violations = patternkit.JsReport(violations, r.BaseRule, ctx, 1+strings.Count(text[:group[2]+m[0]], "\n"),
+			name+" runs tests and stands in dependencies — a production install brings it along",
+			"Move "+name+" to devDependencies")
 	}
 	return violations
 }

@@ -33,7 +33,6 @@ func init() { rules.Register(NewClockBypassRule()) }
 // Not flagged: the clock implementation, tests, or a time.Now()
 // used to measure elapsed time with time.Since(start) in the same function.
 type ClockBypassRule struct {
-	rules.GoFileFindingRule
 	*rules.BaseRule
 }
 
@@ -41,16 +40,13 @@ type ClockBypassRule struct {
 func NewClockBypassRule() *ClockBypassRule {
 	return &ClockBypassRule{BaseRule: rules.NewBaseRule(
 		"clock-bypass", "patterns",
-		"Detects standard clock reads alongside the project clock or past the clock a type keeps in a field; clock_package enables module-wide Go and SQL checks",
+		"Detects standard clock reads alongside the project clock or past the clock a type keeps in a field or a TypeScript class takes in its constructor; clock_package enables module-wide Go and SQL checks",
 		core.SeverityMedium,
 	).DeclareSettings(rules.NewSettingSpec("clock_package", "string", "", "Project clock package import path used for module-wide checks.", "example/clock"))}
 }
 
 // RequiresSSA reports whether this rule requires SSA information.
 func (r *ClockBypassRule) RequiresSSA() bool { return false }
-
-// AnalyzeFile is unused because clock-bypass needs package-wide type information.
-func (r *ClockBypassRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation { return nil }
 
 type clockPackageUse struct {
 	count int

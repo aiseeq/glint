@@ -205,10 +205,10 @@ func TestCDNAssetWithoutIntegrity(t *testing.T) {
 // added hash would change the recording.
 func TestCDNAssetWithoutIntegrity_RecordedPage(t *testing.T) {
 	page := `<script src="https://cdn.example.com/lib/1.0/lib.min.js"></script>`
-	for _, path := range []string{"testdata/page.html", "pkg/x/testdata/page.html", "tests/fixtures/recorded/page.html", "fixtures/page.html", "web/fixtures/page.html", "web/__fixtures__/page.html"} {
+	for _, path := range []string{"testdata/page.html", "pkg/x/testdata/page.html", "tests/fixtures/recorded/page.html", "fixtures/page.html", "web/fixtures/page.html", "web/__fixtures__/page.html", "e2e/recordings/page.html", "web/e2e/recordings/page.html"} {
 		assert.Empty(t, NewCDNAssetWithoutIntegrityRule().AnalyzeFile(rulestest.TextFile(t, path, page)), path)
 	}
-	for _, path := range []string{"web/index.html", "web/fixtures-list/page.html", "web/fixtures.html"} {
+	for _, path := range []string{"web/index.html", "web/fixtures-list/page.html", "web/fixtures.html", "web/recordings/page.html"} {
 		assert.Equal(t, []string{path + ":1"}, patterntest.FoundLines(NewCDNAssetWithoutIntegrityRule().AnalyzeFile(rulestest.TextFile(t, path, page))), path)
 	}
 }

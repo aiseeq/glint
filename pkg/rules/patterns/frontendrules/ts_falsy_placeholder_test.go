@@ -1,10 +1,13 @@
 package frontendrules
 
 import (
+	"path/filepath"
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const totalsRow = "interface Row { total: number; share?: number | null; name: string; ownerId: number; spent: Decimal }\n"
@@ -79,4 +82,38 @@ func TestFalsyFallbackHidesZero_MissingOnly(t *testing.T) {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "src/table.tsx", totalsRow+code+"\n"), code)
 	}
 	assert.Empty(t, patterntest.LinesOf(t, rule, "src/table.test.tsx", totalsRow+"cells.push(row.total || '—')\n"))
+}
+
+func importedTypeFindings(t *testing.T, types, code string) []string {
+	t.Helper()
+	root := t.TempDir()
+	patterntest.WriteFiles(t, root, map[string]string{"package.json": "{}", "src/types.ts": types, "src/table.tsx": code})
+	ctx, err := core.NewFileContextChecked(filepath.Join(root, "src/table.tsx"), root, []byte(code), core.DefaultConfig())
+	require.NoError(t, err)
+	return patterntest.FoundLines(namedRule(t, "falsy-fallback-hides-zero").AnalyzeFile(ctx))
+}
+
+// The row and its total are described in another file.
+func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
+	types := "export interface Row {\n  name: string\n  total: number\n  meta: { name: number; size: number }\n  spent?: number | null\n}\nexport type Other = { total: string }\n"
+	for _, code := range []string{
+		"import { Row } from './types'\nconst show = (row: Row) => row.total || '—'\n",
+		"import type { Other, Row as Line } from './types'\nconst show = (row: Line) => row.spent || '—'\n",
+		"import { type Row } from '@/types'\nconst show = ({ row }: { row: Row }) => (row.total ? row.total.toLocaleString() : '—')\n",
+		"import { Row } from './types'\nconst show = (rows: Row[]) => rows.map((row) => row.total || '—')\n",
+	} {
+		assert.Equal(t, []string{"src/table.tsx:2"}, importedTypeFindings(t, types, code), code)
+	}
+	assert.Equal(t, []string{"src/table.tsx:2"}, importedTypeFindings(t, "export type Row = { total: number }\n", "import { Row } from './types'\nconst show = (row: Row) => row.total || '—'\n"))
+	for _, code := range []string{
+		"import { Other } from './types'\nconst show = (row: Other) => row.total || '—'\n",
+		"import { Row } from './types'\nconst show = (row: Row) => row.name || '—'\n",
+		"import { Row } from './types'\nconst show = (row: Row) => row.size || '—'\n",
+		"import { Row } from './types'\nconst show = (row: Row) => row.total ?? '—'\n",
+		"import { Row } from './absent'\nconst show = (row: Row) => row.total || '—'\n",
+		"import { Row } from 'table-kit'\nconst show = (row: Row) => row.total || '—'\n",
+		"import { Row } from './types'\nconst show = (row: Row, other) => other.total || '—'\n",
+	} {
+		assert.Empty(t, importedTypeFindings(t, types, code), code)
+	}
 }

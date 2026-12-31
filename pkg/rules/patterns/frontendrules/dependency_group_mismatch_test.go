@@ -13,9 +13,14 @@ import (
 
 const serverManifest = `{ "dependencies": { "fastify": "^5.0.0" }, "devDependencies": { "pino": "^9.0.0", "@acme/log": "1.0.0", "vitest": "^2.0.0" } }`
 
-func groupFindings(t *testing.T, file, manifest, source string) []string {
+func groupFindings(t *testing.T, file, manifest, source string, checked ...string) []string {
 	t.Helper()
-	return groupFindingsIn(t, map[string]string{"package.json": manifest, file: source}, file)
+	files := map[string]string{"package.json": manifest, file: source}
+	if len(checked) == 0 {
+		return groupFindingsIn(t, files, file)
+	}
+	files[checked[0]] = manifest
+	return groupFindingsIn(t, files, checked[0])
 }
 
 // groupFindingsIn checks one file of a project that lies on the disk: the rule
@@ -91,4 +96,27 @@ func TestDependencyGroupMismatch_NotNeededAtRunTime(t *testing.T) {
 	assert.Empty(t, groupFindingsIn(t, map[string]string{
 		"package.json": serverManifest, "web/package.json": `{ "devDependencies": { "pino": "9" } }`, "web/src/a.ts": source,
 	}, "web/src/a.ts"), "the nearest package.json governs the file")
+}
+
+// A test runner in dependencies goes to production with the server.
+func TestDependencyGroupMismatch_TestToolInDependencies(t *testing.T) {
+	manifest := "{\n  \"name\": \"api\",\n  \"scripts\": { \"test\": \"vitest\" },\n  \"dependencies\": {\n    \"fastify\": \"^5.0.0\",\n    \"vitest\": \"^2.0.0\"\n  },\n  \"devDependencies\": { \"@types/jest\": \"1\" }\n}\n"
+	assert.Equal(t, []string{"package.json:6"}, groupFindings(t, "src/server.ts", manifest, "", "package.json"))
+	for _, other := range []string{
+		`{ "dependencies": { "fastify": "^5.0.0" }, "devDependencies": { "vitest": "^2.0.0" } }`,
+		`{ "name": "api-e2e", "dependencies": { "fastify": "^5.0.0", "vitest": "^2.0.0" } }`,
+		`{ "dependencies": { "react": "^19.0.0", "vitest": "^2.0.0" } }`,
+		`{ "dependencies": { "fastify": "^5.0.0", "vitest": "^2.0.0" }, "devDependencies": { "esbuild": "1" } }`,
+		`{ "dependencies": { "fastify": "^5.0.0", "vitest": "^2.0.0" }`,
+	} {
+		assert.Empty(t, groupFindings(t, "src/server.ts", other, "", "package.json"), other)
+	}
+	assert.Empty(t, groupFindings(t, "tests/fixtures/app/server.ts", manifest, "", "tests/fixtures/app/package.json"))
+}
+
+func TestDependencyGroupMismatch_ReadsManifests(t *testing.T) {
+	rule := NewDependencyGroupMismatchRule()
+	assert.True(t, rule.RequiresAdditionalFile("/srv/app/package.json"))
+	assert.False(t, rule.RequiresAdditionalFile("/srv/app/package-lock.json"))
+	assert.False(t, rule.RequiresAdditionalFile("/srv/app/node_modules/pino/package.json"))
 }

@@ -32,8 +32,8 @@ func TestFormSubmitDoubleHandler(t *testing.T) {
 	} {
 		assert.Equal(t, []string{"src/Editor.tsx:6"}, formFindings(t, "", submit, button), button)
 	}
-	assert.Equal(t, []string{"src/Editor.tsx:6"}, formFindings(t, "const send = () => { api.post(values) }", "send", `<button onClick={send}>Save</button>`))
-	assert.Equal(t, []string{"src/Editor.tsx:6"}, formFindings(t, "", "() => mutation.mutate(values)", `<button onClick={() => mutation.mutate(values)}>Save</button>`))
+	assert.Equal(t, []string{"src/Editor.tsx:4", "src/Editor.tsx:6"}, formFindings(t, "const send = () => { api.post(values) }", "send", `<button onClick={send}>Save</button>`))
+	assert.Equal(t, []string{"src/Editor.tsx:4", "src/Editor.tsx:6"}, formFindings(t, "", "() => mutation.mutate(values)", `<button onClick={() => mutation.mutate(values)}>Save</button>`))
 }
 
 func TestFormSubmitDoubleHandler_OneAction(t *testing.T) {
@@ -58,9 +58,63 @@ func TestFormSubmitDoubleHandler_OneAction(t *testing.T) {
 	assert.Len(t, formFindings(t, "", touch, `<button onClick={() => dispatch({ type: 'submit' })}>Save</button>`), 1)
 	assert.Empty(t, formFindings(t, "", "form.wrap(onSave)", `<button onClick={form.wrap(onSave)}>Save</button>`), "a form library prevents the default")
 	assert.Empty(t, formFindings(t, "const send = useSave()", "send", `<button onClick={(e) => send(e)}>Save</button>`), "send may prevent the default")
-	assert.Len(t, formFindings(t, "const send = useSave(); const other = (e) => { e.preventDefault() }", "() => send()", `<button onClick={() => send()}>Save</button>`), 1)
-	assert.Len(t, formFindings(t, "const send = (v) => api.post(v); const other = (e) => { e.preventDefault() }", "() => send(values)", `<button onClick={() => send(values)}>Save</button>`), 1)
+	assert.Len(t, formFindings(t, "const send = useSave(); const other = (e) => { e.preventDefault() }", "() => send()", `<button onClick={() => send()}>Save</button>`), 2)
+	assert.Len(t, formFindings(t, "const send = (v) => api.post(v); const other = (e) => { e.preventDefault() }", "() => send(values)", `<button onClick={() => send(values)}>Save</button>`), 2)
 	assert.Empty(t, formFindings(t, "const stop = (e) => e.preventDefault()", submit, `<button onClick={(e) => { stop(e); save(values) }}>Save</button>`))
 	assert.Empty(t, formFindings(t, "", submit, `<button type="submit" form="other" onClick={() => save(values)}>Save</button>`), "it submits another form")
 	assert.Empty(t, formFindings(t, "", submit, `</form><button onClick={() => save(values)}>Save</button><form>`))
+}
+
+func nativeSubmitFindings(t *testing.T, before, form string) []string {
+	t.Helper()
+	return patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Editor.tsx", "export function Editor({ save, values, onDone }: Props) {\n"+before+"\nreturn (\n"+form+"\n<input name=\"title\" /><button>Save</button></form>)\n}\n")
+}
+
+// The browser submits the form as well: the page reloads under the request.
+func TestFormSubmitDoubleHandler_NativeSubmit(t *testing.T) {
+	for _, form := range []string{
+		`<form onSubmit={() => void save(values)}>`,
+		`<form onSubmit={(e) => { setBusy(true); save(values) }}>`,
+		`<form onSubmit={async (e) => { log(e.type); await save(values) }}>`,
+		`<form className="wide" onSubmit={function (e) { save(values) }}>`,
+	} {
+		assert.Equal(t, []string{"src/Editor.tsx:4"}, nativeSubmitFindings(t, "", form), form)
+	}
+	for _, before := range []string{
+		"const send = async (e: React.FormEvent) => { await save(values) }",
+		"const send = useCallback(async () => { await save(values) }, [values])",
+		"async function send(e: FormEvent<HTMLFormElement>) { await save(values) }",
+	} {
+		assert.Equal(t, []string{"src/Editor.tsx:4"}, nativeSubmitFindings(t, before, `<form onSubmit={send}>`), before)
+	}
+}
+
+func TestFormSubmitDoubleHandler_NoNativeSubmit(t *testing.T) {
+	for _, form := range []string{
+		`<form onSubmit={(e) => { e.preventDefault(); save(values) }}>`,
+		`<form onSubmit={(e) => save(e)}>`,
+		`<form onSubmit={(e) => onDone(values, e)}>`,
+		`<form onSubmit={save}>`,
+		`<form onSubmit={wrapSubmit(save)}>`,
+		`<form onSubmit={() => { event.preventDefault(); save(values) }}>`,
+		`<form onSubmit={() => { stop(event); save(values) }}>`,
+		`<form action="/search" onSubmit={() => track('search')}>`,
+		`<form action={send} onSubmit={() => track('search')}>`,
+		`<form method="post" onSubmit={() => track('search')}>`,
+		`<form {...form.props} onSubmit={() => track('search')}>`,
+		`<form onSubmit={() => setBusy(true)}>`,
+		`<Form onSubmit={() => save(values)}>`,
+	} {
+		assert.Empty(t, nativeSubmitFindings(t, "", form), form)
+	}
+	for _, before := range []string{
+		"const send = (e) => { e.preventDefault(); save(values) }",
+		"const send = wrapSubmit(async (data) => { await save(data) })",
+		"const stop = (e) => { e.preventDefault() }; const send = (e) => { stop(e); save(values) }",
+		"const send = (e) => { const sent = e; sent.preventDefault(); save(values) }",
+		"const send = ({ preventDefault }) => { preventDefault(); save(values) }",
+		"const { send } = useEditor()",
+	} {
+		assert.Empty(t, nativeSubmitFindings(t, before, `<form onSubmit={send}>`), before)
+	}
 }

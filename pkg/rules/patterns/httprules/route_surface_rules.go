@@ -421,7 +421,7 @@ func (r *CDNAssetWithoutIntegrityRule) AnalyzeFile(ctx *core.FileContext) []*cor
 	// Pages kept with the documentation (mockups, prototypes, reports) and pages
 	// recorded as test data are not served by the application.
 	if ctx.IsTestFile() || slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Dir(ctx.RelPath)), "/"), func(dir string) bool {
-		return dir == "docs" || dir == "fixtures" || dir == "__fixtures__"
+		return dir == "docs" || dir == "fixtures" || dir == "__fixtures__" || dir == "e2e"
 	}) {
 		return nil
 	}
