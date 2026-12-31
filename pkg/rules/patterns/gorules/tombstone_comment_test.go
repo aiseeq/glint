@@ -707,8 +707,7 @@ type Queue struct{}
 
 // A removal word alone inside quotes, with its brackets and spaces, is a value
 // the program reads or writes: the kernel appends " (deleted)" to the target of
-// /proc/<pid>/fd/N. A quoted name ahead of the word is what went away, and a
-// note after such a value on the same line is still a note.
+// /proc/<pid>/fd/N. What follows on the line explains the value.
 func TestTombstoneComment_QuotedRemovalWordIsValue(t *testing.T) {
 	code := `package procfs
 
@@ -716,28 +715,45 @@ func TestTombstoneComment_QuotedRemovalWordIsValue(t *testing.T) {
 func cleanTarget(target string) string {
 	return strings.TrimSuffix(target, " (deleted)")
 }
-
-// К имени удалённого файла ядро дописывает « (deleted)».
-func cleanName() {}
-
-// The suffix is “ (deleted)”, or '(deleted)' in older kernels.
-// A mapping of a missing file ends in (" (deleted)").
-// The mark is «удалено».
-func cleanMap() {}
-
-// oldHandler (deleted)
-// removed: parseV1
-// "oldHandler" (deleted), "newHandler" stays
-// «oldHandler» (deleted), «newHandler» stays
-// The " (deleted)" trimming removed.
-// The "legacy importer" removed.
-func g() {}
 `
-	var lines []int
-	for _, v := range NewTombstoneCommentRule().AnalyzeFile(core.NewFileContext("procfs/a.go", ".", []byte(code), nil)) {
-		lines = append(lines, v.Line)
+	if got := NewTombstoneCommentRule().AnalyzeFile(core.NewFileContext("procfs/a.go", ".", []byte(code), nil)); len(got) != 0 {
+		t.Errorf("the suffix a literal spells must not be flagged, got: %+v", got)
 	}
-	if fmt.Sprint(lines) != "[16 17 18 19 20 21]" {
-		t.Fatalf("want findings on lines 16-21 only, got %v", lines)
+
+	for comment, want := range map[string]int{
+		"К имени удалённого файла ядро дописывает « (deleted)».": 0,
+		"The suffix is “ (deleted)”.":                        0,
+		"The suffix is „ (deleted)“.":                        0,
+		"The suffix is „ (deleted)”.":                        0,
+		"The suffix is ‘ (deleted)’.":                        0,
+		"The suffix is ` (deleted)`.":                        0,
+		"The user's name ends in ' (deleted)'.":              0,
+		"'(deleted)' ends the name":                          0,
+		`The code is path+" (deleted)".`:                     0,
+		`A missing file ends in (" (deleted)").`:             0,
+		`The path ends as "/tmp/x (deleted)".`:               0,
+		`The target is "/memfd:x (deleted)" for a memfd.`:    0,
+		`"DELETED" - the record was published, now deleted.`: 0,
+		`Event "removed": device removed`:                    0,
+		`" (deleted)" - the file no longer exists`:           0,
+		"«удалено» - запись удалена":                         0,
+
+		"oldHandler (deleted)":                           1,
+		"removed: parseV1":                               1,
+		`"oldHandler" (deleted), "newHandler" stays`:     1,
+		"«oldHandler» (deleted), «newHandler» stays":     1,
+		"'oldHandler' (deleted), 'newHandler' stays":     1,
+		`The "legacy importer" removed.`:                 1,
+		`Prefix "sk:" removed, "pk:" stays`:              1,
+		"Prefix `sk:` removed, `pk:` stays":              1,
+		"Prefix 'sk:' removed, 'pk:' stays":              1,
+		`The user's "legacy " removed, "new " stays`:     1,
+		`The note "legacy importer (deleted)" is stale.`: 1,
+		`The note "cmd/legacy importer deleted."`:        1,
+	} {
+		code := "package procfs\n\n// " + comment + "\nvar x = 1\n"
+		if got := NewTombstoneCommentRule().AnalyzeFile(core.NewFileContext("procfs/a.go", ".", []byte(code), nil)); len(got) != want {
+			t.Errorf("%s: got %d findings, want %d", comment, len(got), want)
+		}
 	}
 }
