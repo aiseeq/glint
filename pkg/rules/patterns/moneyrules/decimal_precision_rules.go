@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -42,7 +43,16 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		return nil
 	}
 	info := scope.Info
-	values := newDecimalValues(info, fn)
+	defs := patternkit.SingleDefinitions(info, fn.Body)
+	isScale := func(expr ast.Expr) bool {
+		return constantDecimal(info, defs, expr, 0) || unitScale(info, defs, expr, 0)
+	}
+	isRatio := func(div *ast.CallExpr) bool {
+		return !isScale(div.Args[0]) && !patternkit.HasTokenIn(types.ExprString(div), timeFractionTokens)
+	}
+	branches := sync.OnceValue(func() map[*ast.Ident]*ast.CallExpr {
+		return branchRatios(info, fn.Body, isRatio, isScale)
+	})
 	var findings []patternkit.FuncFinding
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -55,11 +65,11 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		}
 		for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
 			ratio, amount := pair[0], pair[1]
-			if !looksLikeMoney(types.ExprString(amount)) || values.constant(amount, 0) {
-				continue
+			div := decimalQuotient(info, defs, ratio, 0)
+			if ident, ok := ast.Unparen(ratio).(*ast.Ident); ok && div == nil {
+				div = branches()[ident]
 			}
-			div := values.ratio(ratio, 0)
-			if div == nil {
+			if div == nil || !isRatio(div) || !looksLikeMoney(types.ExprString(amount)) || constantDecimal(info, defs, amount, 0) {
 				continue
 			}
 			findings = append(findings, patternkit.FuncFinding{Node: call,
@@ -79,17 +89,24 @@ var timeFractionTokens = patternkit.WordSet("day", "hour", "minute", "second", "
 // unitScale reports a divisor that is a power of ten built at run time:
 // decimal.New(1, int32(decimals)), pow10Of(decimals), ten.Pow(exp).
 // Dividing raw token units by it is a change of unit.
-func unitScale(info *types.Info, expr ast.Expr) bool {
-	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	if !ok {
+func unitScale(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+	if depth > 3 {
 		return false
 	}
-	if patternkit.CalleeIn(call, info, patternkit.ShopspringDecimalPath, "New") && len(call.Args) == 2 {
-		if tv, ok := info.Types[call.Args[0]]; ok && tv.Value != nil && tv.Value.String() == "1" {
-			return true
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		if patternkit.CalleeIn(e, info, patternkit.ShopspringDecimalPath, "New") && len(e.Args) == 2 {
+			if tv, ok := info.Types[e.Args[0]]; ok && tv.Value != nil && tv.Value.String() == "1" {
+				return true
+			}
+		}
+		return patternkit.HasWordFrom(helpers.CalleeName(e), map[string]bool{"pow": true, "pow10": true})
+	case *ast.Ident:
+		if def, ok := defs[info.ObjectOf(e)]; ok {
+			return unitScale(info, defs, def, depth+1)
 		}
 	}
-	return patternkit.HasWordFrom(helpers.CalleeName(call), map[string]bool{"pow": true, "pow10": true})
+	return false
 }
 
 // decimalMethodCall reports a call of the named method of decimal.Decimal.
@@ -106,11 +123,33 @@ func decimalMethodCall(info *types.Info, call *ast.CallExpr, name string) bool {
 	return ok && sig.Recv() != nil && isShopspringDecimalType(sig.Recv().Type())
 }
 
+// decimalQuotient returns the Div call an expression is: the call itself or
+// a local variable defined once by it.
+func decimalQuotient(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) *ast.CallExpr {
+	if depth > 3 {
+		return nil
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		if len(e.Args) == 1 && decimalMethodCall(info, e, "Div") {
+			return e
+		}
+	case *ast.Ident:
+		if def, ok := defs[info.ObjectOf(e)]; ok {
+			return decimalQuotient(info, defs, def, depth+1)
+		}
+	}
+	return nil
+}
+
 // constantDecimal reports a decimal fixed by the code: a constructor of
-// constants (decimal.NewFromInt(100)) or a package-level variable
-// (decimalHundred). Dividing by a constant scale or multiplying by one is a
-// change of unit, not a ratio.
-func constantDecimal(info *types.Info, expr ast.Expr) bool {
+// constants (decimal.NewFromInt(100)), a package-level variable
+// (decimalHundred), or a local defined once as one of them. Dividing by a
+// constant scale or multiplying by one is a change of unit, not a ratio.
+func constantDecimal(info *types.Info, defs map[types.Object]ast.Expr, expr ast.Expr, depth int) bool {
+	if depth > 3 {
+		return false
+	}
 	expr = ast.Unparen(expr)
 	if tv, ok := info.Types[expr]; ok && tv.Value != nil {
 		return true
@@ -131,7 +170,11 @@ func constantDecimal(info *types.Info, expr ast.Expr) bool {
 		}
 		return true
 	case *ast.Ident:
-		return packageLevelVar(info.ObjectOf(e))
+		obj := info.ObjectOf(e)
+		if def, ok := defs[obj]; ok {
+			return constantDecimal(info, defs, def, depth+1)
+		}
+		return packageLevelVar(obj)
 	case *ast.SelectorExpr:
 		return packageLevelVar(info.ObjectOf(e.Sel))
 	}

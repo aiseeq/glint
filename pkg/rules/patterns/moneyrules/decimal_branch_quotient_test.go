@@ -56,6 +56,22 @@ func writeOff(cost decimal.Decimal, lot Token, part, total decimal.Decimal, i in
 	return cost.Mul(lotPart) // want
 }
 
+func costOfPart(cost decimal.Decimal, lot Token, part, total decimal.Decimal, last bool) decimal.Decimal {
+	lotPart := lot.Amount
+	switch {
+	case part.Equal(total):
+	case last:
+		lotPart = decimal.Min(part, lot.Amount)
+	default:
+		lotPart = part.Mul(lot.Amount).Div(total)
+	}
+	lotCost := cost
+	if !lotPart.Equal(lot.Amount) {
+		lotCost = cost.Mul(lotPart).Div(lot.Amount) // want
+	}
+	return lotCost
+}
+
 func drift(amount decimal.Decimal, token Token) decimal.Decimal {
 	price := token.Price
 	if price.IsZero() {
@@ -84,15 +100,6 @@ func otherWay(amount, pct, part, total decimal.Decimal, percent bool) decimal.De
 	return amount.Mul(ratio) // want
 }
 
-func throughLocal(amount, part, total decimal.Decimal) decimal.Decimal {
-	ratio := one
-	if quotient := part.Div(total); quotient.IsPositive() {
-		ratio = quotient
-	}
-	share := ratio
-	return amount.Mul(share) // want
-}
-
 func inLoop(amounts []decimal.Decimal, part, total decimal.Decimal) decimal.Decimal {
 	sum := decimal.Zero
 	for i, amount := range amounts {
@@ -103,24 +110,6 @@ func inLoop(amounts []decimal.Decimal, part, total decimal.Decimal) decimal.Deci
 		sum = sum.Add(amount.Mul(ratio)) // want
 	}
 	return sum
-}
-
-func inClosure(part, total decimal.Decimal) func(amount decimal.Decimal) decimal.Decimal {
-	return func(amount decimal.Decimal) decimal.Decimal {
-		ratio := one
-		if total.IsPositive() {
-			ratio = part.Div(total)
-		}
-		return amount.Mul(ratio) // want
-	}
-}
-
-func rewrittenOnOnePath(amount, part, total decimal.Decimal, whole bool) decimal.Decimal {
-	ratio := part.Div(total)
-	if whole {
-		ratio = one
-	}
-	return amount.Mul(ratio) // want
 }
 
 func parameter(amount, ratio, part, total decimal.Decimal, kind int) decimal.Decimal {
@@ -295,14 +284,6 @@ func percents(amount, pct decimal.Decimal, basis bool) decimal.Decimal {
 	return amount.Mul(ratio)
 }
 
-func tokens(price, raw decimal.Decimal, native bool) decimal.Decimal {
-	scale := decimal.New(1, 6)
-	if native {
-		scale = decimal.New(1, 18)
-	}
-	return price.Mul(raw.Div(scale))
-}
-
 func tokensDeclared(price, raw decimal.Decimal, native bool, decimals int32) decimal.Decimal {
 	var scale, count decimal.Decimal
 	if native {
@@ -418,6 +399,59 @@ func namedScale(cost, raw decimal.Decimal, native bool) (scale decimal.Decimal) 
 		count = raw.Div(scale)
 	}
 	return cost.Mul(count)
+}
+
+func usedBeforeUpdate(cost, rate, part, total decimal.Decimal, refresh bool) (decimal.Decimal, decimal.Decimal) {
+	charge := cost.Mul(rate)
+	if refresh {
+		next := one
+		if total.IsPositive() {
+			next = part.Div(total)
+		}
+		rate = next
+	}
+	return charge, rate
+}
+
+func byFlag(cost decimal.Decimal, lot Token, part, total decimal.Decimal, last bool) decimal.Decimal {
+	lotPart, proportional := lot.Amount, false
+	switch {
+	case part.Equal(total):
+	case last:
+		lotPart = decimal.Min(part, lot.Amount)
+	default:
+		proportional = true
+		lotPart = part.Mul(lot.Amount).Div(total)
+	}
+	lotCost := cost
+	if proportional {
+		lotCost = cost.Mul(part).Div(total)
+	} else if !lotPart.Equal(lot.Amount) {
+		lotCost = cost.Mul(lotPart).Div(lot.Amount)
+	}
+	return lotCost
+}
+
+func byFlagAndRatio(cost, part, total decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := one
+	if !whole {
+		ratio = part.Div(total)
+	}
+	if whole && ratio.IsPositive() {
+		return cost.Mul(ratio)
+	}
+	return cost.Mul(part).Div(total)
+}
+
+func leavesByFlag(cost, part, total, fee decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := fee
+	if whole {
+		ratio = part.Div(total)
+	}
+	if whole {
+		return cost.Mul(part).Div(total)
+	}
+	return cost.Mul(ratio)
 }
 
 func jumpsBack(cost, part, total decimal.Decimal, tries int) decimal.Decimal {

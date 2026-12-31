@@ -1,8 +1,9 @@
 package moneyrules
 
 import (
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/rulestest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
