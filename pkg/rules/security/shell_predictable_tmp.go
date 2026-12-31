@@ -87,7 +87,7 @@ func (r *ShellPredictableTmpRule) analyzeCalls(
 		if call.Line < 1 || call.Line > len(lines) || reported[call.Line] || !runsAsRoot(call, calls) {
 			continue
 		}
-		args := strings.Join(call.Args, " ")
+		args := strings.Join(hostArgs(call), " ")
 		if !usesPredictableTmp(args, tmpVars) {
 			continue
 		}
@@ -126,14 +126,25 @@ func (r *ShellPredictableTmpRule) analyzeFileFallback(ctx *core.FileContext, lin
 	return violations
 }
 
+// hostArgs returns the arguments of a call read on the host: what docker or
+// podman executes in a container, exec and all after it, is left out.
+func hostArgs(call *shellcmd.Call) []string {
+	_, command, _ := proc.DockerCommand(append([]string{call.Name}, call.Args...))
+	words := command
+	if len(words) > 0 && words[0] == "container" {
+		words = words[1:]
+	}
+	if len(words) == 0 || words[0] != "exec" {
+		return call.Args
+	}
+	return call.Args[:len(call.Args)-len(command)]
+}
+
 // runsAsRoot reports whether a target call executes as root on the host that
 // ran sudo. Calls that only launch sudo or hand a script to a context-changing
 // wrapper are not target calls themselves.
 func runsAsRoot(call *shellcmd.Call, calls []shellcmd.Call) bool {
 	if call.Name == "sudo" || call.Name == "su" || call.Name == "runuser" || call.Name == "ssh" {
-		return false
-	}
-	if _, command, ok := proc.DockerCommand(append([]string{call.Name}, call.Args...)); ok && len(command) > 0 && command[0] == "exec" {
 		return false
 	}
 	if call.Name == "kubectl" && hasSubcommand(call.Args, "exec") {
@@ -226,11 +237,11 @@ func lastVia(via []string, name string) int {
 	return -1
 }
 
-func firstSubcommand(args []string) string {
+func hasSubcommand(args []string, name string) bool {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			return ""
+			return false
 		}
 		if strings.HasPrefix(arg, "-") {
 			if !strings.Contains(arg, "=") && commandOptionsWithValue[arg] && i+1 < len(args) {
@@ -238,9 +249,9 @@ func firstSubcommand(args []string) string {
 			}
 			continue
 		}
-		return arg
+		return arg == name
 	}
-	return ""
+	return false
 }
 
 var commandOptionsWithValue = map[string]bool{
@@ -248,10 +259,6 @@ var commandOptionsWithValue = map[string]bool{
 	"--cluster": true, "--context": true, "--namespace": true,
 	"--request-timeout": true, "--server": true, "--token": true,
 	"--user": true, "-n": true,
-}
-
-func hasSubcommand(args []string, name string) bool {
-	return firstSubcommand(args) == name
 }
 
 func switchesToNonRoot(wrapper string, args []string) bool {

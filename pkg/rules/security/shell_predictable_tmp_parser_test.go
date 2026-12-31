@@ -41,12 +41,16 @@ ssh -t host "sudo mkdir -p /srv/backup && sudo mv /tmp/sync-a.conf /etc/nginx/a.
 }
 
 // A command docker runs in a container is not root on the host, whatever
-// options of docker stand before exec.
+// options of docker stand before exec. The options themselves are read by root.
 func TestShellPredictableTmpInContainer(t *testing.T) {
 	script := `#!/bin/bash
 sudo docker -H remote exec box cat /tmp/x
 sudo podman --log-level debug exec box cat /tmp/x
+sudo docker container exec box cat /tmp/x
 sudo docker -H exec cp /tmp/x box:/x
+sudo docker --config /tmp/c exec box ls
+sudo docker --config=/tmp/c exec box ls
+sudo podman --identity /tmp/key exec box cat /etc/hosts
 `
-	assert.Equal(t, []int{4}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
+	assert.Equal(t, []int{5, 6, 7, 8}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
 }
