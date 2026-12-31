@@ -404,6 +404,16 @@ func TestErrorMasking_ReadyValueBesideNamesake(t *testing.T) {
 	}
 	return out
 }`,
+		"type switch": `func hosts(addr any) string {
+	switch addr := addr.(type) {
+	case string:
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			addr = host
+		}
+		return addr
+	}
+	return ""
+}`,
 		"two variables of one name": `func hosts(peer *config, peers []*config, raw string) {
 	if host, _, err := net.SplitHostPort(raw); err == nil {
 		for _, peer := range peers {
