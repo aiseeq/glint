@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
@@ -28,8 +29,16 @@ var (
 	jsLoadsAgain = regexp.MustCompile(`\b(?:resetModules|isolateModules\w*|hoisted|child_process|execa|spawn\w*|fork)\b|\b(?:import|require)\s*\(`)
 	jsMockedPath = regexp.MustCompile(`\b(?:vi|jest)\s*\.\s*(?:mock|doMock)\s*\(\s*['"]([^'"]+)['"]`)
 	jsTypeImport = regexp.MustCompile(`^\s*type\b\s*[\w${*]`)
-	jsClassBody  = regexp.MustCompile(`(?:^|\s)class\b`)
-	jsAccessor   = regexp.MustCompile(`=>|\bfunction\b`)
+	// jsStartsProcess is a helper of the tests that gives the environment to
+	// another process.
+	jsStartsProcess = regexp.MustCompile(`\b(?:child_process|execa)\b`)
+	// jsVitest is a test that runs as an ES module: its imports load before any
+	// of its lines. CommonJS keeps the order written.
+	jsVitest = regexp.MustCompile(`['"]vitest['"]|\bvi\s*\.`)
+	// jsHelperName is a helper by its name, and jsHelperUser a test by its own.
+	jsHelperName = regexp.MustCompile(`(?i)helper|util|harness|support|setup|fixture`)
+	jsHelperUser = regexp.MustCompile(`\.(?:test|spec)\.|(?:^|/)(?:tests?|__tests__|e2e)/`)
+	jsWord       = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 )
 
 // AnalyzeFile reports a TypeScript or JavaScript test that sets a variable a
@@ -45,7 +54,7 @@ func (r *EnvSetAfterInitReadRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 	if jsLoadsAgain.MatchString(f.Text) {
 		return nil
 	}
-	modules := importedModules(ctx, f)
+	modules := sync.OnceValue(func() []jsModule { return importedModules(ctx, f) }) // read only for a variable that is set
 	var violations []*core.Violation
 	seen := make(map[string]bool)
 	for _, m := range jsTestEnvSet.FindAllStringSubmatchIndex(f.Text, -1) {
@@ -55,11 +64,11 @@ func (r *EnvSetAfterInitReadRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 				key = f.Text[m[group]:m[group+1]]
 			}
 		}
-		if strings.TrimSpace(f.Code[m[0]:m[0]+4]) == "" || seen[key] || f.EnclosingBrace(m[0]) < 0 {
+		if strings.TrimSpace(f.Code[m[0]:m[0]+4]) == "" || seen[key] || f.EnclosingBrace(m[0]) < 0 && !jsVitest.MatchString(f.Text) {
 			continue // the text of a string, or the top of the file, before an import of CommonJS
 		}
 		seen[key] = true
-		place, ok := readAtImport(modules, key)
+		place, ok := readAtImport(modules(), key)
 		if !ok {
 			continue
 		}
@@ -72,8 +81,9 @@ func (r *EnvSetAfterInitReadRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 
 // jsModule is a module the test loads.
 type jsModule struct {
-	path string
-	flat patternkit.JsFlat
+	path     string
+	flat     patternkit.JsFlat
+	launches bool // a helper of the tests that starts a process
 }
 
 // importedModules returns the modules of the project a test imports, directly or
@@ -91,15 +101,18 @@ func importedModules(ctx *core.FileContext, f patternkit.JsFlat) []jsModule {
 		current := queue[0]
 		queue = queue[1:]
 		for _, imported := range current.flat.ProjectImports() {
-			if jsTypeImport.MatchString(imported.Clause) && !strings.HasPrefix(strings.TrimSpace(imported.Clause), "type,") {
+			if jsTypeImport.MatchString(imported.Clause) {
 				continue
 			}
 			module, ok := patternkit.ImportedModule(ctx, current.path, imported.Module)
 			if !ok || mocked[module.Path] {
 				continue
 			}
+			next := jsModule{path: filepath.ToSlash(module.RelPath), flat: patternkit.NewJSFlat(module), launches: jsStartsProcess.Match(module.Content) && testHelper(current, module)}
+			if onlyTypes(imported.Clause, next.flat) {
+				continue
+			}
 			mocked[module.Path] = true // taken once
-			next := jsModule{path: filepath.ToSlash(module.RelPath), flat: patternkit.NewJSFlat(module)}
 			modules = append(modules, next)
 			queue = append(queue, next)
 		}
@@ -111,16 +124,19 @@ func importedModules(ctx *core.FileContext, f patternkit.JsFlat) []jsModule {
 // loaded; false when any of them may read it later.
 func readAtImport(modules []jsModule, key string) (string, bool) {
 	name := regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(key) + `(?:[^\w$]|$)`)
-	read := regexp.MustCompile(`\bprocess\s*\.\s*env\s*(?:\??\.\s*` + regexp.QuoteMeta(key) + `\b|\[\s*['"]` + regexp.QuoteMeta(key) + `['"]\s*\])`)
+	read := regexp.MustCompile(`\bprocess\s*\.\s*env\s*(?:\??\.\s*` + regexp.QuoteMeta(key) + `\b|\[\s*['"]` + regexp.QuoteMeta(key) + `['"]\s*\])|\{[^{}]*\b` + regexp.QuoteMeta(key) + `\b[^{}]*\}\s*=\s*process\s*\.\s*env\s*(?:[;\n]|$)`)
 	place := ""
 	for _, module := range modules {
+		if module.launches {
+			return "", false
+		}
 		f := module.flat
 		reads := read.FindAllStringIndex(f.Text, -1)
 		if len(name.FindAllStringIndex(f.Text, -1)) > len(reads) {
 			return "", false // named some other way: envOr('KEY')
 		}
 		for _, m := range reads {
-			if !runsAtImport(f, m[0]) {
+			if !f.RunsAtLoad(m[0]) {
 				return "", false
 			}
 			if place == "" {
@@ -131,18 +147,28 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 	return place, place != ""
 }
 
-// runsAtImport reports code of a module that runs as it is loaded: in no
-// function and no class.
-func runsAtImport(f patternkit.JsFlat, pos int) bool {
-	start := pos
-	for brace := f.EnclosingBrace(pos); brace >= 0; brace = f.EnclosingBrace(brace) {
-		head, at := f.Header(brace)
-		if _, function := f.FunctionAtBrace(brace); function || jsClassBody.MatchString(head) {
+// testHelper reports a module that only tests use: it stands with them, or the
+// test names it and it is no part of the code under test by its name.
+func testHelper(importer jsModule, module *core.FileContext) bool {
+	return patternkit.TestSourceFile(module) || jsHelperName.MatchString(filepath.Base(module.Path)) && jsHelperUser.MatchString(importer.path)
+}
+
+// onlyTypes reports an import of nothing but types, which the compiler drops:
+// each name says so or is an interface or a type of the module.
+func onlyTypes(clause string, module patternkit.JsFlat) bool {
+	_, names, ok := strings.Cut(clause, "{")
+	if !ok || strings.TrimSpace(clause[:len(clause)-len(names)-1]) != "" {
+		return false
+	}
+	for spec := range strings.SplitSeq(strings.TrimSuffix(strings.TrimSpace(names), "}"), ",") {
+		words := jsWord.FindAllString(spec, -1)
+		if len(words) == 0 || len(words) > 1 && words[0] == "type" {
+			continue
+		}
+		name := regexp.QuoteMeta(words[0])
+		if !regexp.MustCompile(`\b(?:interface|type)\s+`+name+`\b`).MatchString(module.Code) || regexp.MustCompile(`\b(?:const|let|var|function|class|enum)\s+`+name+`\b`).MatchString(module.Code) {
 			return false
 		}
-		start = at
 	}
-	line := strings.LastIndexByte(f.Code[:start], '\n') + 1
-	statement := max(line, strings.LastIndexByte(f.Code[:start], ';')+1)
-	return !jsAccessor.MatchString(f.Code[statement:pos])
+	return true
 }

@@ -60,6 +60,12 @@ var (
 	noQuantity    = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$|\bnew\s+date\s*\(\s*$|\bdayjs\s*\(\s*$`)
 	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	rowTypeName   = regexp.MustCompile(`^[A-Z][\w$]*`)
+	// rowParameter follows the element a callback takes, rowArrow any parameter of
+	// an arrow function, rowOfLoop the variable of a loop over a list.
+	rowParameter  = regexp.MustCompile(`^\s*(?:,[^()]*)?\)?\s*=>`)
+	rowArrow      = regexp.MustCompile(`^\s*(?:,[^(){}]*)?\)\s*=>|^\s*=>`)
+	rowOfLoop     = regexp.MustCompile(`^\s+of\s+([A-Za-z_$][\w$]*)\s*\)`)
+	rowDeclared   = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
 	rowOfList     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
 	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
@@ -89,7 +95,7 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 					continue
 				}
 			}
-			if neverZero.MatchString(name) && !hasZero.MatchString(name) || !numberValue(ctx, f, value, name, shown) || zeroHandled(f, m[0], value) {
+			if neverZero.MatchString(name) && !hasZero.MatchString(name) || !numberValue(ctx, f, m[0], value, name, shown) || zeroHandled(f, m[0], value) {
 				continue
 			}
 			out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
@@ -116,7 +122,7 @@ func givenTo(shown, text, name, value string, form *regexp.Regexp, following ...
 // numberValue reports a value the file, or the module it takes the type of the
 // row from, types as a number, or one the shown branch formats with toFixed while the file has no decimal type: a decimal
 // object is truthy at zero.
-func numberValue(ctx *core.FileContext, f patternkit.JsFlat, value, name, shown string) bool {
+func numberValue(ctx *core.FileContext, f patternkit.JsFlat, pos int, value, name, shown string) bool {
 	number := false
 	for at := range nameOffsets(f.Code, name) {
 		m := declaredType.FindStringSubmatch(f.Code[at+len(name) : min(len(f.Code), at+len(name)+200)])
@@ -129,7 +135,7 @@ func numberValue(ctx *core.FileContext, f patternkit.JsFlat, value, name, shown 
 		}
 		number = number || numeric
 	}
-	return number || importedNumber(ctx, f, value) || strings.Contains(patternkit.JsCompact(shown), patternkit.JsCompact(value)+".toFixed(") && !jsDecimalType.MatchString(f.Code)
+	return number || importedNumber(ctx, f, pos, value) || strings.Contains(patternkit.JsCompact(shown), patternkit.JsCompact(value)+".toFixed(") && !jsDecimalType.MatchString(f.Code)
 }
 
 // numberType reports a type that is a number, and one that is something else;
@@ -149,61 +155,133 @@ func numberType(written string) (numeric, other bool) {
 
 // importedNumber reports row.total whose row has a type of another module,
 // where total is a number.
-func importedNumber(ctx *core.FileContext, f patternkit.JsFlat, value string) bool {
-	row, property, ok := strings.Cut(strings.ReplaceAll(patternkit.JsCompact(value), "?.", "."), ".")
-	if !ok || strings.Contains(property, ".") {
+func importedNumber(ctx *core.FileContext, f patternkit.JsFlat, pos int, value string) bool {
+	row, property, dotted := strings.Cut(strings.ReplaceAll(patternkit.JsCompact(value), "?.", "."), ".")
+	if strings.Contains(property, ".") {
 		return false
 	}
-	typ := rowType(f, row)
-	if typ == "" {
-		return false
+	statement := f.TopLevelStatement(pos)
+	typ := ""
+	if dotted {
+		typ = rowType(f.Code[statement.Start:statement.End], row)
+	} else {
+		property = row
+		typ = givenProperties(f.Code[statement.Start:pos], row)
 	}
-	for _, imported := range f.ProjectImports() {
-		name, ok := importedAs(imported.Clause, typ)
-		if !ok {
-			continue
+	return typ != "" && numberInModules(ctx, moduleType{file: filepath.ToSlash(ctx.RelPath), flat: f, name: typ}, property)
+}
+
+// moduleType is a name a module imports a type under.
+type moduleType struct {
+	file string
+	flat patternkit.JsFlat
+	name string
+}
+
+// numberInModules looks a type up in the module it is imported from, through
+// those that only export it again.
+func numberInModules(ctx *core.FileContext, start moduleType, property string) bool {
+	seen := map[moduleTypeKey]bool{}
+	queue := []moduleType{start}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, imported := range current.flat.ProjectImports() {
+			name, ok := importedAs(imported.Clause, current.name)
+			if !ok {
+				continue
+			}
+			module, ok := patternkit.ImportedModule(ctx, current.file, imported.Module)
+			if !ok || seen[moduleTypeKey{module.RelPath, name}] {
+				continue
+			}
+			seen[moduleTypeKey{module.RelPath, name}] = true
+			next := moduleType{file: filepath.ToSlash(module.RelPath), flat: patternkit.NewJSFlat(module), name: name}
+			if number, declared := numberProperty(next.flat, name, property); declared {
+				return number
+			}
+			queue = append(queue, next)
 		}
-		module, ok := patternkit.ImportedModule(ctx, filepath.ToSlash(ctx.RelPath), imported.Module)
-		return ok && numberProperty(patternkit.NewJSFlat(module), name, property)
 	}
 	return false
 }
 
-// rowType returns the type every declaration of the name gives it: row: Row, or
-// rows.map((row) => ...) over rows: Row[]. Empty when they differ or none does.
-func rowType(f patternkit.JsFlat, row string) string {
+type moduleTypeKey struct{ file, name string }
+
+// givenProperties returns the type of the parameter whose properties the name
+// is among: ({ total }: CellProps) =>.
+func givenProperties(code, name string) string {
+	found := ""
+	for _, m := range regexp.MustCompile(`\{[^{}:=]*\b`+regexp.QuoteMeta(name)+`\b[^{}:=]*\}\s*:\s*([A-Z][\w$]*)\s*[,)]`).FindAllStringSubmatch(code, -1) {
+		if found != "" && found != m[1] {
+			return ""
+		}
+		found = m[1]
+	}
+	return found
+}
+
+// rowType returns the type every declaration of the name in a statement gives
+// it: row: Row, or an element of rows: Row[]. Empty when they differ or one has
+// no type to be seen.
+func rowType(code, row string) string {
 	found := ""
 	agree := func(typ string) bool {
-		same := found == "" || found == typ
+		same := typ != "" && (found == "" || found == typ)
 		found = typ
 		return same
 	}
-	for at := range nameOffsets(f.Code, row) {
-		if m := declaredType.FindStringSubmatch(f.Code[at+len(row) : min(len(f.Code), at+len(row)+200)]); m != nil {
-			if typ := rowTypeName.FindString(m[1]); typ == "" || typ != m[1] || !agree(typ) {
+	for at := range nameOffsets(code, row) {
+		before, after := code[:at], code[at+len(row):]
+		if m := declaredType.FindStringSubmatch(after[:min(len(after), 200)]); m != nil {
+			if rowTypeName.FindString(m[1]) != m[1] || !agree(m[1]) {
 				return ""
 			}
 			continue
 		}
-		list := rowOfList.FindStringSubmatch(f.Code[max(0, at-120):at])
-		if list == nil {
-			continue
-		}
-		for from := range nameOffsets(f.Code, list[1]) {
-			m := declaredType.FindStringSubmatch(f.Code[from+len(list[1]) : min(len(f.Code), from+len(list[1])+200)])
-			if m == nil {
-				continue
-			}
-			if typ, ok := strings.CutSuffix(m[1], "[]"); !ok || rowTypeName.FindString(typ) != typ || !agree(typ) {
+		list := rowOfList.FindStringSubmatch(before[max(0, at-120):])
+		if list != nil && rowParameter.MatchString(after) {
+			if !agree(listType(code, list[1])) {
 				return ""
 			}
+			continue
+		}
+		if m := rowOfLoop.FindStringSubmatch(after); m != nil && rowDeclared.MatchString(before) {
+			if !agree(listType(code, m[1])) {
+				return ""
+			}
+			continue
+		}
+		if rowDeclared.MatchString(before) || rowArrow.MatchString(after) && !strings.HasSuffix(strings.TrimSpace(before), ".") {
+			return "" // a value whose type is not written
 		}
 	}
 	return found
 }
 
-// importedAs returns the name a type has in its own module.
+// listType returns the type of the elements of a list: rows: Row[], or
+// const [rows, setRows] = useState<Row[]>([]).
+func listType(code, list string) string {
+	quoted := regexp.QuoteMeta(list)
+	found := ""
+	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+quoted+`\s*\??\s*:\s*(?:readonly\s+)?([A-Z][\w$]*)(\[\])?|\[\s*`+quoted+`\b[^\]=]*\]\s*=\s*(?:React\s*\.\s*)?useState\s*<\s*([A-Z][\w$]*)\[\]|\b(?:const|let|var)\s+`+quoted+`\s*=()`).FindAllStringSubmatch(code, -1) {
+		typ := m[3]
+		if m[2] != "" {
+			typ = m[1]
+		}
+		if typ == "" || found != "" && found != typ {
+			return ""
+		}
+		found = typ
+	}
+	return found
+}
+
+// importedAs returns the name a type has in the module it comes from.
 func importedAs(clause, name string) (string, bool) {
+	if strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(clause), "type ")) == "*" {
+		return name, true // export * from
+	}
 	_, clause, ok := strings.Cut(clause, "{")
 	if !ok {
 		return "", false
@@ -221,16 +299,16 @@ func importedAs(clause, name string) (string, bool) {
 }
 
 // numberProperty reports a property of an interface or an object type of the
-// file that is a number.
-func numberProperty(f patternkit.JsFlat, typ, property string) bool {
+// file that is a number; declared is false when the file has no such type.
+func numberProperty(f patternkit.JsFlat, typ, property string) (number, declared bool) {
 	head := regexp.MustCompile(`\b(?:interface\s+` + regexp.QuoteMeta(typ) + `\b[^{};=]*|type\s+` + regexp.QuoteMeta(typ) + `\s*=\s*)\{`).FindStringIndex(f.Code)
 	if head == nil {
-		return false
+		return false, regexp.MustCompile(`\btype\s+` + regexp.QuoteMeta(typ) + `\s*=`).MatchString(f.Code)
 	}
 	open := head[1] - 1
 	end, ok := f.Closing(open)
 	if !ok {
-		return false
+		return false, true
 	}
 	for at := range nameOffsets(f.Code[open:end], property) {
 		if f.EnclosingBrace(open+at) != open {
@@ -238,10 +316,10 @@ func numberProperty(f patternkit.JsFlat, typ, property string) bool {
 		}
 		if m := declaredType.FindStringSubmatch(f.Code[open+at+len(property) : end+1]); m != nil {
 			numeric, _ := numberType(m[1])
-			return numeric
+			return numeric, true
 		}
 	}
-	return false
+	return false, true
 }
 
 // zeroHandled reports a value the function compared with zero, or left on,

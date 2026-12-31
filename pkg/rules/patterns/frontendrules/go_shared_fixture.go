@@ -31,12 +31,11 @@ func (r sharedFixtureRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation 
 }
 
 var (
-	goMutator  = regexp.MustCompile(`^(?:Add|Set|Push|Pop|Append|Insert|Put|Store|Delete|Remove|Enqueue|Dequeue|Register)$`)
+	goMutator  = regexp.MustCompile(`^(?:Add|Set|Push|Pop|Append|Insert|Put|Store|Delete|Remove|Enqueue|Dequeue|Register)(?:[A-Z]\w*)?$`)
 	goRestorer = regexp.MustCompile(`^(?:Reset|Clear|Truncate|Restore)`)
 	goAsserter = regexp.MustCompile(`^(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)$`)
-	// goSetsUp is a function that may put the variable back when its body is not
-	// in this file.
-	goSetsUp = regexp.MustCompile(`(?i)^(?:reset|clear|restore|setup|fresh|clean|init|prepare)`)
+	// goSetsUp is a function or a method that puts things back by its name.
+	goSetsUp = regexp.MustCompile(`(?i)^(?:reset|clear|restore|setup|fresh|clean|init|prepare|begin|start|truncate|wipe|flush)`)
 )
 
 // goFixtures reports a package variable of a test file that one test changes
@@ -147,11 +146,11 @@ func (x goFixture) changerAndReader(tests []*ast.FuncDecl) (changer, reader *ast
 // sees reports an assertion that depends on the part: on it, or on the value
 // as a whole.
 func (u goFixtureUse) sees(part string) bool {
-	return slices.ContainsFunc(u.read, func(read string) bool { return read == "" || part == "" || read == part })
+	return slices.ContainsFunc(u.read, func(read string) bool { return read == "" || part == "" || read == part && read != "[]" })
 }
 
 func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
-	reader := goFixtureReader{goFixture: x, assigned: make(map[string]bool)}
+	reader := goFixtureReader{goFixture: x, assigned: make(map[string]bool), held: make(map[string][]string)}
 	ast.Inspect(test.Body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.DeferStmt:
@@ -161,18 +160,12 @@ func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
 		case *ast.IncDecStmt:
 			reader.change(node.X)
 		case *ast.ExprStmt:
-			if call, ok := node.X.(*ast.CallExpr); ok && x.mutates(call) {
-				reader.changed = append(reader.changed, "")
-			}
+			reader.mutation(node.X)
 		case *ast.IfStmt:
 			reader.condition(node)
 		case *ast.CallExpr:
 			reader.restored = reader.restored || x.restores(node, reader.changed)
-			if x.asserts(node) {
-				for _, argument := range node.Args {
-					reader.read = append(reader.read, x.parts(argument)...)
-				}
-			}
+			reader.assertion(node)
 		}
 		return true
 	})
@@ -183,11 +176,54 @@ func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
 type goFixtureReader struct {
 	goFixture
 	goFixtureUse
-	assigned map[string]bool // the places given a value, as written
+	assigned map[string]bool     // the places given a value, as written
+	held     map[string][]string // the parts a variable of the test was read from
+}
+
+// mutation reads cart.Add(item) whose result is dropped or is an error: the
+// same method of a value, a time or a decimal, gives a new one.
+func (r *goFixtureReader) mutation(expr ast.Expr) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	if part, ok := r.mutates(call); ok {
+		r.changed = append(r.changed, part)
+	}
+}
+
+// assertion reads the arguments of require.Equal(t, 1, cart.Len()).
+func (r *goFixtureReader) assertion(call *ast.CallExpr) {
+	name, ok := r.asserts(call)
+	if !ok || strings.HasPrefix(name, "NotNil") {
+		return
+	}
+	for _, argument := range call.Args {
+		if strings.HasPrefix(name, "NoError") {
+			r.mutation(argument)
+		}
+		r.read = append(r.read, r.readParts(argument)...)
+	}
+}
+
+// readParts returns the parts an expression reads, also through the variables
+// of the test.
+func (r *goFixtureReader) readParts(root ast.Node) []string {
+	parts := r.parts(root)
+	ast.Inspect(root, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			parts = append(parts, r.held[id.Name]...)
+		}
+		return true
+	})
+	return parts
 }
 
 func (r *goFixtureReader) change(target ast.Expr) {
 	part, ok := r.part(target)
+	if isIdent(target, r.name) { // calls++
+		r.changed = append(r.changed, "")
+	}
 	if !ok {
 		return
 	}
@@ -198,11 +234,20 @@ func (r *goFixtureReader) change(target ast.Expr) {
 }
 
 func (r *goFixtureReader) assignment(assign *ast.AssignStmt) {
+	if len(assign.Lhs) == 1 && (isIdent(assign.Lhs[0], "err") || isIdent(assign.Lhs[0], "_")) {
+		r.mutation(assign.Rhs[0])
+	} else if assign.Tok == token.DEFINE {
+		for i, target := range assign.Lhs {
+			if id, ok := target.(*ast.Ident); ok {
+				r.held[id.Name] = r.parts(assign.Rhs[min(i, len(assign.Rhs)-1)])
+			}
+		}
+	}
 	for i, target := range assign.Lhs {
 		switch {
 		case !isIdent(target, r.name):
 			r.change(target)
-		case i < len(assign.Rhs) && appendsTo(assign.Rhs[i], r.name):
+		case assign.Tok != token.ASSIGN || i < len(assign.Rhs) && appendsTo(assign.Rhs[i], r.name):
 			r.changed = append(r.changed, "")
 		default:
 			r.restored = true
@@ -212,55 +257,94 @@ func (r *goFixtureReader) assignment(assign *ast.AssignStmt) {
 
 // condition reads if cart.Len() != 0 { t.Fatal(...) }.
 func (r *goFixtureReader) condition(branch *ast.IfStmt) {
-	if !helpers.ContainsNode(branch.Body, func(call *ast.CallExpr) bool { return goAsserter.MatchString(helpers.CalleeName(call)) }) {
+	if asksForNil(branch.Cond, r.name) || !helpers.ContainsNode(branch.Body, func(call *ast.CallExpr) bool { return goAsserter.MatchString(helpers.CalleeName(call)) }) {
 		return
 	}
 	if branch.Init != nil {
-		r.read = append(r.read, r.parts(branch.Init)...)
+		r.read = append(r.read, r.readParts(branch.Init)...)
 	}
-	r.read = append(r.read, r.parts(branch.Cond)...)
+	r.read = append(r.read, r.readParts(branch.Cond)...)
 }
 
-// asserts reports a call of an assertion package: require.Equal(t, 1, got).
-func (x goFixture) asserts(call *ast.CallExpr) bool {
+// asksForNil reports if cart == nil: it says nothing of what cart holds.
+func asksForNil(cond ast.Expr, name string) bool {
+	binary, ok := cond.(*ast.BinaryExpr)
+	return ok && (isIdent(binary.X, name) && isIdent(binary.Y, "nil") || isIdent(binary.Y, name) && isIdent(binary.X, "nil"))
+}
+
+// asserts returns the function of an assertion package that is called:
+// require.Equal(t, 1, got).
+func (x goFixture) asserts(call *ast.CallExpr) (string, bool) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return "", false
 	}
 	name, ok := selector.X.(*ast.Ident)
-	return ok && x.assertions[name.Name]
+	return selector.Sel.Name, ok && x.assertions[name.Name]
 }
 
-// mutates reports cart.Add(item) as a statement of its own, and clear or
-// delete of a map.
-func (x goFixture) mutates(call *ast.CallExpr) bool {
-	if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "delete" && len(call.Args) == 2 {
-		return isIdent(call.Args[0], x.name)
+// mutates returns the part that cart.Add(item) or delete(prices, key) changes.
+func (x goFixture) mutates(call *ast.CallExpr) (string, bool) {
+	if isIdentCall(call, "delete") && len(call.Args) == 2 {
+		return keyPart(call.Args[1]), isIdent(call.Args[0], x.name)
 	}
 	selector, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && goMutator.MatchString(selector.Sel.Name) && isIdent(selector.X, x.name)
+	if !ok || !goMutator.MatchString(selector.Sel.Name) || !isIdent(selector.X, x.name) {
+		return "", false
+	}
+	if len(call.Args) == 0 {
+		return "", true
+	}
+	return keyPart(call.Args[0]), true
+}
+
+// keyPart is the element under a key: two constant keys that differ are two
+// elements, and what a computed one names is not known.
+func keyPart(key ast.Expr) string {
+	if literal, ok := key.(*ast.BasicLit); ok {
+		return "[" + literal.Value + "]"
+	}
+	return "[]"
 }
 
 // restores reports a call that puts the variable back: its own Reset, a cleanup
-// that names it, delete after a change, a function of the file that assigns it
-// or one of another file named as a set-up.
+// that names it, delete after a change, a set-up by its name, a function of the
+// file that gives it a value, itself or through another, or a function of another
+// file that gets the test and may do the same.
 func (x goFixture) restores(call *ast.CallExpr, changed []string) bool {
 	switch callee := call.Fun.(type) {
 	case *ast.Ident:
-		if fn, ok := x.functions[callee.Name]; ok {
-			return helpers.ContainsNode(fn.Body, func(assign *ast.AssignStmt) bool {
-				return assign.Tok == token.ASSIGN && slices.ContainsFunc(assign.Lhs, func(target ast.Expr) bool {
-					_, ok := x.part(target)
-					return ok || isIdent(target, x.name)
-				})
-			}) || helpers.ContainsNode(fn.Body, func(inner *ast.CallExpr) bool { return x.clears(inner) })
+		if goSetsUp.MatchString(callee.Name) || x.clears(call) || callee.Name == "delete" && len(changed) > 0 && len(call.Args) == 2 && isIdent(call.Args[0], x.name) {
+			return true
 		}
-		return goSetsUp.MatchString(callee.Name) || x.clears(call) ||
-			callee.Name == "delete" && len(changed) > 0 && len(call.Args) == 2 && isIdent(call.Args[0], x.name)
+		if fn, ok := x.functions[callee.Name]; ok {
+			return x.setsUp(fn, make(map[string]bool))
+		}
+		return slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return isIdent(argument, "t") })
 	case *ast.SelectorExpr:
-		return x.clears(call) || callee.Sel.Name == "Cleanup" && slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return namesIdent(argument, x.name) })
+		return x.clears(call) || goSetsUp.MatchString(callee.Sel.Name) ||
+			callee.Sel.Name == "Cleanup" && slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return namesIdent(argument, x.name) })
 	}
 	return false
+}
+
+// setsUp reports a function of the file that gives the variable a value.
+func (x goFixture) setsUp(fn *ast.FuncDecl, seen map[string]bool) bool {
+	if seen[fn.Name.Name] {
+		return false
+	}
+	seen[fn.Name.Name] = true
+	return helpers.ContainsNode(fn.Body, func(assign *ast.AssignStmt) bool {
+		return assign.Tok == token.ASSIGN && slices.ContainsFunc(assign.Lhs, func(target ast.Expr) bool {
+			_, ok := x.part(target)
+			return ok || isIdent(target, x.name)
+		})
+	}) || helpers.ContainsNode(fn.Body, func(call *ast.CallExpr) bool {
+		if callee, ok := call.Fun.(*ast.Ident); ok && x.functions[callee.Name] != nil {
+			return x.setsUp(x.functions[callee.Name], seen)
+		}
+		return x.clears(call)
+	})
 }
 
 func (x goFixture) clears(call *ast.CallExpr) bool {
@@ -284,10 +368,7 @@ func (x goFixture) part(expr ast.Expr) (string, bool) {
 		case *ast.SelectorExpr:
 			part, expr = "."+node.Sel.Name, node.X
 		case *ast.IndexExpr:
-			part, expr = "[]", node.X
-			if key, ok := node.Index.(*ast.BasicLit); ok {
-				part = "[" + key.Value + "]"
-			}
+			part, expr = keyPart(node.Index), node.X
 		case *ast.Ident:
 			return part, node.Name == x.name && part != ""
 		default:
@@ -296,21 +377,33 @@ func (x goFixture) part(expr ast.Expr) (string, bool) {
 	}
 }
 
-// parts returns the parts of the variable an expression reads; a call of its
-// method reads the whole.
+// parts returns the parts of the variable an expression reads. A method reads
+// the whole, cart.Len(), or the element it is given the key of: cache.Get("a").
 func (x goFixture) parts(root ast.Node) []string {
 	var parts []string
 	ast.Inspect(root, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.CallExpr:
-			if selector, ok := node.Fun.(*ast.SelectorExpr); ok && isIdent(selector.X, x.name) {
-				parts = append(parts, "")
+			selector, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok || !isIdent(selector.X, x.name) {
+				return true
 			}
+			if len(node.Args) == 0 {
+				parts = append(parts, "")
+				return false
+			}
+			parts = append(parts, keyPart(node.Args[0]))
+			for _, argument := range node.Args {
+				parts = append(parts, x.parts(argument)...)
+			}
+			return false
 		case *ast.SelectorExpr:
 			if part, ok := x.part(node); ok {
 				parts = append(parts, part)
-				return false
+			} else {
+				parts = append(parts, x.parts(node.X)...) // got.cart is a field of another value
 			}
+			return false
 		case *ast.IndexExpr:
 			if part, ok := x.part(node); ok {
 				parts = append(parts, part)

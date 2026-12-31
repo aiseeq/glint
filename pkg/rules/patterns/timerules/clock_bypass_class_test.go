@@ -39,6 +39,9 @@ func TestClockBypass_ClassTakesItsClock(t *testing.T) {
 		"  record(turn) { const start = Date.now(); run(turn); this.took = Date.now() - start }",
 		"  record(turn) { const start = Date.now(); run(turn); log(performance.now() - start) }",
 		"  record(turn) { turn.at = this.now ? this.now() : new Date() }",
+		"  async record(job) { const start = new Date().getTime(); await job(); log(new Date().getTime() - start) }",
+		"  async record() { const deadline = Date.now() + 5000; while (Date.now() < deadline) { await poll() } }",
+		"  open() { this.opened = Date.now() }  close() { log(Date.now() - this.opened) }",
 		"  created = new Date()",
 		"  static systemClock = () => new Date()",
 		"}\nclass Other {\n  record(turn) { turn.at = new Date() }",
@@ -49,4 +52,22 @@ func TestClockBypass_ClassTakesItsClock(t *testing.T) {
 	assert.Empty(t, classClockFindings(t, "src/store.test.ts", head, record))
 	assert.Empty(t, patterntest.LinesOf(t, NewClockBypassRule(), "src/store.ts", "class Store {\n  constructor(private now: Date) {}\n"+record+"\n}\n"), "a moment is not a clock")
 	assert.Empty(t, patterntest.LinesOf(t, NewClockBypassRule(), "src/store.ts", "class Store {\n  constructor(private db: Db) {}\n"+record+"\n}\n"))
+}
+
+func TestClockBypass_ClassKeepsClockElsewhere(t *testing.T) {
+	for _, class := range []string{
+		"class Store {\n  constructor(now) { this._now = now }\n  touch(s) { s.at = this._now() }",
+		"class Store {\n  #now\n  constructor(now) { this.#now = now } touch(s) { s.at = this.#now() }",
+		"class Store {\n  constructor(private deps: { now: () => Date }) {}\n  touch(s) { s.at = this.deps.now() }",
+		"class Store {\n  constructor(deps) { this.clock = deps.clock }\n  touch(s) { s.at = this.clock.now() }",
+	} {
+		assert.Equal(t, []string{"src/store.ts:4"}, patterntest.LinesOf(t, NewClockBypassRule(), "src/store.ts", class+"\n  record(turn) { turn.at = new Date() }\n}\n"), class)
+	}
+	for _, class := range []string{
+		"class Scene {\n  constructor(private clock: THREE.Clock) {}\n  tick() { this.move(this.clock.getDelta()) }",
+		"class Header {\n  constructor(private clock: HTMLElement) {}\n  hide() { this.clock.remove() }",
+		"class Store {\n  constructor(db) { this.now = () => new Date() }\n  touch(s) { s.at = this.now() }",
+	} {
+		assert.Empty(t, patterntest.LinesOf(t, NewClockBypassRule(), "src/store.ts", class+"\n  record(turn) { turn.at = new Date() }\n}\n"), class)
+	}
 }

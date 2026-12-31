@@ -87,7 +87,7 @@ func TestFalsyFallbackHidesZero_MissingOnly(t *testing.T) {
 func importedTypeFindings(t *testing.T, types, code string) []string {
 	t.Helper()
 	root := t.TempDir()
-	patterntest.WriteFiles(t, root, map[string]string{"package.json": "{}", "src/types.ts": types, "src/table.tsx": code})
+	patterntest.WriteFiles(t, root, map[string]string{"package.json": "{}", "src/kit/index.ts": "export * from '../types'\n", "src/kit/named.ts": "export type { Row as Line } from '../types'\n", "src/types.ts": types, "src/table.tsx": code})
 	ctx, err := core.NewFileContextChecked(filepath.Join(root, "src/table.tsx"), root, []byte(code), core.DefaultConfig())
 	require.NoError(t, err)
 	return patterntest.FoundLines(namedRule(t, "falsy-fallback-hides-zero").AnalyzeFile(ctx))
@@ -101,6 +101,11 @@ func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
 		"import type { Other, Row as Line } from './types'\nconst show = (row: Line) => row.spent || '—'\n",
 		"import { type Row } from '@/types'\nconst show = ({ row }: { row: Row }) => (row.total ? row.total.toLocaleString() : '—')\n",
 		"import { Row } from './types'\nconst show = (rows: Row[]) => rows.map((row) => row.total || '—')\n",
+		"import { Row } from './kit'\nconst show = (row: Row) => row.total || '—'\n",
+		"import { Line } from './kit/named'\nconst show = (row: Line) => row.total || '—'\n",
+		"import { Row } from './types'\nfunction Table() { const [rows, setRows] = useState<Row[]>([]); return rows.map((row) => row.total || '—') }\n",
+		"import { Row } from './types'\nfunction print(rows: Row[]) { for (const row of rows) { log(row.total || '—') } }\n",
+		"import { Row } from './types'\nconst Cell = ({ total }: Row) => <td>{total || '—'}</td>\n",
 	} {
 		assert.Equal(t, []string{"src/table.tsx:2"}, importedTypeFindings(t, types, code), code)
 	}
@@ -110,6 +115,8 @@ func TestFalsyFallbackHidesZero_ImportedType(t *testing.T) {
 		"import { Row } from './types'\nconst show = (row: Row) => row.name || '—'\n",
 		"import { Row } from './types'\nconst show = (row: Row) => row.size || '—'\n",
 		"import { Row } from './types'\nconst show = (row: Row) => row.total ?? '—'\n",
+		"import { Row } from './types'\nexport const Line = ({ row }: { row: Row }) => <td>{row.total.toFixed(2)}</td>\nexport function Invoices() {\n  const { data: invoices } = useInvoices()\n  return invoices.map((row) => <td>{row.total || '—'}</td>)\n}\n",
+		"import { Row } from './types'\nfunction Table(rows: Row[]) { const row = useRow(); return row.total || '—' }\n",
 		"import { Row } from './absent'\nconst show = (row: Row) => row.total || '—'\n",
 		"import { Row } from 'table-kit'\nconst show = (row: Row) => row.total || '—'\n",
 		"import { Row } from './types'\nconst show = (row: Row, other) => other.total || '—'\n",

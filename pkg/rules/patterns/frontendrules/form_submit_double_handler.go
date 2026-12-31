@@ -192,43 +192,81 @@ func preventsDefault(f patternkit.JsFlat, brace int, action handlerAction) bool 
 		return true
 	}
 	for _, other := range handlerActions(f, brace) { // stop(e); save()
-		if definition, _ := functionText(f, other.name); other.event && strings.Contains(definition, "preventDefault") {
+		if definition, _ := functionTextAt(f, other.name, brace); other.event && strings.Contains(definition, "preventDefault") {
 			return true
 		}
 	}
-	definition, known := functionText(f, action.name)
+	definition, known := functionTextAt(f, action.name, brace)
 	return strings.Contains(definition, "preventDefault") || !known && action.event
 }
 
-// functionText returns the code of a function functionSpan finds.
+// functionText returns the code of the first function of that name in the file.
 func functionText(f patternkit.JsFlat, name string) (string, bool) {
-	span, ok := functionSpan(f, name)
+	return functionTextAt(f, name, -1)
+}
+
+// functionTextAt returns the code of the function a name stands for at pos.
+func functionTextAt(f patternkit.JsFlat, name string, pos int) (string, bool) {
+	span, ok := functionSpanAt(f, name, pos)
 	return f.Code[span.Start:span.End], ok
 }
 
-// functionSpan returns the code of a function of the file; false when the name
-// is not defined here as one: a property, or what a call gives, useSave().
 func functionSpan(f patternkit.JsFlat, name string) (patternkit.JsSpanRange, bool) {
-	for at := range nameOffsets(f.Code, name) {
-		open := strings.IndexByte(f.Code[at:], '(')
-		if open < 0 || !strings.HasSuffix(strings.TrimRight(f.Code[max(0, at-20):at], " \t\r\n"), "function") {
-			continue
-		}
-		if body, ok := jsParametersBody(f, at+open); ok {
-			return body, true
-		}
+	return functionSpanAt(f, name, -1)
+}
+
+// functionSpanAt returns the code of the function a name stands for at pos;
+// false when the name is not defined here as one: a property, or what a call
+// gives, useSave(). A negative pos takes the first function of that name.
+func functionSpanAt(f patternkit.JsFlat, name string, pos int) (patternkit.JsSpanRange, bool) {
+	at, function := functionDeclaration(f, name, pos)
+	if at < 0 {
 		return patternkit.JsSpanRange{}, false
 	}
-	for at := range variableOffsets(f.Code, name) {
-		start, ok := jsAssignedValue(f.Code, at+len(name))
-		if !ok {
-			continue
-		}
-		span := patternkit.JsSpanRange{Start: start, End: f.ExpressionEnd(start, len(f.Code))}
-		value := f.Code[span.Start:span.End]
-		return span, strings.Contains(value, "=>") || strings.Contains(value, "function")
+	if function {
+		return jsParametersBody(f, at+strings.IndexByte(f.Code[at:], '('))
 	}
-	return patternkit.JsSpanRange{}, false
+	start, ok := jsAssignedValue(f.Code, at+len(name))
+	if !ok {
+		return patternkit.JsSpanRange{}, false
+	}
+	span := patternkit.JsSpanRange{Start: start, End: f.ExpressionEnd(start, len(f.Code))}
+	value := f.Code[span.Start:span.End]
+	return span, strings.Contains(value, "=>") || strings.Contains(value, "function")
+}
+
+// functionDeclaration returns where the name that is seen at pos is declared:
+// as a function, or as a variable with a value. Of several the innermost block
+// wins; -1 when there is none.
+func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, function bool) {
+	at, block := -1, -2
+	consider := func(place int, isFunction bool) bool {
+		if pos < 0 {
+			at, function = place, isFunction
+			return false
+		}
+		brace := f.EnclosingBrace(place)
+		if brace >= 0 {
+			if end, ok := f.Closing(brace); !ok || brace > pos || end < pos {
+				return true // of another function
+			}
+		}
+		if brace > block {
+			at, function, block = place, isFunction, brace
+		}
+		return true
+	}
+	for place := range nameOffsets(f.Code, name) {
+		if strings.IndexByte(f.Code[place:], '(') >= 0 && strings.HasSuffix(strings.TrimRight(f.Code[max(0, place-20):place], " \t\r\n"), "function") && !consider(place, true) {
+			return at, function
+		}
+	}
+	for place := range variableOffsets(f.Code, name) {
+		if _, ok := jsAssignedValue(f.Code, place+len(name)); ok && !consider(place, false) {
+			return at, function
+		}
+	}
+	return at, function
 }
 
 // jsAssignedValue returns where the value of a declaration starts, past the

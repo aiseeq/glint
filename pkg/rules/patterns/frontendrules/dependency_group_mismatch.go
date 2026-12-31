@@ -115,8 +115,8 @@ func (r *DependencyGroupMismatchRule) RequiresAdditionalFile(file string) bool {
 var (
 	// testTool is a package that does nothing outside a test run.
 	// @playwright/test is not one: servers take a browser from it.
-	testTool = regexp.MustCompile(`^(?:vitest|jest|mocha|ava|jasmine|cypress|supertest|nyc|c8|ts-jest|babel-jest|@vitest/.+|@jest/.+|@testing-library/.+)$`)
-	// testProject is a package made of tests.
+	testTool = regexp.MustCompile(`^(?:vitest|jest|mocha|ava|jasmine|cypress|supertest|sinon|nock|chai|nyc|c8|ts-jest|babel-jest|@vitest/.+|@jest/.+|@testing-library/.+)$`)
+	// testProject is a package made of tests, by its name or its directory.
 	testProject      = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:e2e|tests?|testing|qa|spec)(?:[^a-z]|$)`)
 	jsonDependencies = regexp.MustCompile(`"dependencies"\s*:\s*\{([^{}]*)\}`)
 	jsonKey          = regexp.MustCompile(`"([^"]+)"\s*:`)
@@ -125,7 +125,7 @@ var (
 // testTools reports the test runners a manifest lists in dependencies.
 func (r *DependencyGroupMismatchRule) testTools(ctx *core.FileContext) []*core.Violation {
 	var manifest npmManifest
-	if ctx.IsTestFile() || json.Unmarshal(ctx.Content, &manifest) != nil || !manifest.runsFromNodeModules() || testProject.MatchString(manifest.Name) {
+	if ctx.IsTestFile() || json.Unmarshal(ctx.Content, &manifest) != nil || !manifest.runsFromNodeModules() || testProject.MatchString(manifest.Name) || testProject.MatchString(path.Dir(filepath.ToSlash(ctx.RelPath))) {
 		return nil
 	}
 	text := string(ctx.Content)

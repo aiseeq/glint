@@ -103,6 +103,8 @@ func TestFormSubmitDoubleHandler_NoNativeSubmit(t *testing.T) {
 		`<form method="post" onSubmit={() => track('search')}>`,
 		`<form {...form.props} onSubmit={() => track('search')}>`,
 		`<form onSubmit={() => setBusy(true)}>`,
+		`<form onSubmit={(...args) => save(...args)}>`,
+		`<form onSubmit={(e) => { e.returnValue = false; save(values) }}>`,
 		`<Form onSubmit={() => save(values)}>`,
 	} {
 		assert.Empty(t, nativeSubmitFindings(t, "", form), form)
@@ -117,4 +119,13 @@ func TestFormSubmitDoubleHandler_NoNativeSubmit(t *testing.T) {
 	} {
 		assert.Empty(t, nativeSubmitFindings(t, before, `<form onSubmit={send}>`), before)
 	}
+}
+
+// Two components of a file have a handler of the same name, each its own.
+func TestFormSubmitDoubleHandler_HandlerOfItsComponent(t *testing.T) {
+	remove := "function Remove({ id }: Props) {\n  const submit = async () => { await api.remove(id) }\n  return <Button onClick={submit}>Remove</Button>\n}\n"
+	edit := "function Edit({ id }: Props) {\n  const submit = async (e: React.FormEvent) => { e.preventDefault(); await api.update(id) }\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n"
+	careless := "function Create({ id }: Props) {\n  const submit = async () => { await api.create(id) }\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n"
+	assert.Empty(t, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Editor.tsx", remove+edit))
+	assert.Equal(t, []string{"src/Editor.tsx:7"}, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Editor.tsx", edit+careless))
 }

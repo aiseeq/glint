@@ -44,3 +44,18 @@ func TestCORSOriginCallbackThrows_Refusal(t *testing.T) {
 	}
 	assert.Empty(t, patterntest.LinesOf(t, rule, "src/server.test.ts", "const o = (origin, cb) => cb(new Error('no'))\n"))
 }
+
+// @fastify/cors takes false for a refusal; undefined is an invalid option, and a
+// request without an Origin header gets a 500.
+func TestCORSOriginCallbackThrows_MissingOrigin(t *testing.T) {
+	setup := func(module, answer string) string {
+		return "import cors from '" + module + "'\nawait app.register(cors, { origin: (origin, cb) => cb(null, " + answer + ") })\n"
+	}
+	for _, answer := range []string{"origin && allowed.has(origin)", "list.find((item) => item === origin)"} {
+		assert.Equal(t, []string{"src/app.ts:2"}, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("@fastify/cors", answer)), answer)
+		assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("cors", answer)), "cors takes any falsy value")
+	}
+	for _, answer := range []string{"allowed.has(origin)", "origin === undefined || allowed.has(origin)", "!!origin && allowed.has(origin)", "Boolean(origin && allowed.has(origin))", "list.find((item) => item === origin) ?? false", "origin && allowed.has(origin) || false"} {
+		assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("@fastify/cors", answer)), answer)
+	}
+}

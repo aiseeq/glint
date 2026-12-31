@@ -111,6 +111,8 @@ func TestDependencyGroupMismatch_TestToolInDependencies(t *testing.T) {
 	} {
 		assert.Empty(t, groupFindings(t, "src/server.ts", other, "", "package.json"), other)
 	}
+	assert.Empty(t, groupFindings(t, "e2e/run.ts", manifest, "", "e2e/package.json"), "a package of tests")
+	assert.Equal(t, []string{"api/package.json:1"}, groupFindings(t, "api/server.ts", `{ "dependencies": { "express": "5", "sinon": "1" } }`, "", "api/package.json"))
 	assert.Empty(t, groupFindings(t, "tests/fixtures/app/server.ts", manifest, "", "tests/fixtures/app/package.json"))
 }
 
