@@ -221,6 +221,47 @@ func TestErrorWrapBranchesWithoutForeignError(t *testing.T) {
 `}), "branches leave the loop body")
 }
 
+// The check itself tells the branches apart, or a deferred call adds the
+// context to the error of either.
+func TestErrorWrapBranchesHandledPastTheFork(t *testing.T) {
+	const fork = `
+	if a {
+		err = os.Remove(path)
+	} else {
+		err = own(path)
+	}
+	if err != nil {
+`
+	for name, body := range map[string]string{
+		"check by the same condition": `func run(path string, a bool) error {
+	var err error` + fork + `		if a {
+			return fmt.Errorf("remove: %w", err)
+		}
+		return err
+	}
+	return nil
+}`,
+		"deferred closure": `func run(path string, a bool) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("run: %w", err)
+		}
+	}()` + fork + `		return err
+	}
+	return nil
+}`,
+		"deferred call by pointer": `func annotate(err *error) { *err = fmt.Errorf("run: %w", *err) }
+
+func run(path string, a bool) (err error) {
+	defer annotate(&err)` + fork + `		return err
+	}
+	return nil
+}`,
+	} {
+		assert.Empty(t, errorWrapFindings(t, map[string]string{"app/app.go": errorWrapBranchesPrelude + body + "\n"}), name)
+	}
+}
+
 // The branches add to what the last assignment above the check tells and take
 // nothing from it.
 func TestErrorWrapBranchesKeepEarlierSource(t *testing.T) {

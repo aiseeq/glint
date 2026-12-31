@@ -4,7 +4,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -19,13 +21,15 @@ import (
 //	if err != nil {
 //
 // Only an error certain to reach the check counts: the branch sets it in its
-// own statement list, and what follows there neither names it nor leaves.
-func branchErrorCalls(info *types.Info, ifStmt *ast.IfStmt, before []ast.Stmt, errName string) []*ast.CallExpr {
+// own statement list, and what follows there neither names it nor leaves. A
+// check that returns in several places may tell the branches apart, and a
+// deferred call that names the error may add the context: neither is judged.
+func branchErrorCalls(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, before []ast.Stmt, errName string) []*ast.CallExpr {
 	if info == nil || ifStmt.Init != nil || len(before) == 0 {
 		return nil
 	}
 	checked := errVarObject(info, ifStmt, errName)
-	if checked == nil {
+	if checked == nil || returnsUnderCondition(ifStmt.Body) || deferNames(info, fn, checked) {
 		return nil
 	}
 	var calls []*ast.CallExpr
@@ -110,4 +114,19 @@ func namesOrLeaves(info *types.Info, stmt ast.Stmt, v types.Object) bool {
 		return !found
 	})
 	return found
+}
+
+// returnsUnderCondition reports a return nested in a statement of the block.
+func returnsUnderCondition(block *ast.BlockStmt) bool {
+	return slices.ContainsFunc(block.List, func(stmt ast.Stmt) bool {
+		_, direct := stmt.(*ast.ReturnStmt)
+		return !direct && helpers.ContainsNode[*ast.ReturnStmt](stmt, func(*ast.ReturnStmt) bool { return true })
+	})
+}
+
+// deferNames reports a deferred call that names the variable.
+func deferNames(info *types.Info, fn *ast.FuncDecl, v types.Object) bool {
+	return helpers.ContainsNode(fn.Body, func(deferred *ast.DeferStmt) bool {
+		return helpers.ContainsNode(deferred, func(ident *ast.Ident) bool { return info.ObjectOf(ident) == v })
+	})
 }
