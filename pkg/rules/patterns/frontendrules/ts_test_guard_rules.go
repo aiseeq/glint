@@ -80,7 +80,7 @@ func (r *ForcedClickPastDisabledRule) AnalyzeFile(ctx *core.FileContext) []*core
 		control := patternkit.JsCompact(f.Text[patternkit.JsReceiverStart(f.Code, m[0]):m[0]])
 		disabled := false
 		for _, s := range states {
-			if s.pos < m[0] && s.control == control && sameTest(f, s.pos, m[0]) {
+			if s.pos < m[0] && s.control == control && f.SameFunction(s.pos, m[0]) {
 				disabled = s.disabled && !jsStateChange.MatchString(f.Code[s.pos:m[0]])
 			}
 		}
@@ -91,13 +91,6 @@ func (r *ForcedClickPastDisabledRule) AnalyzeFile(ctx *core.FileContext) []*core
 		}
 	}
 	return violations
-}
-
-// sameTest reports two places of one function.
-func sameTest(f patternkit.JsFlat, first, second int) bool {
-	a, okA := f.EnclosingFunction(first)
-	b, okB := f.EnclosingFunction(second)
-	return okA && okB && a.Brace == b.Brace
 }
 
 // SubsumedNegativeAssertRule detects two checks that a text does not hold a
@@ -161,20 +154,34 @@ func (r *SubsumedNegativeAssertRule) AnalyzeFile(ctx *core.FileContext) []*core.
 	case frontendTestFile(ctx) && strings.Contains(string(ctx.Content), "toContain"):
 		asserts, assigned = jsNegativeAsserts(patternkit.NewJSFlat(ctx))
 	}
+	type subject struct {
+		block any
+		text  string
+	}
+	of := make(map[subject][]negativeAssert)
+	for _, a := range asserts {
+		key := subject{a.block, a.text}
+		of[key] = append(of[key], a)
+	}
 	var violations []*core.Violation
-	for i, long := range asserts {
-		for j, short := range asserts {
-			if i == j || long.block != short.block || long.text != short.text || !strings.Contains(long.absent, short.absent) ||
-				long.absent == short.absent || long.anyCase && !short.anyCase || assigned(long.text, min(long.pos, short.pos), max(long.pos, short.pos)) {
-				continue
-			}
-			violations = patternkit.JsReport(violations, r.BaseRule, ctx, long.line,
-				"A text without "+quoted(short.absent)+" cannot hold "+quoted(long.absent)+" — this check never decides anything",
-				"Remove it, or check for what the shorter string does not cover")
-			break
+	for _, long := range asserts {
+		same := of[subject{long.block, long.text}]
+		i := slices.IndexFunc(same, func(short negativeAssert) bool {
+			return long.subsumedBy(short) && !assigned(long.text, min(long.pos, short.pos), max(long.pos, short.pos))
+		})
+		if i < 0 {
+			continue
 		}
+		violations = patternkit.JsReport(violations, r.BaseRule, ctx, long.line,
+			"A text without "+quoted(same[i].absent)+" cannot hold "+quoted(long.absent)+" — this check never decides anything",
+			"Remove it, or check for what the shorter string does not cover")
 	}
 	return violations
+}
+
+// subsumedBy reports a check that cannot fail where the other one holds.
+func (a negativeAssert) subsumedBy(short negativeAssert) bool {
+	return a.absent != short.absent && strings.Contains(a.absent, short.absent) && (short.anyCase || !a.anyCase)
 }
 
 func quoted(text string) string { return "\"" + text + "\"" }
@@ -206,7 +213,7 @@ func jsNegativeAsserts(f patternkit.JsFlat) ([]negativeAssert, func(string, int,
 		})
 	}
 	return asserts, func(text string, from, to int) bool {
-		if patternkit.JsIdentifier.MatchString(text) && declaresVariable(f.Code[:from], text) && !jsLocator.MatchString(f.Code[from:min(len(f.Code), from+40)]) {
+		if patternkit.JsIdentifier.MatchString(text) && declaresVariable(f.Code[:from], text) && !jsLocator.MatchString(f.Code[from:]) {
 			return regexp.MustCompile(`(?:^|[^\w$.])` + text + `\s*\+?=[^=>]`).MatchString(f.Code[from:to])
 		}
 		return !onlyExpects(f, from, to)
@@ -269,37 +276,16 @@ func jsHoldsText(f patternkit.JsFlat, start, end, before int) bool {
 
 // jsMakesText reports an expression that is a string by its last step.
 func jsMakesText(f patternkit.JsFlat, start, end int) bool {
-	for end > start && strings.ContainsRune(" \t\r\n;", rune(f.Code[end-1])) {
-		end--
-	}
-	for start < end && strings.ContainsRune(" \t\r\n", rune(f.Code[start])) {
-		start++
-	}
-	if rest, ok := strings.CutPrefix(f.Code[start:end], "await "); ok {
-		start = end - len(rest)
-	}
-	depth, open := 0, -1
-	for i := start; i < end; i++ {
-		switch f.Code[i] {
-		case '(', '[', '{':
-			if depth == 0 {
-				open = i
-			}
-			depth++
-		case ')', ']', '}':
-			depth--
-		case '+': // a sum with a text in it is a text
-			if depth == 0 && i > start && f.Code[i-1] != '+' && i+1 < end && f.Code[i+1] != '+' {
-				return jsMakesText(f, start, i) || jsMakesText(f, i+1, end) || jsTextTerm.MatchString(strings.TrimSpace(f.Code[start:i]))
-			}
-		}
-	}
+	start, end = jsTrimmed(f.Code, start, end)
 	if start == end {
 		return false
 	}
-	switch f.Text[start] {
-	case '\'', '"', '`':
-		if strings.IndexByte(f.Text[start+1:end], f.Text[start]) == end-start-2 {
+	open, plus := lastBracket(f.Code, start, end)
+	if plus >= 0 { // a sum with a text in it is a text
+		return jsMakesText(f, start, plus) || jsMakesText(f, plus+1, end) || jsTextTerm.MatchString(strings.TrimSpace(f.Code[start:plus]))
+	}
+	if quote := f.Text[start]; quote == '\'' || quote == '"' || quote == '`' {
+		if strings.IndexByte(f.Text[start+1:end], quote) == end-start-2 {
 			return true
 		}
 	}
@@ -315,9 +301,36 @@ func jsMakesText(f patternkit.JsFlat, start, end int) bool {
 	return jsTextCall.MatchString(f.Code[start:open])
 }
 
+// jsTrimmed narrows a span to its expression, without spaces and await.
+func jsTrimmed(code string, start, end int) (int, int) {
+	const blank = " \t\r\n"
+	end = start + len(strings.TrimRight(code[start:end], blank+";"))
+	start = end - len(strings.TrimLeft(code[start:end], blank))
+	return end - len(strings.TrimPrefix(code[start:end], "await ")), end
+}
+
+// lastBracket returns the last bracket an expression opens outside any other,
+// and its first plus sign there; -1 for none.
+func lastBracket(code string, start, end int) (open, plus int) {
+	depth, open, plus := 0, -1, -1
+	for i := start; i < end; i++ {
+		switch c := code[i]; {
+		case strings.IndexByte("([{", c) >= 0:
+			if depth == 0 {
+				open = i
+			}
+			depth++
+		case strings.IndexByte(")]}", c) >= 0:
+			depth--
+		case c == '+' && depth == 0 && plus < 0 && i > start && code[i-1] != '+' && i+1 < end && code[i+1] != '+':
+			plus = i
+		}
+	}
+	return open, plus
+}
+
 func goNegativeAsserts(ctx *core.FileContext) ([]negativeAssert, func(string, int, int) bool) {
 	var asserts []negativeAssert
-	texts := make(map[*ast.FuncDecl]map[string]bool) // false: also the name of something else
 	assignments := make(map[string][]int)
 	var others []int // statements that are no assertions
 	for _, decl := range ctx.GoAST.Decls {
@@ -325,26 +338,7 @@ func goNegativeAsserts(ctx *core.FileContext) ([]negativeAssert, func(string, in
 		if !ok || fn.Body == nil {
 			continue
 		}
-		texts[fn] = make(map[string]bool)
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			assign, ok := node.(*ast.AssignStmt)
-			if !ok {
-				return true
-			}
-			for i, left := range assign.Lhs {
-				name := types.ExprString(left)
-				if assign.Tok != token.DEFINE {
-					assignments[name] = append(assignments[name], int(assign.Pos()))
-				}
-				made := len(assign.Lhs) == len(assign.Rhs) && goMakesText(assign.Rhs[i])
-				if other, known := texts[fn][name]; made && !known {
-					texts[fn][name] = true
-				} else if !made && assign.Tok == token.DEFINE && (other || !known) {
-					texts[fn][name] = false
-				}
-			}
-			return true
-		})
+		texts := goTextNames(fn.Body, assignments)
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			block, ok := node.(*ast.BlockStmt)
 			if !ok {
@@ -359,7 +353,7 @@ func goNegativeAsserts(ctx *core.FileContext) ([]negativeAssert, func(string, in
 					continue
 				}
 				text, absent, ok := goNotContains(expr.X)
-				if !ok || !goMakesText(text) && !texts[fn][types.ExprString(text)] {
+				if !ok || !goMakesText(text) && !texts[types.ExprString(text)] {
 					continue
 				}
 				asserts = append(asserts, negativeAssert{pos: int(expr.Pos()), block: block, text: types.ExprString(text), absent: absent, line: ctx.LineFor(expr)})
@@ -374,6 +368,32 @@ func goNegativeAsserts(ctx *core.FileContext) ([]negativeAssert, func(string, in
 		}
 		return slices.ContainsFunc(changes, func(pos int) bool { return from < pos && pos < to })
 	}
+}
+
+// goTextNames returns the variables of a function that hold a text and nothing
+// else, and adds to assignments where each name is given another value.
+func goTextNames(body *ast.BlockStmt, assignments map[string][]int) map[string]bool {
+	texts := make(map[string]bool) // false: also the name of something else
+	ast.Inspect(body, func(node ast.Node) bool {
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for i, left := range assign.Lhs {
+			name := types.ExprString(left)
+			if assign.Tok != token.DEFINE {
+				assignments[name] = append(assignments[name], int(assign.Pos()))
+			}
+			made := len(assign.Lhs) == len(assign.Rhs) && goMakesText(assign.Rhs[i])
+			if _, known := texts[name]; made && !known {
+				texts[name] = true
+			} else if !made && assign.Tok == token.DEFINE {
+				texts[name] = false
+			}
+		}
+		return true
+	})
+	return texts
 }
 
 // goAssertion reports a call of testify.

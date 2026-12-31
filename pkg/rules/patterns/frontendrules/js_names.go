@@ -29,12 +29,15 @@ func nameOffsets(code, name string) iter.Seq[int] {
 	}
 }
 
+// declaringWord is room for const, let or var and the space before a name.
+const declaringWord = 40
+
 // variableOffsets yields where const, let or var declares the name.
 func variableOffsets(code, name string) iter.Seq[int] {
 	return func(yield func(int) bool) {
 		for at := range nameOffsets(code, name) {
-			before := strings.TrimRight(code[max(0, at-40):at], " \t\r\n")
-			if len(before) == min(40, at) {
+			before := strings.TrimRight(code[max(0, at-declaringWord):at], " \t\r\n")
+			if len(before) == min(declaringWord, at) {
 				continue
 			}
 			word := before[strings.LastIndexFunc(before, func(c rune) bool { return c < 'a' || c > 'z' })+1:]

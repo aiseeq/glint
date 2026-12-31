@@ -110,43 +110,13 @@ func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.
 // markNotNull records the columns a condition keeps NULL out of: its AND
 // terms that are IS NOT NULL or a comparison NULL never passes.
 func markNotNull(qual *pgquery.Node, sources []targetSource) {
-	if qual == nil {
+	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
+		for _, arg := range boolExpr.GetArgs() {
+			markNotNull(arg, sources)
+		}
 		return
 	}
-	var operands []*pgquery.Node
-	if boolExpr := qual.GetBoolExpr(); boolExpr != nil {
-		switch boolExpr.GetBoolop() {
-		case pgquery.BoolExprType_AND_EXPR:
-			for _, arg := range boolExpr.GetArgs() {
-				markNotNull(arg, sources)
-			}
-		case pgquery.BoolExprType_NOT_EXPR: // NOT (at IS NULL)
-			if test := boolExpr.GetArgs()[0].GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
-				operands = append(operands, test.GetArg())
-			}
-		}
-	}
-	if test := qual.GetNullTest(); test != nil && test.GetNulltesttype() == pgquery.NullTestType_IS_NOT_NULL {
-		operands = append(operands, test.GetArg())
-	}
-	if expr := qual.GetAExpr(); expr != nil {
-		switch expr.GetKind() {
-		case pgquery.A_Expr_Kind_AEXPR_OP, pgquery.A_Expr_Kind_AEXPR_OP_ANY, pgquery.A_Expr_Kind_AEXPR_OP_ALL,
-			pgquery.A_Expr_Kind_AEXPR_IN, pgquery.A_Expr_Kind_AEXPR_LIKE, pgquery.A_Expr_Kind_AEXPR_ILIKE,
-			pgquery.A_Expr_Kind_AEXPR_BETWEEN, pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN, pgquery.A_Expr_Kind_AEXPR_SIMILAR:
-			operands = append(operands, expr.GetLexpr(), expr.GetRexpr())
-		}
-	}
-	if link := qual.GetSubLink(); link.GetTestexpr() != nil && link.GetSubLinkType() == pgquery.SubLinkType_ANY_SUBLINK {
-		operands = append(operands, link.GetTestexpr())
-	}
-	if call := qual.GetFuncCall(); call != nil && len(call.GetArgs()) > 0 {
-		name := call.GetFuncname()
-		if len(name) > 0 && strings.EqualFold(name[len(name)-1].GetString_().GetSval(), "starts_with") {
-			operands = append(operands, call.GetArgs()[0])
-		}
-	}
-	for _, operand := range operands {
+	for _, operand := range notNullOperands(qual) {
 		for operand.GetTypeCast() != nil {
 			operand = operand.GetTypeCast().GetArg()
 		}
@@ -157,6 +127,36 @@ func markNotNull(qual *pgquery.Node, sources []targetSource) {
 			source.notNull[column] = true
 		}
 	}
+}
+
+// notNullOperands returns the expressions that are not NULL where a condition
+// without AND holds.
+func notNullOperands(qual *pgquery.Node) []*pgquery.Node {
+	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_NOT_EXPR { // NOT (at IS NULL)
+		if test := boolExpr.GetArgs()[0].GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
+			return []*pgquery.Node{test.GetArg()}
+		}
+	}
+	if test := qual.GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NOT_NULL {
+		return []*pgquery.Node{test.GetArg()}
+	}
+	if expr := qual.GetAExpr(); expr != nil {
+		switch expr.GetKind() {
+		case pgquery.A_Expr_Kind_AEXPR_OP, pgquery.A_Expr_Kind_AEXPR_OP_ANY, pgquery.A_Expr_Kind_AEXPR_OP_ALL,
+			pgquery.A_Expr_Kind_AEXPR_IN, pgquery.A_Expr_Kind_AEXPR_LIKE, pgquery.A_Expr_Kind_AEXPR_ILIKE,
+			pgquery.A_Expr_Kind_AEXPR_BETWEEN, pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN, pgquery.A_Expr_Kind_AEXPR_SIMILAR:
+			return []*pgquery.Node{expr.GetLexpr(), expr.GetRexpr()}
+		}
+	}
+	if link := qual.GetSubLink(); link.GetTestexpr() != nil && link.GetSubLinkType() == pgquery.SubLinkType_ANY_SUBLINK {
+		return []*pgquery.Node{link.GetTestexpr()}
+	}
+	if call := qual.GetFuncCall(); len(call.GetArgs()) > 0 {
+		if name := call.GetFuncname(); len(name) > 0 && strings.EqualFold(name[len(name)-1].GetString_().GetSval(), "starts_with") {
+			return []*pgquery.Node{call.GetArgs()[0]}
+		}
+	}
+	return nil
 }
 
 func hasStar(expr *pgquery.Node) bool {

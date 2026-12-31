@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -191,19 +192,7 @@ func (r *ClockBypassRule) reportSQLClockReads(info *types.Info, file *core.FileC
 			return true
 		})
 	}
-	parents := make(map[ast.Node]ast.Node)
-	var stack []ast.Node
-	ast.Inspect(file.GoAST, func(node ast.Node) bool {
-		if node == nil {
-			stack = stack[:len(stack)-1]
-			return false
-		}
-		if len(stack) > 0 {
-			parents[node] = stack[len(stack)-1]
-		}
-		stack = append(stack, node)
-		return true
-	})
+	parents := helpers.ParentMap(file.GoAST)
 	flowingParams := returnedStringParams(info, file.GoAST)
 	var violations []*core.Violation
 	ast.Inspect(file.GoAST, func(node ast.Node) bool {

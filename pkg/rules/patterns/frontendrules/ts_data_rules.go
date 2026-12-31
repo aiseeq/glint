@@ -730,15 +730,11 @@ func memberChainStart(code string, start int) int {
 			}
 			start = open
 		}
-		for start > 0 && isJSNameByte(code[start-1]) {
+		for start > 0 && core.IsScriptIdentRune(rune(code[start-1])) {
 			start--
 		}
 	}
 	return start
-}
-
-func isJSNameByte(c byte) bool {
-	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // groupingParens widens [start, end) over the parentheses that only group it.
@@ -763,7 +759,7 @@ func assignsTo(before, property string) bool {
 	if !ok {
 		return false
 	}
-	return owner == "" || owner[len(owner)-1] != '.' && !isJSNameByte(owner[len(owner)-1])
+	return owner == "" || owner[len(owner)-1] != '.' && !core.IsScriptIdentRune(rune(owner[len(owner)-1]))
 }
 
 func isZeroNumber(number string) bool {

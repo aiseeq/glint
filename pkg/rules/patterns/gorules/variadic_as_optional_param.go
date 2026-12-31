@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/helpers"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
@@ -59,19 +60,7 @@ func variadicParameter(info *types.Info, fn *ast.FuncDecl) types.Object {
 }
 
 func optionalVariadicUses(info *types.Info, body *ast.BlockStmt, param types.Object) (bool, bool) {
-	parents := make(map[ast.Node]ast.Node)
-	var stack []ast.Node
-	ast.Inspect(body, func(node ast.Node) bool {
-		if node == nil {
-			stack = stack[:len(stack)-1]
-			return false
-		}
-		if len(stack) > 0 {
-			parents[node] = stack[len(stack)-1]
-		}
-		stack = append(stack, node)
-		return true
-	})
+	parents := helpers.ParentMap(body)
 	valid, indexed := true, false
 	ast.Inspect(body, func(node ast.Node) bool {
 		id, ok := node.(*ast.Ident)

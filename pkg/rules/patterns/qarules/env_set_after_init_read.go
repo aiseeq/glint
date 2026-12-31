@@ -3,6 +3,7 @@ package qarules
 import (
 	"go/ast"
 	"go/token"
+	"iter"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -157,92 +158,73 @@ func (p *envPackage) findStarters() {
 // declare records the constants of a file and its functions that read the
 // environment by a name they are given: envOr("KEY", "default").
 func (p *envPackage) declare(file *core.FileContext) {
+	for name, value := range packageValues(file, token.CONST) {
+		if text, ok := helpers.StringLiteral(value); ok {
+			p.constants[name] = text
+		}
+	}
 	for _, decl := range file.GoAST.Decls {
-		switch d := decl.(type) {
-		case *ast.GenDecl:
-			if d.Tok != token.CONST {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		p.functions[fn.Name.Name] = append(p.functions[fn.Name.Name], fn.Body)
+		if fn.Recv != nil {
+			continue
+		}
+		index := 0
+		for _, field := range fn.Type.Params.List {
+			for _, name := range field.Names {
+				if readsEnvNamed(fn.Body, name.Name) {
+					p.readers[fn.Name.Name] = index
+				}
+				index++
+			}
+		}
+	}
+}
+
+// packageValues yields the values of the const or var declarations of a file,
+// each with its name; the name is empty where one call gives several.
+func packageValues(file *core.FileContext, kind token.Token) iter.Seq2[string, ast.Expr] {
+	return func(yield func(string, ast.Expr) bool) {
+		for _, decl := range file.GoAST.Decls {
+			general, ok := decl.(*ast.GenDecl)
+			if !ok || general.Tok != kind {
 				continue
 			}
-			for _, spec := range d.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok || len(value.Names) != len(value.Values) {
-					continue
-				}
-				for i, name := range value.Names {
-					if text, ok := helpers.StringLiteral(value.Values[i]); ok {
-						p.constants[name.Name] = text
-					}
-				}
-			}
-		case *ast.FuncDecl:
-			if d.Body != nil {
-				p.functions[d.Name.Name] = append(p.functions[d.Name.Name], d.Body)
-			}
-			if d.Recv != nil || d.Body == nil {
-				continue
-			}
-			index := 0
-			for _, field := range d.Type.Params.List {
-				for _, name := range field.Names {
-					if readsEnvNamed(d.Body, name.Name) {
-						p.readers[d.Name.Name] = index
-					}
-					index++
+			for _, spec := range general.Specs {
+				if value, ok := spec.(*ast.ValueSpec); ok && !yieldValues(value, yield) {
+					return
 				}
 			}
 		}
 	}
 }
 
+func yieldValues(spec *ast.ValueSpec, yield func(string, ast.Expr) bool) bool {
+	for i, value := range spec.Values {
+		name := ""
+		if len(spec.Names) == len(spec.Values) {
+			name = spec.Names[i].Name
+		}
+		if !yield(name, value) {
+			return false
+		}
+	}
+	return true
+}
+
 // collect records what a production file reads at initialization, and names in
 // named every string it has elsewhere: any of them may be read again.
 func (p *envPackage) collect(file *core.FileContext, named map[string]bool) {
 	atInit := make(map[ast.Node]bool)
-	record := func(root ast.Node, variable string) {
-		ast.Inspect(root, func(node ast.Node) bool {
-			if _, ok := node.(*ast.FuncLit); ok {
-				return false // runs when it is called
-			}
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			argument := p.envArgument(call)
-			if argument == nil {
-				return true
-			}
-			if key, ok := p.text(argument); ok {
-				atInit[argument] = true
-				if _, found := p.reads[key]; !found {
-					p.reads[key] = envInitRead{place: file.RelPath + ":" + strconv.Itoa(file.LineFor(call)), variable: variable}
-				}
-			}
-			return true
-		})
+	for name, value := range packageValues(file, token.VAR) {
+		p.collectInit(file, value, name, atInit)
 	}
 	for _, decl := range file.GoAST.Decls {
-		switch d := decl.(type) {
-		case *ast.GenDecl:
-			if d.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range d.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for i, expr := range value.Values {
-					name := ""
-					if i < len(value.Names) {
-						name = value.Names[i].Name
-					}
-					record(expr, name)
-				}
-			}
-		case *ast.FuncDecl:
-			if d.Name.Name == "init" && d.Recv == nil && d.Body != nil {
-				record(d.Body, "")
-			}
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "init" && fn.Recv == nil && fn.Body != nil {
+			p.collectInit(file, fn.Body, "", atInit)
 		}
 	}
 	for _, decl := range file.GoAST.Decls {
@@ -255,9 +237,7 @@ func (p *envPackage) collect(file *core.FileContext, named map[string]bool) {
 				return !atInit[node]
 			}
 			if literal, ok := expr.(*ast.BasicLit); ok && literal.Kind == token.STRING && strings.HasPrefix(literal.Value, "`") {
-				for word := range strings.FieldsFuncSeq(literal.Value, func(c rune) bool { return c != '_' && (c < '0' || c > '9') && (c < 'A' || c > 'Z') }) {
-					named[word] = true // a struct tag: env:"KEY"
-				}
+				nameWords(literal.Value, named) // a struct tag: env:"KEY"
 				return true
 			}
 			if key, ok := p.text(expr); ok {
@@ -266,6 +246,38 @@ func (p *envPackage) collect(file *core.FileContext, named map[string]bool) {
 			return true
 		})
 	}
+}
+
+// nameWords records the words of a text that are written as a variable is.
+func nameWords(text string, named map[string]bool) {
+	for word := range strings.FieldsFuncSeq(text, func(c rune) bool { return c != '_' && (c < '0' || c > '9') && (c < 'A' || c > 'Z') }) {
+		named[word] = true
+	}
+}
+
+// collectInit records what code that runs at initialization reads, and marks in
+// atInit the arguments that name it.
+func (p *envPackage) collectInit(file *core.FileContext, root ast.Node, variable string, atInit map[ast.Node]bool) {
+	ast.Inspect(root, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false // runs when it is called
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		argument := p.envArgument(call)
+		if argument == nil {
+			return true
+		}
+		if key, ok := p.text(argument); ok {
+			atInit[argument] = true
+			if _, found := p.reads[key]; !found {
+				p.reads[key] = envInitRead{place: file.RelPath + ":" + strconv.Itoa(file.LineFor(call)), variable: variable}
+			}
+		}
+		return true
+	})
 }
 
 // text returns the string an expression names: a literal or a constant of the package.

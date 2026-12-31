@@ -33,9 +33,7 @@ var (
 // there the call has to stand alone, the test may not look for it in a mock, and
 // the other test has to read the state.
 func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
-	var out []*core.Violation
 	var tests []patternkit.JsSpanRange
-	var hooks []testHook
 	for _, m := range jsTestCall.FindAllStringSubmatchIndex(f.Code, -1) {
 		if span, ok := callSpan(f, m[4]); ok {
 			tests = append(tests, span)
@@ -44,63 +42,93 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 	if len(tests) < 2 || jsInOrder.MatchString(f.Text) {
 		return nil
 	}
+	var hooks []testHook
 	for _, m := range jsTestHook.FindAllStringSubmatchIndex(f.Code, -1) {
 		if span, ok := callSpan(f, m[2]); ok {
 			hooks = append(hooks, newTestHook(f, m[0], span))
 		}
 	}
+	var out []*core.Violation
 	for _, m := range jsFixture.FindAllStringSubmatchIndex(f.Code, -1) {
 		scope, ok := suiteScope(f, m[0])
 		if !ok {
 			continue
 		}
-		name := f.Code[m[2]:m[3]]
-		quoted := regexp.QuoteMeta(name)
-		used := regexp.MustCompile(`(?:^|[^\w$.]|\.\.\.)` + quoted + `(?:[^\w$:]|$)`)
-		touched := []*regexp.Regexp{used}
-		collection := m[4] < 0 || jsCollection.MatchString(f.Code[m[4]:m[5]])
+		class, made := "", ""
 		if m[4] >= 0 {
-			for _, part := range jsImportedName.FindAllString(f.Code[m[5]:f.ExpressionEnd(m[5], len(f.Code))], -1) {
-				touched = append(touched, regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(part)+`(?:[^\w$:]|$)`))
-			}
+			class, made = f.Code[m[4]:m[5]], f.Code[m[5]:f.ExpressionEnd(m[5], len(f.Code))]
+		}
+		fixture := newFixture(f.Code[m[2]:m[3]], class)
+		touched := []*regexp.Regexp{fixture.used}
+		for _, part := range jsImportedName.FindAllString(made, -1) {
+			touched = append(touched, regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(part)+`(?:[^\w$:]|$)`))
 		}
 		if slices.ContainsFunc(hooks, func(hook testHook) bool { return hook.reaches(m[0], scope) && hook.touches(touched) }) {
 			continue
 		}
-		declared := regexp.MustCompile(`\b(?:const|let|var)\s+` + quoted + `\b`)
-		changed := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*(?:` + jsMutators + `)\s*\(|(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--))`)
-		assigned := `(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--)`
-		reads := used
-		if !collection {
-			changed = regexp.MustCompile(`(?:(?:^|[;{}\n]|=>)\s*(?:await\s+|void\s+)?` + quoted + `\s*\.\s*(?:` + jsMutators + `)\s*\(|(?:^|[^\w$.])` + quoted + assigned + `)`)
-			reads = regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*[\w$]+\s*(?:\(\s*\)|[^\w$\s(]|$)|\s*[^\w$:.\s]|$)`)
-		}
-		sets := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `((?:\s*\.\s*[\w$]+)+)\s*=[^=>]`)
-		restored := regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*length\s*=\s*0|\s*=[^=>])`)
-		changer, reader := -1, -1
-		for i, test := range tests {
-			body := f.Code[test.Start:test.End]
-			if test.Start < scope.Start || test.End > scope.End || !used.MatchString(body) || declared.MatchString(body) {
-				continue
-			}
-			if restored.MatchString(body) || setsTwice(sets, body) {
-				changer = -1
-				break
-			}
-			if changer < 0 && changed.MatchString(body) && (collection || !strings.Contains(body, "toHaveBeenCalled")) {
-				changer = i
-			} else if reader < 0 && !sets.MatchString(body) && assertsOn(f, test, reads) {
-				reader = i
-			}
-		}
-		if changer < 0 || reader < 0 {
+		changer, reader, ok := fixture.changerAndReader(f, tests, scope)
+		if !ok {
 			continue
 		}
 		out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
-			name+" is created once for all tests: the test on line "+lineText(f, tests[changer])+" changes it, and the one on line "+lineText(f, tests[reader])+" asserts on it — the result depends on their order",
-			"Create "+name+" in beforeEach or inside each test")
+			fixture.name+" is created once for all tests: the test on line "+strconv.Itoa(f.Line(changer))+" changes it, and the one on line "+strconv.Itoa(f.Line(reader))+" asserts on it — the result depends on their order",
+			"Create "+fixture.name+" in beforeEach or inside each test")
 	}
 	return out
+}
+
+// sharedFixture is an object declared outside the tests, with the forms in
+// which a test deals with it.
+type sharedFixture struct {
+	name       string
+	collection bool // an array, an object or a class whose methods are known
+
+	used, declared, changed, reads, sets, restored *regexp.Regexp
+}
+
+func newFixture(name, class string) sharedFixture {
+	const (
+		before   = `(?:^|[^\w$.])`
+		assigned = `(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:[-+*/]?=[^=>]|\+\+|--)`
+	)
+	mutates := `\s*\.\s*(?:` + jsMutators + `)\s*\(`
+	quoted := regexp.QuoteMeta(name)
+	x := sharedFixture{
+		name:       name,
+		collection: class == "" || jsCollection.MatchString(class),
+		used:       regexp.MustCompile(`(?:^|[^\w$.]|\.\.\.)` + quoted + `(?:[^\w$:]|$)`),
+		declared:   regexp.MustCompile(`\b(?:const|let|var)\s+` + quoted + `\b`),
+		changed:    regexp.MustCompile(before + quoted + `(?:` + mutates + `|` + assigned + `)`),
+		sets:       regexp.MustCompile(before + quoted + `((?:\s*\.\s*[\w$]+)+)\s*=[^=>]`),
+		restored:   regexp.MustCompile(before + quoted + `(?:\s*\.\s*(?:clear|reset\w*)\s*\(|\s*\.\s*length\s*=\s*0|\s*=[^=>])`),
+	}
+	x.reads = x.used
+	if !x.collection {
+		x.changed = regexp.MustCompile(`(?:(?:^|[;{}\n]|=>)\s*(?:await\s+|void\s+)?` + quoted + mutates + `|` + before + quoted + assigned + `)`)
+		x.reads = regexp.MustCompile(before + quoted + `(?:\s*\.\s*[\w$]+\s*(?:\(\s*\)|[^\w$\s(]|$)|\s*[^\w$:.\s]|$)`)
+	}
+	return x
+}
+
+// changerAndReader returns where a test that changes the fixture starts, and
+// one that asserts on it; false when a test puts the fixture back.
+func (x sharedFixture) changerAndReader(f patternkit.JsFlat, tests []patternkit.JsSpanRange, scope patternkit.JsSpanRange) (changer, reader int, found bool) {
+	changer, reader = -1, -1
+	for _, test := range tests {
+		body := f.Code[test.Start:test.End]
+		if test.Start < scope.Start || test.End > scope.End || !x.used.MatchString(body) || x.declared.MatchString(body) {
+			continue
+		}
+		if x.restored.MatchString(body) || setsTwice(x.sets, body) {
+			return -1, -1, false
+		}
+		if changer < 0 && x.changed.MatchString(body) && (x.collection || !strings.Contains(body, "toHaveBeenCalled")) {
+			changer = test.Start
+		} else if reader < 0 && !x.sets.MatchString(body) && assertsOn(f, test, x.reads) {
+			reader = test.Start
+		}
+	}
+	return changer, reader, changer >= 0 && reader >= 0
 }
 
 // setsTwice reports a test that puts a property back: it gives the same one a
@@ -198,8 +226,4 @@ func assertsOn(f patternkit.JsFlat, test patternkit.JsSpanRange, used *regexp.Re
 		}
 	}
 	return false
-}
-
-func lineText(f patternkit.JsFlat, span patternkit.JsSpanRange) string {
-	return strconv.Itoa(f.Line(span.Start))
 }

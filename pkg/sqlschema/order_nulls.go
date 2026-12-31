@@ -52,31 +52,40 @@ func (s *Schema) NullableOrders(sql string) []NullableOrder {
 	})
 	var found []NullableOrder
 	for _, sel := range limited {
-		key := sel.GetSortClause()[0].GetSortBy()
-		column := key.GetNode().GetColumnRef()
-		if column == nil || key.GetSortbyDir() != pgquery.SortByDir_SORTBY_DESC || key.GetSortbyNulls() != pgquery.SortByNulls_SORTBY_NULLS_DEFAULT || sortsByOutput(sel, column) {
-			continue
-		}
-		var sources []targetSource
-		var quals []*pgquery.Node
-		for _, item := range sel.GetFromClause() {
-			sources, quals = appendSources(sources, quals, item, false, s, ctes)
-		}
-		for _, qual := range append(quals, sel.GetWhereClause()) {
-			markNotNull(qual, sources)
-		}
-		source, name, ok := resolveColumn(column, sources)
-		if !ok || source.table == nil || holdsState(sel.GetWhereClause(), source, name, sources) {
-			continue
-		}
-		if found := source.table.Column(name); found != nil && found.HasDefault && !source.outer {
-			continue
-		}
-		if nullableRead(key.GetNode(), sources) {
+		if column := s.nullableOrder(sel, ctes); column != nil {
 			found = append(found, NullableOrder{Column: writtenName(column), Offset: max(0, int(column.GetLocation())-shift)})
 		}
 	}
 	return found
+}
+
+// nullableOrder returns the leading key of a query when NULL may stand first in
+// its order; nil when it cannot, or the schema does not tell.
+func (s *Schema) nullableOrder(sel *pgquery.SelectStmt, ctes map[string]bool) *pgquery.ColumnRef {
+	key := sel.GetSortClause()[0].GetSortBy()
+	column := key.GetNode().GetColumnRef()
+	if column == nil || key.GetSortbyDir() != pgquery.SortByDir_SORTBY_DESC || key.GetSortbyNulls() != pgquery.SortByNulls_SORTBY_NULLS_DEFAULT || sortsByOutput(sel, column) {
+		return nil
+	}
+	var sources []targetSource
+	var quals []*pgquery.Node
+	for _, item := range sel.GetFromClause() {
+		sources, quals = appendSources(sources, quals, item, false, s, ctes)
+	}
+	for _, qual := range append(quals, sel.GetWhereClause()) {
+		markNotNull(qual, sources)
+	}
+	source, name, ok := resolveColumn(column, sources)
+	if !ok || source.table == nil || holdsState(sel.GetWhereClause(), source, name, sources) {
+		return nil
+	}
+	if known := source.table.Column(name); known != nil && known.HasDefault && !source.outer {
+		return nil
+	}
+	if !nullableRead(key.GetNode(), sources) {
+		return nil
+	}
+	return column
 }
 
 // writtenName returns a column as the query spells it: j.finished_at.

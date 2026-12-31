@@ -329,10 +329,5 @@ func goSearchedSource(call *ast.CallExpr, sources map[string]string) (string, bo
 }
 
 func isPackageCall(call *ast.CallExpr, pkg, name string) bool {
-	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != name {
-		return false
-	}
-	id, ok := selector.X.(*ast.Ident)
-	return ok && id.Name == pkg
+	return pkgSelector(call.Fun, map[string]bool{pkg: true}, name)
 }
