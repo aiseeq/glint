@@ -2,6 +2,7 @@ package gorules
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -100,12 +101,13 @@ func TestHtmxSwapTargetCounterOfTheList(t *testing.T) {
 func TestHtmxSwapTargetNestedFragments(t *testing.T) {
 	const levels = 60
 	page := func(first, call, last string) string {
-		text := first
+		var text strings.Builder
+		text.WriteString(first)
 		for level := range levels {
 			next := fmt.Sprintf(call, level+1)
-			text += fmt.Sprintf(`{{define "f%d"}}%s%s{{end}}`, level, next, next)
+			fmt.Fprintf(&text, `{{define "f%d"}}%s%s{{end}}`, level, next, next)
 		}
-		return text + fmt.Sprintf(`{{define "f%d"}}%s{{end}}`, levels, last)
+		return text.String() + fmt.Sprintf(`{{define "f%d"}}%s{{end}}`, levels, last)
 	}
 	const request = `<select hx-get="/items" hx-target="#items"></select>`
 	for name, text := range map[string]string{
