@@ -54,3 +54,17 @@ sudo podman --identity /tmp/key exec box cat /etc/hosts
 `
 	assert.Equal(t, []int{5, 6, 7, 8}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
 }
+
+// $TARGET is not $T.
+func TestShellPredictableTmpVariableByItsWholeName(t *testing.T) {
+	script := `#!/bin/bash
+T=/tmp/conf
+sudo cp "$TARGET" /etc/app.conf
+sudo cp "${T_NEW}" /etc/app.conf
+sudo cp "$T" /etc/app.conf
+sudo cp "${T}" /etc/app.conf
+sudo cp $T.new /etc/app.conf
+sudo cp "$TARGET" "$T"
+`
+	assert.Equal(t, []int{5, 6, 7, 8}, textRuleLines(t, NewShellPredictableTmpRule(), "deploy/test.sh", script))
+}

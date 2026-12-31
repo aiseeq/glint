@@ -44,6 +44,8 @@ func NewShellPredictableTmpRule() *ShellPredictableTmpRule {
 
 var (
 	predictableTmpPath = regexp.MustCompile(`/tmp/[A-Za-z0-9_.${}-]+`)
+	// plainVariable is $NAME or ${NAME}: an expansion such as ${NAME##*/} is no longer the path.
+	plainVariable      = regexp.MustCompile(`\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})`)
 	shellTmpAssignment = regexp.MustCompile(`^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=["']?(/tmp/[A-Za-z0-9_.${}-]+)`)
 	sudoCommand        = regexp.MustCompile(`(?:^|[\s;&|"'(])sudo\s+`)
 	sudoOtherUser      = regexp.MustCompile(`^-u\s+(\S+)`)
@@ -339,10 +341,8 @@ func usesPredictableTmp(line string, tmpVars map[string]bool) bool {
 	if predictableTmpPath.MatchString(line) {
 		return true
 	}
-	for name := range tmpVars {
-		if strings.Contains(line, "$"+name) || strings.Contains(line, "${"+name+"}") {
-			return true
-		}
+	if len(tmpVars) == 0 {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(plainVariable.FindAllStringSubmatch(line, -1), func(m []string) bool { return tmpVars[m[1]+m[2]] })
 }
