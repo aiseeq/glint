@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -55,16 +56,10 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			tests = append(tests, span)
 		}
 	}
-	if len(tests) < 2 || jsInOrder.MatchString(f.Text) {
+	if len(tests) < 2 {
 		return nil
 	}
-	var hooks []testHook
-	for _, m := range jsTestHook.FindAllStringSubmatchIndex(f.Code, -1) {
-		if span, ok := callSpan(f, m[2]); ok {
-			hooks = append(hooks, newTestHook(f, m[0], span))
-		}
-	}
-	storeSetUp := slices.ContainsFunc(jsFileCall.FindAllStringSubmatch(f.Code, -1), func(m []string) bool { return resetsStore(f, m[1]) })
+	setUp := sync.OnceValue(func() fileSetUp { return newFileSetUp(f) }) // read only for a fixture that tests change
 	var out []*core.Violation
 	for _, m := range jsFixture.FindAllStringSubmatchIndex(f.Code, -1) {
 		scope, ok := suiteScope(f, m[0])
@@ -76,21 +71,21 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			end := f.ExpressionEnd(m[5], len(f.Code))
 			class, made, given = f.Code[m[4]:m[5]], f.Code[m[5]:end], f.Text[m[5]:end]
 		}
-		if class != "" && !jsCollection.MatchString(class) && (storeSetUp || slices.ContainsFunc(hooks, func(hook testHook) bool { return hook.resets && hook.reaches(m[0], scope) })) {
+		fixture := newFixture(f.Code[m[2]:m[3]], class)
+		changer, reader, ok := fixture.changerAndReader(f, tests, scope)
+		if !ok || setUp().inOrder {
+			continue
+		}
+		if class != "" && !jsCollection.MatchString(class) && setUp().putsStoreBack(m[0], scope) {
 			continue // the state may live in the store the hook puts back
 		}
-		fixture := newFixture(f.Code[m[2]:m[3]], class)
 		touched := []*regexp.Regexp{fixture.used}
 		for _, part := range jsImportedName.FindAllString(made, -1) {
 			touched = append(touched, regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(part)+`(?:[^\w$:]|$)`))
 		}
-		if slices.ContainsFunc(hooks, func(hook testHook) bool {
+		if slices.ContainsFunc(setUp().hooks, func(hook testHook) bool {
 			return hook.reaches(m[0], scope) && (hook.touches(touched) || hook.namesAny(jsLiteral.FindAllString(given, -1)))
 		}) {
-			continue
-		}
-		changer, reader, ok := fixture.changerAndReader(f, tests, scope)
-		if !ok {
 			continue
 		}
 		out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
@@ -98,6 +93,29 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			"Create "+fixture.name+" in beforeEach or inside each test")
 	}
 	return out
+}
+
+// fileSetUp is what a test file does around its tests.
+type fileSetUp struct {
+	inOrder    bool // the tests run one after another by its own word
+	storeSetUp bool // a call outside the tests puts a store back
+	hooks      []testHook
+}
+
+func newFileSetUp(f patternkit.JsFlat) fileSetUp {
+	setUp := fileSetUp{inOrder: jsInOrder.MatchString(f.Text)}
+	setUp.storeSetUp = slices.ContainsFunc(jsFileCall.FindAllStringSubmatch(f.Code, -1), func(m []string) bool { return resetsStore(f, m[1]) })
+	for _, m := range jsTestHook.FindAllStringSubmatchIndex(f.Code, -1) {
+		if span, ok := callSpan(f, m[2]); ok {
+			setUp.hooks = append(setUp.hooks, newTestHook(f, m[0], span))
+		}
+	}
+	return setUp
+}
+
+// putsStoreBack reports a store set up again for the tests of the fixture at pos.
+func (s fileSetUp) putsStoreBack(pos int, scope patternkit.JsSpanRange) bool {
+	return s.storeSetUp || slices.ContainsFunc(s.hooks, func(hook testHook) bool { return hook.resets && hook.reaches(pos, scope) })
 }
 
 // sharedFixture is an object declared outside the tests, with the forms in
@@ -147,7 +165,7 @@ func (x sharedFixture) changerAndReader(f patternkit.JsFlat, tests []patternkit.
 	changer, reader = -1, -1
 	for _, test := range tests {
 		body := f.Code[test.Start:test.End]
-		if test.Start < scope.Start || test.End > scope.End || !x.used.MatchString(body) || x.declared.MatchString(body) {
+		if test.Start < scope.Start || test.End > scope.End || !strings.Contains(body, x.name) || !x.used.MatchString(body) || x.declared.MatchString(body) {
 			continue
 		}
 		if x.restored.MatchString(body) || setsTwice(x.sets, body) {
@@ -276,7 +294,7 @@ func newTestHook(f patternkit.JsFlat, pos int, span patternkit.JsSpanRange) test
 	for _, body := range hook.bodies {
 		hook.resets = hook.resets || jsRowsDelete.MatchString(body)
 		for _, m := range jsAnyCall.FindAllStringSubmatchIndex(body, -1) {
-			hook.resets = hook.resets || !jsToolCall.MatchString(body[:m[2]]) && !tools[jsReceiver(body[:m[2]])] && resetsStore(f, body[m[2]:m[3]])
+			hook.resets = hook.resets || resetsStore(f, body[m[2]:m[3]]) && !tools[jsReceiver(body[:m[2]])] && !jsToolCall.MatchString(body[:m[2]])
 		}
 	}
 	hook.resets = hook.resets || slices.ContainsFunc(hook.texts, sqlReset.MatchString)
