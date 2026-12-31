@@ -37,14 +37,19 @@ func SelectTargets(sql string, schema *Schema) ([]Target, bool) {
 	if !ok || len(result.GetStmts()) != 1 {
 		return nil, false
 	}
-	sel := result.GetStmts()[0].GetStmt().GetSelectStmt()
+	return selectTargets(result.GetStmts()[0].GetStmt().GetSelectStmt(), schema, nil)
+}
+
+// selectTargets returns the columns of a SELECT. The names in ctes are not
+// tables of the schema.
+func selectTargets(sel *pgquery.SelectStmt, schema *Schema, ctes map[string]bool) ([]Target, bool) {
 	if sel == nil || sel.GetOp() != pgquery.SetOperation_SETOP_NONE || len(sel.GetTargetList()) == 0 {
 		return nil, false
 	}
 	var sources []targetSource
 	var quals []*pgquery.Node
 	for _, item := range sel.GetFromClause() {
-		sources, quals = appendSources(sources, quals, item, false, schema)
+		sources, quals = appendSources(sources, quals, item, false, schema, ctes)
 	}
 	for _, qual := range append(quals, sel.GetWhereClause()) {
 		markNotNull(qual, sources)
@@ -70,7 +75,7 @@ func SelectTargets(sql string, schema *Schema) ([]Target, bool) {
 
 // appendSources adds the relations of a FROM item, and the ON conditions of
 // its inner joins, which every row meets.
-func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.Node, outer bool, schema *Schema) ([]targetSource, []*pgquery.Node) {
+func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.Node, outer bool, schema *Schema, ctes map[string]bool) ([]targetSource, []*pgquery.Node) {
 	switch {
 	case item.GetRangeVar() != nil:
 		rv := item.GetRangeVar()
@@ -79,7 +84,7 @@ func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.
 			source.name = rv.GetAlias().GetAliasname()
 		}
 		if schema != nil {
-			if table := schema.relation(rv, nil); table != nil && !table.View {
+			if table := schema.relation(rv, ctes); table != nil && !table.View {
 				source.table = table
 			}
 		}
@@ -88,8 +93,8 @@ func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.
 		join := item.GetJoinExpr()
 		kind := join.GetJointype()
 		full := kind == pgquery.JoinType_JOIN_FULL
-		sources, quals = appendSources(sources, quals, join.GetLarg(), outer || full || kind == pgquery.JoinType_JOIN_RIGHT, schema)
-		sources, quals = appendSources(sources, quals, join.GetRarg(), outer || full || kind == pgquery.JoinType_JOIN_LEFT, schema)
+		sources, quals = appendSources(sources, quals, join.GetLarg(), outer || full || kind == pgquery.JoinType_JOIN_RIGHT, schema, ctes)
+		sources, quals = appendSources(sources, quals, join.GetRarg(), outer || full || kind == pgquery.JoinType_JOIN_LEFT, schema, ctes)
 		if kind == pgquery.JoinType_JOIN_INNER && !outer {
 			quals = append(quals, join.GetQuals())
 		}
@@ -127,6 +132,9 @@ func markNotNull(qual *pgquery.Node, sources []targetSource) {
 			pgquery.A_Expr_Kind_AEXPR_BETWEEN, pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN, pgquery.A_Expr_Kind_AEXPR_SIMILAR:
 			operands = append(operands, expr.GetLexpr(), expr.GetRexpr())
 		}
+	}
+	if link := qual.GetSubLink(); link.GetTestexpr() != nil && link.GetSubLinkType() == pgquery.SubLinkType_ANY_SUBLINK {
+		operands = append(operands, link.GetTestexpr())
 	}
 	if call := qual.GetFuncCall(); call != nil && len(call.GetArgs()) > 0 {
 		name := call.GetFuncname()
