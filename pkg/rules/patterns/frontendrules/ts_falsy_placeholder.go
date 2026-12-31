@@ -2,6 +2,7 @@ package frontendrules
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -29,7 +30,13 @@ var (
 	// operator there makes the value a part of another expression.
 	valueStart = regexp.MustCompile(`(?:^|[(,{\[:;?]|=>|[^=!<>]=|\breturn|&&|\|\|)\s*$`)
 	// neverZero are numbers that have no zero: identifiers, moments, positions.
-	neverZero     = regexp.MustCompile(`(?:^id|I[dD]|At|Ts|[tT]imestamp|^(?:ts|year|month|day|port|page|line|version|pid|rank|number)|Year|Month|Day|Port|Pid|PID|Rank|Number|[dD]ate|[dD]eadline|[eE]xpires|[eE]xpiry|[sS]een|(?:[sS]tart|[eE]nd|[bB]egin|[fF]inish|[oO]pen|[cC]lose|[cC]reate|[uU]pdate|[eE]vent|[dD]ue|[eE]xpir\w*|[lL]ast\w*)Time)$`)
+	neverZero = regexp.MustCompile(`(?:^id|I[dD]|At|Ts|[tT]imestamp|^(?:ts|year|month|day|port|page|line|version|pid|rank|number)|Year|Month|Day|Port|Pid|PID|Rank|Number|[dD]ate|[dD]eadline|[eE]xpires|[eE]xpiry|[sS]een|(?:[sS]tart|[eE]nd|[bB]egin|[fF]inish|[oO]pen|[cC]lose|[cC]reate|[uU]pdate|[eE]vent|[dD]ue|[eE]xpir\w*|[lL]ast\w*)Time|(?:^|[a-z])(?:[sS]tatus|[cC]ode|[pP]hone|[zZ]ip|[uU]id|[cC]hapter|[wW]eek|[sS]eq|[iI]ssue))$`)
+	// aRate ends as a moment does and is a quantity: ordersPerDay.
+	aRate = regexp.MustCompile(`Per[A-Z]\w*$`)
+	// showsMoment and dividesBy are what a value is given to in the shown branch:
+	// formatAgo(lastRun), dayjs(lastSync), percent(done, total).
+	showsMoment   = regexp.MustCompile(`(?i)(?:date|time|ago|moment|dayjs|unix|relative|tonow|fromnow|millis|fromseconds|day|clock|timestamp)\s*\(\s*$`)
+	dividesBy     = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$`)
 	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
@@ -54,11 +61,11 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 					continue
 				}
 				// A share of zero does not exist, and a moment is not a quantity.
-				if regexp.MustCompile(`[/%]\s*\(?\s*` + quoted + `(?:[^\w$]|$)|\bDate\s*\(\s*` + quoted + `(?:[^\w$]|$)`).MatchString(shown) {
+				if regexp.MustCompile(`[/%]\s*\(?\s*`+quoted+`(?:[^\w$]|$)`).MatchString(shown) || givenTo(shown, name, value, showsMoment, dividesBy) {
 					continue
 				}
 			}
-			if neverZero.MatchString(name) || !numberValue(f, value, name, shown) || zeroHandled(f, m[0], value) {
+			if neverZero.MatchString(name) && !aRate.MatchString(name) || !numberValue(f, value, name, shown) || zeroHandled(f, m[0], value) {
 				continue
 			}
 			out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
@@ -67,6 +74,17 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 		}
 	}
 	return out
+}
+
+// givenTo reports a value passed to a function one of the forms names.
+func givenTo(shown, name, value string, forms ...*regexp.Regexp) bool {
+	for at := range nameOffsets(shown, name) {
+		before, whole := strings.CutSuffix(shown[:at+len(name)], value)
+		if whole && slices.ContainsFunc(forms, func(form *regexp.Regexp) bool { return form.MatchString(before) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // numberValue reports a value the file types as a number, or one the shown
@@ -102,5 +120,5 @@ func zeroHandled(f patternkit.JsFlat, pos int, value string) bool {
 		start = fn.Start
 	}
 	quoted := regexp.QuoteMeta(value)
-	return regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `\s*(?:[=!]==?|<=?|>)\s*0\b|\bif\s*\(\s*!\s*` + quoted + `\s*\)`).MatchString(f.Code[start:pos])
+	return regexp.MustCompile(`(?:^|[^\w$.])` + quoted + `\s*(?:[=!]==?|<=?|>)\s*0\b|\bif\s*\((?:[^&{};\n]*\|\|)?\s*!\s*` + quoted + `\s*(?:\)|\|\|[^&{};\n]*\))`).MatchString(f.Code[start:pos])
 }

@@ -48,7 +48,7 @@ var (
 	jsImportedPackage = regexp.MustCompile(`(?m)^[ \t]*(?:import|export)\s*(?:([\w$*{},\s]*?)\s*from\s*)?['"]([^'"./\n][^'"\n]*)['"]|\brequire\s*\(\s*['"]([^'"./\n][^'"\n]*)['"]\s*\)`)
 	jsImportedName    = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 	nodeStartScript   = regexp.MustCompile(`^(?:[A-Z_]+=\S+\s+)*(?:node|tsx|ts-node|bun)\b`)
-	toolingPath       = regexp.MustCompile(`(?:^|/)(?:scripts?|tools?|tests?|__tests__|__mocks__|mocks|bench(?:marks?)?|examples?|(?:__)?fixtures(?:__)?|testing|test-?(?:utils?|helpers?|support|setup)|\.[^/]+)/|^(?:config|docs|prisma)/|^(?:build|release|deploy)\.[cm]?[jt]s$|(?:^|/)(?:[\w-]+[.-])?(?:[sS]etup-?[tT]ests?|(?:jest|vitest|test)[.-]setup|test-?(?:utils?|helpers?))\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$|\.(?:stories|bench|d)\.[jt]sx?$|(?:^|/)(?:[Gg]ulpfile|[Gg]runtfile|\.[^/]*rc)\.`)
+	toolingPath       = regexp.MustCompile(`(?:^|/)(?:scripts?|tools?|tests?|__tests__|__mocks__|mocks|bench(?:marks?)?|examples?|seeds?|seeders?|(?:__)?fixtures(?:__)?|testing|test-?(?:utils?|helpers?|support|setup)|\.[^/]+)/|^(?:config|docs|prisma|cypress)/|^(?:build|release|deploy)\.[cm]?[jt]s$|(?:^|/)seed(?:er)?\.[cm]?[jt]s$|(?:^|/)(?:[\w-]+[.-])?(?:[sS]etup-?[tT]ests?|(?:jest|vitest|test)[.-]setup|test-?(?:utils?|helpers?))\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$|\.(?:stories|bench|d)\.[jt]sx?$|(?:^|/)(?:[Gg]ulpfile|[Gg]runtfile|\.[^/]*rc)\.`)
 	serverPackages    = []string{"fastify", "express", "koa", "hono", "@hono/node-server", "@nestjs/core", "@hapi/hapi", "restify", "polka", "apollo-server", "@apollo/server"}
 	bundlerPackages   = []string{"vite", "webpack", "next", "nuxt", "esbuild", "rollup", "parcel", "tsup", "tsdown", "rolldown", "turbopack", "react-scripts", "@angular/cli", "@sveltejs/kit", "astro", "@vercel/ncc", "@rspack/core", "@rsbuild/core", "electron-vite", "@remix-run/dev", "bun-types", "@types/bun", "wrangler", "expo", "react-native", "gatsby", "snowpack", "unbuild", "microbundle"}
 )
@@ -91,7 +91,7 @@ func (r *DependencyGroupMismatchRule) AnalyzeFile(ctx *core.FileContext) []*core
 			module = f.Text[m[6]:m[7]]
 		}
 		name := npmPackage(module)
-		if !manifest.onlyDev(name) || clause != "" && (typeOnlyClause(clause) || ctx.IsTypeScriptFile() && usedAsTypes(f.Code[m[1]:], clause)) || insideTry(f, at) {
+		if !manifest.onlyDev(name) || clause != "" && (typeOnlyClause(clause) || ctx.IsTypeScriptFile() && usedAsTypes(f.Code, clause, m[1])) || insideTry(f, at) {
 			continue
 		}
 		violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(at),
@@ -141,12 +141,6 @@ func npmPackage(module string) string {
 	return parts[0]
 }
 
-var (
-	// beforeType and afterType are what stands around a name used as a type.
-	beforeType = regexp.MustCompile(`(?:[\w$)\]?]\s*:\s*|\b(?:as|satisfies|extends|implements|keyof|readonly)\s+|[\w$]\s*<\s*|[\w$]\s*<[^<>(){};=]*[,<]\s*|[|&]\s*|\btype\s+[\w$]+\s*(?:<[^=;]*>\s*)?=\s*|(?:[\w$)]\s*:|<|\btype\s+[\w$]+\s*=)\s*typeof\s+|\bis\s+)$`)
-	afterType  = regexp.MustCompile(`^(?:\s*[,;)=|&>\[\]{}\n<]|\.[A-Z]|\s+(?:extends|is|in)\b|\s*$)`)
-)
-
 // insideTry reports a place in a try block: a package that is not there is
 // expected.
 func insideTry(f patternkit.JsFlat, pos int) bool {
@@ -158,20 +152,19 @@ func insideTry(f patternkit.JsFlat, pos int) bool {
 	return head == "try"
 }
 
-// usedAsTypes reports an import whose names stand only where a type does:
-// the compiler drops it.
-func usedAsTypes(code, clause string) bool {
+// usedAsTypes reports an import whose names stand after it only where a type
+// does: the compiler drops it.
+func usedAsTypes(code, clause string, after int) bool {
 	used := false
 	for _, name := range jsImportedName.FindAllString(clause, -1) {
 		if name == "as" || name == "type" {
 			continue
 		}
 		for at := range nameOffsets(code, name) {
-			if at > 0 && code[at-1] == '.' {
+			if at < after || code[at-1] == '.' && !strings.HasSuffix(code[:at], "...") {
 				continue
 			}
-			end := at + len(name)
-			if !beforeType.MatchString(code[max(0, at-120):at]) || !afterType.MatchString(code[end:min(len(code), end+20)]) {
+			if !typeCode(code).typeAt(at) {
 				return false
 			}
 			used = true

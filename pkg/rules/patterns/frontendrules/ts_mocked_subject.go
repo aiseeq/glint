@@ -45,6 +45,7 @@ var (
 	jsAfterEach   = regexp.MustCompile(`\bafterEach\s*(\()`)
 	jsLaterCall   = regexp.MustCompile(`\bexpect\s*\(|\bawait\b[^\n]*[;\n]`)
 	jsSpyRestored = regexp.MustCompile(`\.\s*(?:mockRestore|restoreAllMocks|resetAllMocks)\s*\(`)
+	jsCallMatcher = regexp.MustCompile(`^\s*\.\s*(?:not\s*\.\s*)?(?:toHaveBeen|toBeCalled|lastCalledWith|nthCalledWith)`)
 	jsExpectOpen  = regexp.MustCompile(`\bexpect\s*(\()`)
 )
 
@@ -91,9 +92,12 @@ func (s replacedFunc) asserted(f patternkit.JsFlat) []int {
 		if !ok {
 			continue
 		}
+		if jsCallMatcher.MatchString(f.Code[end+1:]) {
+			continue // the work of other code on the stub: expect(router.push).toHaveBeenCalled()
+		}
 		subject := f.Code[open+1 : end]
 		ofResult := slices.ContainsFunc(results, func(r callResult) bool {
-			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject)
+			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.passedOn(f.Code[r.span.Start:open])
 		})
 		if ofResult || call.MatchString(subject) && !s.restored(f, open) {
 			opens = append(opens, open)
@@ -117,8 +121,9 @@ func (s replacedFunc) results(f patternkit.JsFlat, called string) []callResult {
 			}
 		}
 		results = append(results, callResult{
-			span: patternkit.JsSpanRange{Start: at, End: end},
-			used: regexp.MustCompile(`^\s*` + regexp.QuoteMeta(code[m[2]:m[3]]) + `(?:[^\w$(]|$)`),
+			span:  patternkit.JsSpanRange{Start: at, End: end},
+			used:  regexp.MustCompile(`^\s*` + regexp.QuoteMeta(code[m[2]:m[3]]) + `(?:[^\w$(]|$)`),
+			given: regexp.MustCompile(`([\w$]+)\s*\((?:[^()]*,)?\s*` + regexp.QuoteMeta(code[m[2]:m[3]]) + `\s*[,)]`),
 		})
 	}
 	return results
@@ -138,8 +143,14 @@ func (s replacedFunc) restored(f patternkit.JsFlat, before int) bool {
 
 // callResult is a variable given what a function returns, and where it is seen.
 type callResult struct {
-	span patternkit.JsSpanRange
-	used *regexp.Regexp
+	span  patternkit.JsSpanRange
+	used  *regexp.Regexp
+	given *regexp.Regexp // passed to other code, which may change it
+}
+
+// passedOn reports a result given to other code, which may have changed it.
+func (r callResult) passedOn(code string) bool {
+	return slices.ContainsFunc(r.given.FindAllStringSubmatch(code, -1), func(m []string) bool { return m[1] != "expect" })
 }
 
 // replacedFunc is a function of a module given a result of the test's own.

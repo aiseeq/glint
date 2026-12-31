@@ -18,6 +18,10 @@ func TestFalsyFallbackHidesZero(t *testing.T) {
 		"return <td>{row.total || '-'}</td>",
 		"return <td>{row.share ? `${row.share}%` : \"N/A\"}</td>",
 		"const show = (totalTime: number) => totalTime ? totalTime.toFixed(0) : '—'",
+		"const show = (elapsed: number) => elapsed ? formatDuration(elapsed) : '—'",
+		"const show = (ordersPerDay: number) => ordersPerDay || '—'",
+		"const show = (total: number, done: number) => total ? progress(total, done) : '—'",
+		"function show(a: number, b: number) { if (!a && b) { return '' } return a || '—' }",
 		"const text = row.total\n  ? format(row.total)\n  : '–'",
 	} {
 		assert.Equal(t, []string{"src/table.tsx:2"}, patterntest.LinesOf(t, rule, "src/table.tsx", totalsRow+code+"\n"), code)
@@ -44,6 +48,11 @@ func TestFalsyFallbackHidesZero_MissingOnly(t *testing.T) {
 		"// row.total || '—'",
 		"cells.push(row.total ? (row.share / row.total).toFixed(2) : '—')",
 		"cells.push(row.total ? new Date(row.total).toISOString() : '—')",
+		"const show = (lastRun: number | null) => lastRun ? formatAgo(lastRun) : '—'",
+		"const show = (lastSync: number | null) => lastSync ? dayjs(lastSync).fromNow() : '—'",
+		"const show = (total: number, done: number) => total ? percent(done, total) : '—'",
+		"const show = (code: number, statusCode: number) => [code || '—', statusCode || '—']",
+		"function show(a: number, b: number) { if (!b || !a) return null\n return a ? a.toFixed(1) : '—' }",
 		"const show = (startTime: number, lastSeen: number) => [startTime ? startTime.toFixed(0) : '—', lastSeen || '—']",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "src/table.tsx", totalsRow+code+"\n"), code)

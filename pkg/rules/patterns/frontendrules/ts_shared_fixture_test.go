@@ -29,6 +29,11 @@ func TestSharedMutableTestFixture(t *testing.T) {
 		"describe('fresh', () => { const cart = new Cart(); beforeEach(() => { cart.clear() }) })\ndescribe('shared', () => {\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
 		"\n\nconst seen = new Set<string>()\nit('adds', () => { seen.add('a') })\nit('empty', () => { expect([...seen]).toEqual([]) })\n",
 		"\n\nconst opts = { a: 1, b: 1 }\nit('sets', () => { opts.a = 5; opts.b = 5; run(opts) })\nit('keeps', () => { expect(opts.a).toBe(1) })\n",
+		"\n\nconst user = { roles: ['a'] }\nit('adds', () => { user.roles.push('admin') })\nit('keeps', () => { expect(can(user)).toBe(false) })\n",
+		"describe('cart', () => {\n  beforeEach(() => { vi.clearAllMocks() })\n  const cart = new Cart()\n" + addsToCart + emptyCart + "})\n",
+		"beforeEach(() => { resetDatabase() })\n\nconst rows = [1]\nit('adds', () => { rows.push(2) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
+		"function setup() { render() }\ndescribe('cart', () => {\n  const cart = new Cart()\n  beforeEach(setup)\n" + addsToCart + emptyCart + "})\n",
+		"\n\nconst rows = [1]\nit('adds', () => { rows.pop(); rows.push(2) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
 	} {
 		assert.Equal(t, []string{"src/cart.test.ts:3"}, sharedFixtureFindings(t, source), source)
 	}
@@ -39,6 +44,15 @@ func TestSharedMutableTestFixture_FreshOrUnchanged(t *testing.T) {
 	for _, source := range []string{
 		"describe('cart', () => {\n  let cart: Cart\n  beforeEach(() => { cart = new Cart() })\n" + addsToCart + emptyCart + "})\n",
 		declared + "  beforeEach(() => { cart.clear() })\n" + addsToCart + emptyCart + "})\n",
+		declared + "  beforeEach(async () => { await truncateAll() })\n" + addsToCart + emptyCart + "})\n",
+		declared + "  beforeEach(resetDatabase)\n" + addsToCart + emptyCart + "})\n",
+		declared + "  beforeEach(() => { localStorage.clear() })\n" + addsToCart + emptyCart + "})\n",
+		"import { setupTestDb } from './db'\nsetupTestDb()\n" + declared + addsToCart + emptyCart + "})\n",
+		"const rows = [1]\nit('adds', () => { rows.push(2); run(rows); rows.pop() })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
+		"const opts = { a: 1 }\nit('adds', () => { opts.extra = 5; run(opts); delete opts.extra })\nit('keeps', () => { expect(opts).toEqual({ a: 1 }) })\n",
+		"const rows = [1]\nit('adds', () => { rows.splice(0); run(rows) })\nit('keeps', () => { rows.splice(0, rows.length); expect(rows).toEqual([]) })\n",
+		"const rows = [1]\nit('own', () => { const { rows } = useStore(); rows.push(3) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
+		"const rows = [1]\nit('own', () => { build((rows) => { rows.push(3) }) })\nit('keeps', () => { expect(rows).toEqual([1]) })\n",
 		"function empty() { cart.clear() }\n" + declared + "  beforeEach(empty)\n" + addsToCart + emptyCart + "})\n",
 		"function empty() { cart.clear() }\n" + declared + "  afterEach(() => { empty() })\n" + addsToCart + emptyCart + "})\n",
 		declared + emptyCart + "  it('sizes', () => { expect(price(cart)).toBe(0) })\n})\n",

@@ -29,6 +29,8 @@ func TestForcedClickPastDisabled(t *testing.T) {
 
 	assert.Equal(t, []string{"e2e/pay.spec.ts:3"}, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(
 		"  await expect(submit).not.toBeEnabled()\n  await submit.click({ force: true })")))
+	assert.Equal(t, []string{"e2e/pay.spec.ts:5", "e2e/pay.spec.ts:7"}, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(
+		"  await expect(\n    submit,\n  ).toBeDisabled()\n  await submit.click({ force: true })\n  await submit\n    .click({ force: true })")))
 
 	for _, body := range []string{
 		disabled + "  await expect(submit.click({ timeout: 300 })).rejects.toThrow()",
@@ -43,6 +45,10 @@ func TestForcedClickPastDisabled(t *testing.T) {
 		disabled + "  // await submit.click({ force: true })",
 		disabled + "  await expect(submit).not.toBeDisabled()\n  await submit.click({ force: true })",
 		disabled + "  await amount.fill('5')\n  await submit.click({ force: true })",
+		disabled + "  await page.getByLabel('I agree').click()\n  await submit.click({ force: true })",
+		disabled + "  await expect(submit)\n    .toBeEnabled({ timeout: 5000 })\n  await submit.click({ force: true })",
+		disabled + "  await expect(submit)\n    .not.toBeDisabled()\n  await submit.click({ force: true })",
+		disabled + "  await expect.poll(() => submit.isEnabled()).toBe(true)\n  await submit.click({ force: true })",
 	} {
 		assert.Empty(t, patterntest.LinesOf(t, rule, "e2e/pay.spec.ts", inTest(body)), body)
 	}

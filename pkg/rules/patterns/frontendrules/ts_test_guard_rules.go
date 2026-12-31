@@ -47,7 +47,8 @@ func NewForcedClickPastDisabledRule() *ForcedClickPastDisabledRule {
 var (
 	jsExpectState = regexp.MustCompile(`\.\s*(toBeDisabled|toBeEnabled)\s*\(`)
 	// jsStateChange is a step that may enable the control.
-	jsStateChange = regexp.MustCompile(`\.\s*(?:fill|check|uncheck|setChecked|selectOption|type|pressSequentially|press|clear|setInputFiles|reload|goto|removeAttribute)\s*\(`)
+	jsStateChange = regexp.MustCompile(`\.\s*(?:fill|check|uncheck|setChecked|selectOption|type|pressSequentially|press|clear|setInputFiles|reload|goto|removeAttribute|poll|waitForFunction)\s*\(`)
+	jsClickStep   = regexp.MustCompile(`\.\s*(?:click|dblclick|tap)\s*\(`)
 	jsForcedClick = regexp.MustCompile(`\.\s*(?:(?:click|dblclick|tap)\s*\(\s*\{[^}]*\bforce\s*:\s*true\b|dispatchEvent\s*\(\s*['"]click['"]|evaluate\s*\(\s*\(?\s*[\w$]+\s*(?::[^)=]*)?\)?\s*=>\s*(?:\(\s*[\w$]+\s+as\s+\w+\s*\)|[\w$]+)\s*\.\s*click\s*\()`)
 )
 
@@ -64,24 +65,25 @@ func (r *ForcedClickPastDisabledRule) AnalyzeFile(ctx *core.FileContext) []*core
 	}
 	var states []state
 	for _, m := range jsExpectState.FindAllStringSubmatchIndex(f.Code, -1) {
-		start := patternkit.JsReceiverStart(f.Code, m[0])
-		call, negated := strings.CutSuffix(f.Code[start:m[0]], ".not")
+		start := chainStart(f.Code, m[0])
+		call, negated := strings.CutSuffix(strings.TrimRight(f.Code[start:m[0]], " \t\r\n"), ".not")
+		call = strings.TrimRight(call, " \t\r\n")
 		open := strings.IndexByte(call, '(')
 		if !strings.HasPrefix(call, "expect") || open < 0 || !strings.HasSuffix(call, ")") {
 			continue
 		}
-		states = append(states, state{pos: m[0], control: patternkit.JsCompact(f.Text[start+open+1 : start+len(call)-1]), disabled: (f.Code[m[2]:m[3]] == "toBeDisabled") != negated})
+		states = append(states, state{pos: m[0], control: strings.TrimSuffix(patternkit.JsCompact(f.Text[start+open+1:start+len(call)-1]), ","), disabled: (f.Code[m[2]:m[3]] == "toBeDisabled") != negated})
 	}
 	var violations []*core.Violation
 	for _, m := range jsForcedClick.FindAllStringIndex(f.Text, -1) {
 		if f.Code[m[0]] != '.' {
 			continue // in a string
 		}
-		control := patternkit.JsCompact(f.Text[patternkit.JsReceiverStart(f.Code, m[0]):m[0]])
+		control := patternkit.JsCompact(f.Text[chainStart(f.Code, m[0]):m[0]])
 		disabled := false
 		for _, s := range states {
 			if s.pos < m[0] && s.control == control && f.SameFunction(s.pos, m[0]) {
-				disabled = s.disabled && !jsStateChange.MatchString(f.Code[s.pos:m[0]])
+				disabled = s.disabled && !jsStateChange.MatchString(f.Code[s.pos:m[0]]) && !clicksAnother(f, s.pos, m[0], control)
 			}
 		}
 		if disabled {
@@ -91,6 +93,34 @@ func (r *ForcedClickPastDisabledRule) AnalyzeFile(ctx *core.FileContext) []*core
 		}
 	}
 	return violations
+}
+
+// chainStart returns where the receiver of the member access at dot starts, on
+// a line above too:
+//
+//	await expect(submit)
+//	  .toBeEnabled()
+func chainStart(code string, dot int) int {
+	for {
+		start := patternkit.JsReceiverStart(code, dot)
+		if start < dot && code[start] != '.' {
+			return start
+		}
+		end := len(strings.TrimRight(code[:start], " \t\r\n"))
+		if end == start || end == 0 || !patternkit.IsWordChar(code[end-1]) && code[end-1] != ')' && code[end-1] != ']' {
+			return start
+		}
+		dot = end
+	}
+}
+
+// clicksAnother reports a click on another control between two places: a consent
+// or an option may enable the first one.
+func clicksAnother(f patternkit.JsFlat, from, to int, control string) bool {
+	return slices.ContainsFunc(jsClickStep.FindAllStringIndex(f.Code[from:to], -1), func(m []int) bool {
+		at := from + m[0]
+		return patternkit.JsCompact(f.Text[chainStart(f.Code, at):at]) != control
+	})
 }
 
 // SubsumedNegativeAssertRule detects two checks that a text does not hold a
