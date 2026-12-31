@@ -36,6 +36,7 @@ const (
 var (
 	falsyOrPlaceholder      = regexp.MustCompile(jsValuePath + `\s*\|\|\s*` + jsPlaceholder)
 	falsyTernaryPlaceholder = regexp.MustCompile(jsValuePath + `\s*\?\s*([^?:;]{1,160}?)\s*:\s*` + jsPlaceholder)
+	placeholderAlone        = regexp.MustCompile(jsPlaceholder)
 	// valueStart is what may stand before a whole value: a comparison or an
 	// operator there makes the value a part of another expression.
 	valueStart = regexp.MustCompile(`(?:^|[(,{\[:;?]|=>|[^=!<>]=|\breturn|&&|\|\|)\s*$`)
@@ -81,8 +82,9 @@ var (
 func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var out []*core.Violation
 	numbers := knownNumbers{ctx: ctx, f: f, declared: make(map[string]writtenAs), imported: make(map[importedValue]bool)}
+	before := placesBeforePlaceholders(f.Text)
 	for _, re := range []*regexp.Regexp{falsyOrPlaceholder, falsyTernaryPlaceholder} {
-		for _, m := range re.FindAllStringSubmatchIndex(f.Text, -1) {
+		for _, m := range matchesWithin(re, f.Text, before) {
 			value := f.Code[m[2]:m[3]]
 			if strings.TrimSpace(value) == "" || !valueStart.MatchString(f.Code[max(0, m[0]-12):m[0]]) {
 				continue
@@ -111,6 +113,45 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 		}
 	}
 	return out
+}
+
+// placeholderReach is more than the longest expression replaced by a
+// placeholder: a value, and a shown branch of 160 characters.
+const placeholderReach = 600
+
+// placesBeforePlaceholders returns the lines that may hold a value replaced by a
+// placeholder: those before a '—' that follows || or a colon. The expressions
+// start with any name, and a search for them in a whole file tries every one.
+func placesBeforePlaceholders(text string) []patternkit.JsSpanRange {
+	var places []patternkit.JsSpanRange
+	for _, m := range placeholderAlone.FindAllStringIndex(text, -1) {
+		lead := strings.TrimRight(text[max(0, m[0]-placeholderReach):m[0]], " \t\r\n")
+		if !strings.HasSuffix(lead, "||") && !strings.HasSuffix(lead, ":") {
+			continue
+		}
+		start := strings.LastIndexByte(text[:max(0, m[0]-placeholderReach)], '\n') + 1
+		if last := len(places) - 1; last >= 0 && start <= places[last].End {
+			places[last].End = m[1]
+			continue
+		}
+		places = append(places, patternkit.JsSpanRange{Start: start, End: m[1]})
+	}
+	return places
+}
+
+// matchesWithin returns the matches of the expression inside the places, with
+// offsets in the text.
+func matchesWithin(re *regexp.Regexp, text string, places []patternkit.JsSpanRange) [][]int {
+	var matches [][]int
+	for _, place := range places {
+		for _, m := range re.FindAllStringSubmatchIndex(text[place.Start:place.End], -1) {
+			for i := range m {
+				m[i] += place.Start
+			}
+			matches = append(matches, m)
+		}
+	}
+	return matches
 }
 
 // givenTo reports a value in the shown branch after the form, or before one of

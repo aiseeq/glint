@@ -35,8 +35,8 @@ var (
 	jsLiteral  = regexp.MustCompile(`'[^'\n]{3,}'|"[^"\n]{3,}"|\x60[^\x60\n]{3,}\x60`)
 	jsAnyCall  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*\(`)
 	jsFileCall = regexp.MustCompile(`(?m)^(?:await[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*\(`)
-	jsFixture  = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+([A-Za-z_$][\w$.]*)|[\[{])`)
-	jsTestCall = regexp.MustCompile(`(?:^|[^\w$.])(?:it|test)((?:\s*\.\s*(?:only|skip|concurrent|each|fails))*)\s*(\()`)
+	jsFixture  = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+([A-Za-z_$][\w$.]*)|[\[{])`)
+	jsTestCall = regexp.MustCompile(`^(?:it|test)((?:\s*\.\s*(?:only|skip|concurrent|each|fails))*)\s*(\()`)
 	jsTestHook = regexp.MustCompile(`\b(?:beforeEach|afterEach|beforeAll|afterAll)\s*(\()`)
 	// jsInOrder is a suite that says its tests run one after another.
 	jsInOrder    = regexp.MustCompile(`\bmode\s*:\s*['"]serial['"]|\b(?:describe|test)\s*\.\s*(?:serial|sequential)\b`)
@@ -51,7 +51,10 @@ var (
 // the other test has to read the state.
 func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var tests []patternkit.JsSpanRange
-	for _, m := range jsTestCall.FindAllStringSubmatchIndex(f.Code, -1) {
+	for _, m := range matchesAtWords(jsTestCall, f.Code, "it", "test") {
+		if m[0] > 0 && f.Code[m[0]-1] == '.' {
+			continue // a method
+		}
 		if span, ok := callSpan(f, m[4]); ok {
 			tests = append(tests, span)
 		}
@@ -61,9 +64,9 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 	}
 	setUp := sync.OnceValue(func() fileSetUp { return newFileSetUp(f) }) // read only for a fixture that tests change
 	var out []*core.Violation
-	for _, m := range jsFixture.FindAllStringSubmatchIndex(f.Code, -1) {
+	for _, m := range matchesAtWords(jsFixture, f.Code, "const", "let", "var") {
 		scope, ok := suiteScope(f, m[0])
-		if !ok {
+		if !ok || !mayChangeInTest(f.Code, f.Code[m[2]:m[3]], tests) {
 			continue
 		}
 		class, made, given := "", "", ""
@@ -93,6 +96,44 @@ func checkSharedFixture(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) [
 			"Create "+fixture.name+" in beforeEach or inside each test")
 	}
 	return out
+}
+
+// matchesAtWords returns the matches of an expression that starts with one of
+// the words, in the order of the code. The words are looked for as plain text,
+// which is many times faster than the expression.
+func matchesAtWords(re *regexp.Regexp, code string, words ...string) [][]int {
+	var matches [][]int
+	for _, word := range words {
+		for at := range nameOffsets(code, word) {
+			m := re.FindStringSubmatchIndex(code[at:])
+			for i := range m {
+				if m[i] >= 0 {
+					m[i] += at
+				}
+			}
+			if m != nil {
+				matches = append(matches, m)
+			}
+		}
+	}
+	slices.SortFunc(matches, func(a, b []int) int { return a[0] - b[0] })
+	return matches
+}
+
+// jsMayChange follows a fixture in any of the forms that change it.
+var jsMayChange = regexp.MustCompile(`^(?:\s*\.\s*[\w$]+|\s*\[[^\]\n]*\])+\s*(?:\(|[-+*/]?=[^=>]|\+\+|--)`)
+
+// mayChangeInTest reports a name that a test calls a method of or gives a part a
+// value: without one there is no need to look at the tests closer.
+func mayChangeInTest(code, name string, tests []patternkit.JsSpanRange) bool {
+	return slices.ContainsFunc(tests, func(test patternkit.JsSpanRange) bool {
+		for at := range nameOffsets(code[test.Start:test.End], name) {
+			if jsMayChange.MatchString(code[test.Start+at+len(name) : test.End]) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // fileSetUp is what a test file does around its tests.
