@@ -1,0 +1,303 @@
+package moneyrules
+
+import (
+	"testing"
+
+	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
+)
+
+const decimalBranchPrelude = `package ledger
+
+import "github.com/shopspring/decimal"
+
+type Token struct {
+	Price  decimal.Decimal
+	Value  decimal.Decimal
+	Amount decimal.Decimal
+}
+
+var one = decimal.NewFromInt(1)
+
+`
+
+// Repro from a real project: the ratio was computed in a branch, next to the
+// value it has when there is nothing to divide by.
+func TestDecimalDividedBeforeMultipliedInBranch(t *testing.T) {
+	patterntest.DecimalWanted(t, NewDecimalDividedBeforeMultipliedRule(), decimalBranchPrelude+`
+func zeroByDefault(amount, part, total decimal.Decimal) decimal.Decimal {
+	var ratio decimal.Decimal
+	if total.IsPositive() {
+		ratio = part.Div(total)
+	}
+	return amount.Mul(ratio) // want
+}
+
+func received(amount, out, total decimal.Decimal, count int64) decimal.Decimal {
+	share := decimal.NewFromInt(1)
+	switch {
+	case count == 1:
+	case total.IsPositive():
+		share = out.Div(total)
+	default:
+		share = decimal.NewFromInt(1).Div(decimal.NewFromInt(count))
+	}
+	return amount.Mul(share) // want
+}
+
+func writeOff(cost, lotAmount, part, total decimal.Decimal, i int) decimal.Decimal {
+	lotPart := lotAmount
+	switch i {
+	case 0:
+	case 1:
+		lotPart = decimal.Min(part, lotAmount)
+	default:
+		lotPart = part.Div(total)
+	}
+	return cost.Mul(lotPart) // want
+}
+
+func drift(amount decimal.Decimal, token Token) decimal.Decimal {
+	price := token.Price
+	if price.IsZero() {
+		price = token.Value.Div(token.Amount)
+	}
+	return amount.Mul(price) // want
+}
+
+func oneOfTwo(amount, pct, part, total decimal.Decimal, percent bool) decimal.Decimal {
+	var ratio decimal.Decimal
+	if percent {
+		ratio = pct.Div(decimal.NewFromInt(100))
+	} else {
+		ratio = part.Div(total)
+	}
+	return amount.Mul(ratio) // want
+}
+
+func otherWay(amount, pct, part, total decimal.Decimal, percent bool) decimal.Decimal {
+	var ratio decimal.Decimal
+	if percent {
+		ratio = part.Div(total)
+	} else {
+		ratio = pct.Div(decimal.NewFromInt(100))
+	}
+	return amount.Mul(ratio) // want
+}
+
+func throughLocal(amount, part, total decimal.Decimal) decimal.Decimal {
+	ratio := one
+	if quotient := part.Div(total); quotient.IsPositive() {
+		ratio = quotient
+	}
+	share := ratio
+	return amount.Mul(share) // want
+}
+
+func inLoop(amounts []decimal.Decimal, part, total decimal.Decimal) decimal.Decimal {
+	sum := decimal.Zero
+	for i, amount := range amounts {
+		ratio := one
+		if i > 0 {
+			ratio = part.Div(total)
+		}
+		sum = sum.Add(amount.Mul(ratio)) // want
+	}
+	return sum
+}
+
+func inClosure(part, total decimal.Decimal) func(amount decimal.Decimal) decimal.Decimal {
+	return func(amount decimal.Decimal) decimal.Decimal {
+		ratio := one
+		if total.IsPositive() {
+			ratio = part.Div(total)
+		}
+		return amount.Mul(ratio) // want
+	}
+}
+
+func rewrittenOnOnePath(amount, part, total decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := part.Div(total)
+	if whole {
+		ratio = one
+	}
+	return amount.Mul(ratio) // want
+}
+
+func parameter(amount, ratio, part, total decimal.Decimal, kind int) decimal.Decimal {
+	switch kind {
+	case 1:
+		ratio = part.Div(total)
+	case 2:
+		ratio = one
+	}
+	return amount.Mul(ratio) // want
+}
+
+func scaleOfCaller(price, raw, scale decimal.Decimal, kind int) decimal.Decimal {
+	switch kind {
+	case 1:
+		scale = decimal.New(1, 6)
+	case 2:
+		scale = decimal.New(1, 18)
+	}
+	return price.Mul(raw.Div(scale)) // want
+}
+
+func mixedDivisor(amount, part, total decimal.Decimal, whole bool) decimal.Decimal {
+	divisor := decimal.New(1, 6)
+	if whole {
+		divisor = total
+	}
+	return amount.Mul(part.Div(divisor)) // want
+}
+`)
+}
+
+// What reaches the multiplication is no ratio Div rounded, or cannot be told.
+func TestDecimalDividedBeforeMultipliedInBranchAccepted(t *testing.T) {
+	patterntest.DecimalWanted(t, NewDecimalDividedBeforeMultipliedRule(), decimalBranchPrelude+`
+func rewritten(amount, part, total, fee decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
+	ratio := part.Div(total)
+	show := ratio
+	ratio = fee
+	return amount.Mul(ratio), show
+}
+
+func rewrittenInBothBranches(amount, part, total, fee decimal.Decimal, whole bool) (decimal.Decimal, decimal.Decimal) {
+	ratio := part.Div(total)
+	show := ratio
+	if whole {
+		ratio = one
+	} else {
+		ratio = fee
+	}
+	return amount.Mul(ratio), show
+}
+
+func dividedAfter(amount, part, total, fee decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
+	ratio := fee
+	taken := amount.Mul(ratio)
+	ratio = part.Div(total)
+	return taken, ratio
+}
+
+func otherBranch(amount, part, total, fee decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := fee
+	if whole {
+		ratio = part.Div(total)
+	} else {
+		return amount.Mul(ratio)
+	}
+	return ratio
+}
+
+func branchLeaves(amount, part, total, fee decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := fee
+	if whole {
+		ratio = part.Div(total)
+		return ratio
+	}
+	return amount.Mul(ratio)
+}
+
+func branchPanics(amount, part, total, fee decimal.Decimal, whole bool) decimal.Decimal {
+	ratio := fee
+	if whole {
+		ratio = part.Div(total)
+		panic(ratio.String())
+	}
+	return amount.Mul(ratio)
+}
+
+func earlierInLoop(amounts []decimal.Decimal, part, total, fee decimal.Decimal) decimal.Decimal {
+	ratio, sum := fee, decimal.Zero
+	for _, amount := range amounts {
+		sum = sum.Add(amount.Mul(ratio))
+		ratio = part.Div(total)
+	}
+	return sum
+}
+
+func percents(amount, pct decimal.Decimal, basis bool) decimal.Decimal {
+	var ratio decimal.Decimal
+	if basis {
+		ratio = pct.Div(decimal.NewFromInt(10000))
+	} else {
+		ratio = pct.Div(decimal.NewFromInt(100))
+	}
+	return amount.Mul(ratio)
+}
+
+func tokens(price, raw decimal.Decimal, native bool) decimal.Decimal {
+	scale := decimal.New(1, 6)
+	if native {
+		scale = decimal.New(1, 18)
+	}
+	return price.Mul(raw.Div(scale))
+}
+
+func tokensDeclared(price, raw decimal.Decimal, native bool, decimals int32) decimal.Decimal {
+	var scale, count decimal.Decimal
+	if native {
+		scale = decimal.New(1, decimals)
+	} else {
+		scale = decimal.NewFromInt(100)
+	}
+	if raw.IsPositive() {
+		count = raw.Div(scale)
+	}
+	return price.Mul(count)
+}
+
+func namesake(amount, part, total decimal.Decimal, whole bool) (decimal.Decimal, string) {
+	ratio, text := one, ""
+	if whole {
+		ratio := part
+		ratio = part.Div(total)
+		text = ratio.String()
+	} else {
+		ratio = part
+	}
+	return amount.Mul(ratio), text
+}
+
+func byAddress(amount, part, total decimal.Decimal, fill func(*decimal.Decimal)) decimal.Decimal {
+	ratio := one
+	if total.IsPositive() {
+		ratio = part.Div(total)
+	}
+	fill(&ratio)
+	return amount.Mul(ratio)
+}
+
+func byClosure(amount, part, total, fee decimal.Decimal) decimal.Decimal {
+	ratio := one
+	if total.IsPositive() {
+		ratio = part.Div(total)
+	}
+	func() { ratio = fee }()
+	return amount.Mul(ratio)
+}
+
+func ranged(amount, part, total decimal.Decimal, fees []decimal.Decimal) decimal.Decimal {
+	ratio, sum := one, decimal.Zero
+	if total.IsPositive() {
+		ratio = part.Div(total)
+	}
+	for _, ratio = range fees {
+		sum = sum.Add(amount.Mul(ratio))
+	}
+	return sum
+}
+
+func days(amount, worked, inMonth decimal.Decimal, partial bool) decimal.Decimal {
+	weight := one
+	if partial {
+		weight = worked.Div(inMonth.Mul(daysPerMonth))
+	}
+	return amount.Mul(weight)
+}
+
+var daysPerMonth = decimal.NewFromInt(30)
+`)
+}

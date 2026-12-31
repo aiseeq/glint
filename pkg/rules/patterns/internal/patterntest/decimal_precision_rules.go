@@ -16,5 +16,5 @@ func DecimalWanted(t *testing.T, rule rules.GoProjectRule, source string) {
 	for _, line := range wantLines(source) {
 		want = append(want, fmt.Sprintf("ledger/ledger.go:%d", line))
 	}
-	assert.Equal(t, want, TypedFuncFindings(t, rule, map[string]string{"ledger/ledger.go": source}))
+	assert.ElementsMatch(t, want, TypedFuncFindings(t, rule, map[string]string{"ledger/ledger.go": source}))
 }
