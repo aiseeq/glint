@@ -2,7 +2,6 @@ package errrules
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"slices"
 
@@ -35,52 +34,17 @@ func branchErrorCalls(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, be
 	if checked == nil || deferNames(info, fn, checked) {
 		return nil
 	}
+	branches, noElse := patternkit.ForkBranches(before[len(before)-1])
+	if noElse {
+		return nil
+	}
 	var calls []*ast.CallExpr
-	for _, branch := range forkBranches(before[len(before)-1]) {
+	for _, branch := range branches {
 		if call := lastErrorCall(info, branch, checked); call != nil {
 			calls = append(calls, call)
 		}
 	}
 	return calls
-}
-
-// forkBranches returns the statement lists of an if/else or a switch, without
-// the break a case ends with; nil for another statement.
-func forkBranches(stmt ast.Stmt) [][]ast.Stmt {
-	var clauses *ast.BlockStmt
-	switch node := stmt.(type) {
-	case *ast.IfStmt:
-		switch other := node.Else.(type) {
-		case *ast.BlockStmt:
-			return [][]ast.Stmt{node.Body.List, other.List}
-		case *ast.IfStmt:
-			if rest := forkBranches(other); rest != nil {
-				return append(rest, node.Body.List)
-			}
-		}
-		return nil
-	case *ast.SwitchStmt:
-		clauses = node.Body
-	case *ast.TypeSwitchStmt:
-		clauses = node.Body
-	default:
-		return nil
-	}
-	var branches [][]ast.Stmt
-	for _, stmt := range clauses.List {
-		clause, ok := stmt.(*ast.CaseClause)
-		if !ok {
-			continue
-		}
-		list := clause.Body
-		if len(list) > 0 {
-			if last, ok := list[len(list)-1].(*ast.BranchStmt); ok && last.Tok == token.BREAK && last.Label == nil {
-				list = list[:len(list)-1]
-			}
-		}
-		branches = append(branches, list)
-	}
-	return branches
 }
 
 // lastErrorCall returns the call whose error the last statement of a branch

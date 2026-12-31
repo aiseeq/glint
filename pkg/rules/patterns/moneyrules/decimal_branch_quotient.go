@@ -39,7 +39,8 @@ func branchRatios(info *types.Info, body *ast.BlockStmt, isRatio func(*ast.CallE
 	patternkit.ForEachStmtList(body, func(list []ast.Stmt) {
 		for i, stmt := range list {
 			ratios := map[*types.Var]*ast.CallExpr{}
-			for _, branch := range branchesOf(stmt) {
+			branches, _ := patternkit.ForkBranches(stmt)
+			for _, branch := range branches {
 				v, div := endingQuotient(info, branch)
 				if div != nil && ratios[v] == nil && !shared[v] && isRatio(div) && !scaled(div.Args[0]) {
 					ratios[v] = div
@@ -51,32 +52,6 @@ func branchRatios(info *types.Info, body *ast.BlockStmt, isRatio func(*ast.CallE
 		}
 	})
 	return reads
-}
-
-// branchesOf returns the statement lists of an if or a switch.
-func branchesOf(stmt ast.Stmt) [][]ast.Stmt {
-	var clauses *ast.BlockStmt
-	switch node := stmt.(type) {
-	case *ast.IfStmt:
-		branches := [][]ast.Stmt{node.Body.List}
-		if block, ok := node.Else.(*ast.BlockStmt); ok {
-			return append(branches, block.List)
-		}
-		return append(branches, branchesOf(node.Else)...)
-	case *ast.SwitchStmt:
-		clauses = node.Body
-	case *ast.TypeSwitchStmt:
-		clauses = node.Body
-	default:
-		return nil
-	}
-	var branches [][]ast.Stmt
-	for _, stmt := range clauses.List {
-		if clause, ok := stmt.(*ast.CaseClause); ok {
-			branches = append(branches, clause.Body)
-		}
-	}
-	return branches
 }
 
 // endingQuotient returns the variable the last statement of a branch assigns a
