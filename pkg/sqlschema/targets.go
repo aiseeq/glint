@@ -214,8 +214,8 @@ func notNullOperands(qual *pgquery.Node) []*pgquery.Node {
 		if test := denied.GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
 			return []*pgquery.Node{test.GetArg()}
 		}
-		// NOT (at < $1) is NULL where at is; NOT of a row comparison may hold.
-		if expr := denied.GetAExpr(); expr != nil && expr.GetLexpr().GetRowExpr() == nil && expr.GetRexpr().GetRowExpr() == nil {
+		// NOT (at < $1) is NULL where at is.
+		if expr := denied.GetAExpr(); expr != nil {
 			switch expr.GetKind() {
 			case pgquery.A_Expr_Kind_AEXPR_OP, pgquery.A_Expr_Kind_AEXPR_LIKE, pgquery.A_Expr_Kind_AEXPR_ILIKE:
 				return []*pgquery.Node{expr.GetLexpr(), expr.GetRexpr()}

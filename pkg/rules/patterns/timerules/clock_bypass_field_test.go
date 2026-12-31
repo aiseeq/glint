@@ -121,6 +121,8 @@ func (s *Store) Load(log func(time.Duration)) {
 	defer observe("load", time.Now())
 	start := time.Now()
 	defer observe("stat", start)
+	began := time.Now()
+	observe("list", began)
 }
 
 func observe(string, time.Time) {}

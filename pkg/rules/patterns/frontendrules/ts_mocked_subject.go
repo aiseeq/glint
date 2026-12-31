@@ -106,7 +106,7 @@ func (s replacedFunc) asserted(f patternkit.JsFlat) []int {
 			continue
 		}
 		ofResult := slices.ContainsFunc(results, func(r callResult) bool {
-			return r.span.Start < open && open < r.span.End && r.used.MatchString(subject) && !r.mayChange(subject, f.Code[min(r.made, open):open])
+			return open < r.span.End && r.used.MatchString(subject) && !r.mayChange(subject, f.Code[min(r.made, open):open])
 		})
 		if ofResult || call.MatchString(subject) && !s.restored(f, open) {
 			opens = append(opens, open)
