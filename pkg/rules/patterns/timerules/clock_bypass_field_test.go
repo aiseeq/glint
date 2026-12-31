@@ -47,10 +47,22 @@ type Embedded struct {
 }
 
 func (e *Embedded) Push() { func() { _ = time.Now().UTC() }() }
+
+func (s *Store) Late() bool {
+	now := time.Now()
+	return now.After(s.at)
+}
+
+func (s *Store) Save(put func(at time.Time)) {
+	at := time.Now()
+	put(at)
+}
+
+func (s *Store) Close() { defer func() { s.at = time.Now() }() }
 `,
 	}))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"store/store.go:15", "store/store.go:18", "store/store.go:26", "store/store.go:33"}, patterntest.FoundLines(violations))
+	assert.Equal(t, []string{"store/store.go:15", "store/store.go:18", "store/store.go:26", "store/store.go:33", "store/store.go:36", "store/store.go:41", "store/store.go:45"}, patterntest.FoundLines(violations))
 	assert.Contains(t, violations[0].Message, "the field now")
 }
 
@@ -112,6 +124,28 @@ func (s *Store) Load(log func(time.Duration)) {
 }
 
 func observe(string, time.Time) {}
+
+type metrics interface{ Observe(op string, start time.Time, err error) }
+
+func (s *Store) Observed(m metrics) (err error) {
+	start := time.Now()
+	defer func() { m.Observe("load", start, err) }()
+	before := time.Now()
+	m.Observe("stat", before, nil)
+	return nil
+}
+
+func (s *Store) Steps(log func(time.Duration)) {
+	t0 := time.Now()
+	t1 := time.Now()
+	log(t1.Sub(t0))
+	last := time.Now()
+	for range 10 {
+		if time.Since(last) > time.Second {
+			last = time.Now()
+		}
+	}
+}
 
 func (s *Store) Moment() time.Time {
 	now := s.now

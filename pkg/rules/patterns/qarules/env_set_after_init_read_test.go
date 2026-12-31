@@ -37,6 +37,9 @@ func TestEnvSetAfterInitRead(t *testing.T) {
 	}
 	assert.Equal(t, []string{"upload/up_test.go:12"}, envInitFindings(t, "var bucket = os.Getenv(\"UPLOAD_BUCKET\")\n",
 		"func TestMain(m *testing.M) {\n\tos.Setenv(\"UPLOAD_BUCKET\", \"test-bucket\")\n\tos.Exit(m.Run())\n}\n"))
+	// The process wrapper of the package has methods named as those of testing.
+	assert.Equal(t, []string{"upload/up_test.go:16"}, envInitFindings(t, "var bucket = os.Getenv(\"UPLOAD_BUCKET\")\n",
+		"type cli struct{}\n\nfunc (cli) Run() { _ = exec.Command(\"upload\").Run() }\n\nfunc TestUpload(t *testing.T) {\n\tt.Run(\"set\", func(t *testing.T) { t.Setenv(\"UPLOAD_BUCKET\", \"b\"); target() })\n}\n"))
 }
 
 func TestEnvSetAfterInitRead_ReadLater(t *testing.T) {

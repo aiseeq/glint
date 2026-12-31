@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,34 +136,18 @@ func comparesWithNil(info *types.Info, body ast.Node, clock *types.Var) bool {
 }
 
 // realTimeReads returns the reads that need the real clock: the ends of a
-// measured interval, also one a deferred call is given the start of, a moment the runtime or the kernel waits for (the deadline
-// of a connection or a context) and the end of a wait the method itself keeps:
+// measured interval, also when the start of it is given to what records it, a
+// moment the runtime or the kernel waits for (the deadline of a connection or a
+// context) and the end of a wait the method itself keeps:
 //
 //	deadline := time.Now().Add(wait)
 //	for time.Now().Before(deadline) {
 func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
-	real := elapsedStartVariables(fn, info)
-	mark := func(node ast.Node) {
-		ast.Inspect(node, func(part ast.Node) bool {
-			if read, ok := part.(*ast.CallExpr); ok && isNamedStandardCall(info, read, "Now") {
-				real[read] = true
-			}
-			return true
-		})
-	}
-	moments := localMoments(info, fn.Body)
+	reads := &clockReads{info: info, moments: localMoments(info, fn.Body), real: elapsedStartVariables(fn, info)}
 	waits := waitsOnTimer(info, fn.Body)
-	markArguments := func(call *ast.CallExpr) {
-		for _, arg := range call.Args {
-			mark(arg)
-			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && moments[info.Uses[id]] != nil {
-				mark(moments[info.Uses[id]])
-			}
-		}
-	}
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if deferred, ok := node.(*ast.DeferStmt); ok {
-			markArguments(deferred.Call)
+			reads.markArguments(deferred.Call)
 		}
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
@@ -172,30 +157,90 @@ func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
 		if called == nil {
 			return true
 		}
+		for i, arg := range call.Args { // metrics.Observe("load", start, err)
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && (startName.MatchString(id.Name) || startName.MatchString(parameterName(called, i))) {
+				reads.mark(reads.momentOf(arg)...)
+			}
+		}
 		switch called.Name() {
 		case "SetDeadline", "SetReadDeadline", "SetWriteDeadline", "WithDeadline", "WithDeadlineCause":
-			markArguments(call)
+			reads.markArguments(call)
 		case "Before", "After", "Compare", "Sub", "Until", "Since":
 			if called.Pkg() == nil || called.Pkg().Path() != "time" || len(call.Args) != 1 {
 				return true
 			}
-			operands := []ast.Expr{call.Args[0]}
-			if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-				operands = append(operands, selector.X)
-			}
-			for _, operand := range operands {
-				if id, ok := ast.Unparen(operand).(*ast.Ident); ok && moments[info.Uses[id]] != nil && readsRealClock(info, call) {
-					mark(moments[info.Uses[id]])
-					mark(call)
-				}
-			}
+			reads.markInterval(call)
 			if waits {
-				mark(call)
+				reads.mark(call)
 			}
 		}
 		return true
 	})
-	return real
+	return reads.real
+}
+
+// clockReads collects the reads of the standard clock a function has by right.
+type clockReads struct {
+	info    *types.Info
+	moments map[types.Object][]ast.Expr
+	real    map[*ast.CallExpr]bool
+}
+
+func (r *clockReads) mark(exprs ...ast.Expr) {
+	for _, expr := range exprs {
+		ast.Inspect(expr, func(part ast.Node) bool {
+			if read, ok := part.(*ast.CallExpr); ok && isNamedStandardCall(r.info, read, "Now") {
+				r.real[read] = true
+			}
+			return true
+		})
+	}
+}
+
+// momentOf returns what a local variable that holds a moment is given.
+func (r *clockReads) momentOf(expr ast.Expr) []ast.Expr {
+	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		return r.moments[r.info.Uses[id]]
+	}
+	return nil
+}
+
+func (r *clockReads) markArguments(call *ast.CallExpr) {
+	r.mark(call.Args...)
+	for _, arg := range call.Args {
+		r.mark(r.momentOf(arg)...)
+	}
+}
+
+// markInterval marks the ends of an interval both of whose ends come from the
+// standard clock: t1.Sub(t0), time.Until(deadline).
+func (r *clockReads) markInterval(call *ast.CallExpr) {
+	operands := []ast.Expr{call.Args[0]}
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && r.info.Selections[selector] != nil {
+		operands = append(operands, selector.X)
+	}
+	if !readsRealClock(r.info, call) && slices.ContainsFunc(operands, func(operand ast.Expr) bool { return r.momentOf(operand) == nil }) {
+		return
+	}
+	for _, operand := range operands {
+		if moment := r.momentOf(operand); moment != nil {
+			r.mark(moment...)
+			r.mark(call)
+		}
+	}
+}
+
+// startName is a variable or a parameter that holds the start of a measured
+// interval; startedAt is a moment to keep.
+var startName = regexp.MustCompile(`^(?:start|started|begin|began|since|t0)$`)
+
+// parameterName returns the name of the parameter a function takes an argument by.
+func parameterName(called types.Object, index int) string {
+	signature, ok := called.Type().Underlying().(*types.Signature)
+	if !ok || index >= signature.Params().Len() {
+		return ""
+	}
+	return signature.Params().At(index).Name()
 }
 
 // readsRealClock reports an expression that reads the standard clock.
@@ -211,17 +256,26 @@ func readsRealClock(info *types.Info, expr ast.Expr) bool {
 }
 
 // localMoments returns the local variables given a moment read from the
-// standard clock, with the expression that gives it.
-func localMoments(info *types.Info, body ast.Node) map[types.Object]ast.Expr {
-	moments := make(map[types.Object]ast.Expr)
+// standard clock, with the expressions that give it: last = time.Now() in a loop
+// too.
+func localMoments(info *types.Info, body ast.Node) map[types.Object][]ast.Expr {
+	moments := make(map[types.Object][]ast.Expr)
 	ast.Inspect(body, func(node ast.Node) bool {
 		assign, ok := node.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != len(assign.Rhs) {
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
 			return true
 		}
 		for i, left := range assign.Lhs {
-			if id, ok := left.(*ast.Ident); ok && info.Defs[id] != nil && readsRealClock(info, assign.Rhs[i]) {
-				moments[info.Defs[id]] = assign.Rhs[i]
+			id, ok := left.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			object := info.ObjectOf(id)
+			if object == nil || object.Pos() < body.Pos() || object.Pos() > body.End() {
+				continue
+			}
+			if readsRealClock(info, assign.Rhs[i]) {
+				moments[object] = append(moments[object], assign.Rhs[i])
 			}
 		}
 		return true

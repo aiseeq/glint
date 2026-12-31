@@ -106,6 +106,10 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id FROM jobs WHERE active = true ORDER BY finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs WHERE status = 'done' ORDER BY reviewed_at DESC LIMIT 20",
 		"SELECT a.id FROM jobs a JOIN jobs b ON b.id = a.owner_id WHERE b.status = 'done' ORDER BY a.finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE (id, finished_at) < ($1, $2) ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE (finished_at, id) <> ($1, $2) ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE finished_at < $1 OR id < $2 ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE COALESCE(finished_at, now()) < $1 ORDER BY finished_at DESC LIMIT 20",
 	} {
 		assert.Equal(t, 1, findings(sql), sql)
 	}
@@ -126,6 +130,12 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id FROM jobs WHERE owner_id = $1 AND status = 'done' ORDER BY finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs j WHERE j.reason IS NOT NULL ORDER BY j.reviewed_at DESC LIMIT 20",
 		"SELECT id FROM jobs WHERE NOT (finished_at IS NULL) ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE (finished_at, id) < ($1, $2) ORDER BY finished_at DESC, id DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE (id, finished_at) = ($1, $2) ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE finished_at < $1 OR (finished_at = $1 AND id < $2) ORDER BY finished_at DESC, id DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE now() - finished_at < interval '1 day' ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE date_trunc('day', finished_at) = $1 ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE (finished_at AT TIME ZONE 'UTC')::date = $1 ORDER BY finished_at DESC LIMIT 20",
 	} {
 		assert.Zero(t, findings(sql), sql)
 	}

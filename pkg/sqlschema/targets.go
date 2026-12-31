@@ -1,6 +1,7 @@
 package sqlschema
 
 import (
+	"maps"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -107,30 +108,105 @@ func appendSources(sources []targetSource, quals []*pgquery.Node, item *pgquery.
 	return sources, quals
 }
 
-// markNotNull records the columns a condition keeps NULL out of: its AND
-// terms that are IS NOT NULL or a comparison NULL never passes.
+// markNotNull records the columns a condition keeps NULL out of: where one is
+// NULL, the condition is not true.
 func markNotNull(qual *pgquery.Node, sources []targetSource) {
-	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
-		for _, arg := range boolExpr.GetArgs() {
-			markNotNull(arg, sources)
+	for read := range notNullReads(qual, sources) {
+		if read.source.notNull == nil {
+			read.source.notNull = make(map[string]bool)
 		}
-		return
-	}
-	for _, operand := range notNullOperands(qual) {
-		for operand.GetTypeCast() != nil {
-			operand = operand.GetTypeCast().GetArg()
-		}
-		if source, column, ok := resolveColumn(operand.GetColumnRef(), sources); ok {
-			if source.notNull == nil {
-				source.notNull = make(map[string]bool)
-			}
-			source.notNull[column] = true
-		}
+		read.source.notNull[read.column] = true
 	}
 }
 
+// columnRead is a column of a source.
+type columnRead struct {
+	source *targetSource
+	column string
+}
+
+// notNullReads returns the columns that are not NULL where a condition holds:
+// those of any AND term, and those every OR term keeps NULL out of.
+func notNullReads(qual *pgquery.Node, sources []targetSource) map[columnRead]bool {
+	reads := make(map[columnRead]bool)
+	switch boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() {
+	case pgquery.BoolExprType_AND_EXPR:
+		for _, arg := range boolExpr.GetArgs() {
+			maps.Copy(reads, notNullReads(arg, sources))
+		}
+		return reads
+	case pgquery.BoolExprType_OR_EXPR:
+		reads = notNullReads(boolExpr.GetArgs()[0], sources)
+		for _, arg := range boolExpr.GetArgs()[1:] {
+			other := notNullReads(arg, sources)
+			maps.DeleteFunc(reads, func(read columnRead, _ bool) bool { return !other[read] })
+		}
+		return reads
+	}
+	for _, operand := range notNullOperands(qual) {
+		for _, ref := range strictColumns(operand) {
+			if source, column, ok := resolveColumn(ref, sources); ok {
+				reads[columnRead{source, column}] = true
+			}
+		}
+	}
+	return reads
+}
+
+// strictFunctions give NULL for NULL.
+var strictFunctions = map[string]bool{
+	"abs": true, "age": true, "btrim": true, "ceil": true, "date": true, "date_part": true, "date_trunc": true, "extract": true,
+	"floor": true, "length": true, "lower": true, "ltrim": true, "round": true, "rtrim": true, "timezone": true, "to_char": true, "upper": true,
+}
+
+// strictColumns returns the columns an expression cannot do without: it is NULL
+// where one of them is.
+func strictColumns(expr *pgquery.Node) []*pgquery.ColumnRef {
+	switch {
+	case expr.GetColumnRef() != nil:
+		return []*pgquery.ColumnRef{expr.GetColumnRef()}
+	case expr.GetTypeCast() != nil:
+		return strictColumns(expr.GetTypeCast().GetArg())
+	case expr.GetAExpr().GetKind() == pgquery.A_Expr_Kind_AEXPR_OP:
+		return append(strictColumns(expr.GetAExpr().GetLexpr()), strictColumns(expr.GetAExpr().GetRexpr())...)
+	case strictFunctions[functionName(expr.GetFuncCall())]:
+		var columns []*pgquery.ColumnRef
+		for _, arg := range expr.GetFuncCall().GetArgs() {
+			columns = append(columns, strictColumns(arg)...)
+		}
+		return columns
+	}
+	return nil
+}
+
+// comparedParts returns the parts of a side of a comparison that are not NULL
+// where it holds. (at, id) < ($1, $2) is decided by the second column only where
+// the first ones are equal, and <> by any one that differs.
+func comparedParts(expr *pgquery.A_Expr, side *pgquery.Node) []*pgquery.Node {
+	row := side.GetRowExpr().GetArgs()
+	if len(row) == 0 {
+		return []*pgquery.Node{side}
+	}
+	switch expr.GetName()[len(expr.GetName())-1].GetString_().GetSval() {
+	case "=":
+		return row
+	case "<", "<=", ">", ">=":
+		return row[:1]
+	}
+	return nil
+}
+
+// functionName returns the name of a function without its schema, in lower case.
+func functionName(call *pgquery.FuncCall) string {
+	name := call.GetFuncname()
+	if len(name) == 0 {
+		return ""
+	}
+	return strings.ToLower(name[len(name)-1].GetString_().GetSval())
+}
+
 // notNullOperands returns the expressions that are not NULL where a condition
-// without AND holds.
+// without AND and OR holds.
 func notNullOperands(qual *pgquery.Node) []*pgquery.Node {
 	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_NOT_EXPR { // NOT (at IS NULL)
 		if test := boolExpr.GetArgs()[0].GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
@@ -145,16 +221,14 @@ func notNullOperands(qual *pgquery.Node) []*pgquery.Node {
 		case pgquery.A_Expr_Kind_AEXPR_OP, pgquery.A_Expr_Kind_AEXPR_OP_ANY, pgquery.A_Expr_Kind_AEXPR_OP_ALL,
 			pgquery.A_Expr_Kind_AEXPR_IN, pgquery.A_Expr_Kind_AEXPR_LIKE, pgquery.A_Expr_Kind_AEXPR_ILIKE,
 			pgquery.A_Expr_Kind_AEXPR_BETWEEN, pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN, pgquery.A_Expr_Kind_AEXPR_SIMILAR:
-			return []*pgquery.Node{expr.GetLexpr(), expr.GetRexpr()}
+			return append(comparedParts(expr, expr.GetLexpr()), comparedParts(expr, expr.GetRexpr())...)
 		}
 	}
 	if link := qual.GetSubLink(); link.GetTestexpr() != nil && link.GetSubLinkType() == pgquery.SubLinkType_ANY_SUBLINK {
 		return []*pgquery.Node{link.GetTestexpr()}
 	}
-	if call := qual.GetFuncCall(); len(call.GetArgs()) > 0 {
-		if name := call.GetFuncname(); len(name) > 0 && strings.EqualFold(name[len(name)-1].GetString_().GetSval(), "starts_with") {
-			return []*pgquery.Node{call.GetArgs()[0]}
-		}
+	if call := qual.GetFuncCall(); functionName(call) == "starts_with" && len(call.GetArgs()) > 0 {
+		return []*pgquery.Node{call.GetArgs()[0]}
 	}
 	return nil
 }

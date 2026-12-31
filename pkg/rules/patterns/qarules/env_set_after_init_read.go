@@ -68,7 +68,7 @@ func (r *EnvSetAfterInitReadRule) AnalyzeGoProject(ctx *core.GoProjectContext) (
 		}
 		dir := filepath.Dir(file.RelPath)
 		if packages[dir] == nil {
-			packages[dir] = &envPackage{constants: make(map[string]string), readers: make(map[string]int), functions: make(map[string][]ast.Node), reads: make(map[string]envInitRead)}
+			packages[dir] = &envPackage{constants: make(map[string]string), readers: make(map[string]int), functions: make(map[string][]*ast.FuncDecl), reads: make(map[string]envInitRead)}
 		}
 		packages[dir].declare(file)
 		if strings.HasSuffix(file.RelPath, "_test.go") {
@@ -98,7 +98,7 @@ func (r *EnvSetAfterInitReadRule) testFile(file *core.FileContext, pkg *envPacka
 	var violations []*core.Violation
 	for _, decl := range file.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || pkg.startsProcess(fn.Body) {
+		if !ok || fn.Body == nil || pkg.startsProcess(fn) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -134,11 +134,11 @@ func (r *EnvSetAfterInitReadRule) testFile(file *core.FileContext, pkg *envPacka
 
 // envPackage is what the rule knows of the Go files of a directory.
 type envPackage struct {
-	constants map[string]string      // package-level string constants
-	readers   map[string]int         // functions that read the variable their parameter names, with its index
-	reads     map[string]envInitRead // variables read at initialization
-	functions map[string][]ast.Node  // bodies of the functions and methods, by name
-	starters  map[string]bool        // names of those that start a process
+	constants map[string]string          // package-level string constants
+	readers   map[string]int             // functions that read the variable their parameter names, with its index
+	reads     map[string]envInitRead     // variables read at initialization
+	functions map[string][]*ast.FuncDecl // functions and methods, by name
+	starters  map[string]bool            // names of those that start a process
 }
 
 // findStarters names the functions that start a process, directly or through
@@ -147,8 +147,8 @@ func (p *envPackage) findStarters() {
 	p.starters = make(map[string]bool)
 	for grown := true; grown; {
 		grown = false
-		for name, bodies := range p.functions {
-			if !p.starters[name] && slices.ContainsFunc(bodies, p.startsProcess) {
+		for name, declared := range p.functions {
+			if !p.starters[name] && slices.ContainsFunc(declared, p.startsProcess) {
 				p.starters[name], grown = true, true
 			}
 		}
@@ -168,7 +168,7 @@ func (p *envPackage) declare(file *core.FileContext) {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		p.functions[fn.Name.Name] = append(p.functions[fn.Name.Name], fn.Body)
+		p.functions[fn.Name.Name] = append(p.functions[fn.Name.Name], fn)
 		if fn.Recv != nil {
 			continue
 		}
@@ -323,19 +323,47 @@ func readsEnvNamed(body ast.Node, parameter string) bool {
 
 // startsProcess reports a function that uses os/exec or calls one that does:
 // the process it starts reads the environment anew.
-func (p *envPackage) startsProcess(body ast.Node) bool {
+func (p *envPackage) startsProcess(fn *ast.FuncDecl) bool {
+	body, tests := fn.Body, testingNames(fn)
 	return helpers.ContainsNode(body, func(call *ast.CallExpr) bool {
 		switch called := call.Fun.(type) {
 		case *ast.Ident:
 			return p.starters[called.Name]
 		case *ast.SelectorExpr:
-			return p.starters[called.Sel.Name]
+			receiver, _ := called.X.(*ast.Ident)
+			return p.starters[called.Sel.Name] && (receiver == nil || !tests[receiver.Name])
 		}
 		return false
 	}) || helpers.ContainsNode(body, func(selector *ast.SelectorExpr) bool {
 		pkg, ok := selector.X.(*ast.Ident)
 		return ok && (pkg.Name == "exec" || pkg.Name == "os" && (selector.Sel.Name == "Environ" || selector.Sel.Name == "StartProcess"))
 	})
+}
+
+// testingNames returns the parameters of a function and of the closures in it
+// that package testing gives: t.Run starts no process, though a wrapper of a
+// process has a method named Run too.
+func testingNames(fn *ast.FuncDecl) map[string]bool {
+	names := make(map[string]bool)
+	ast.Inspect(fn, func(node ast.Node) bool {
+		field, ok := node.(*ast.Field)
+		if !ok {
+			return true
+		}
+		typ := field.Type
+		if star, ok := typ.(*ast.StarExpr); ok {
+			typ = star.X
+		}
+		if selector, ok := typ.(*ast.SelectorExpr); ok {
+			if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "testing" {
+				for _, name := range field.Names {
+					names[name.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	return names
 }
 
 func assignsName(body ast.Node, name string) bool {

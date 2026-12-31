@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -50,6 +51,8 @@ var (
 	jsLiteral      = regexp.MustCompile("^\\s*(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`$]*`|/[^\n]+/[a-z]*)\\s*$")
 	notSubjectPath = regexp.MustCompile(`(?i)(?:^|/)(?:testdata|__?fixtures?__?|fixtures?|snapshots?|dist|build|generated|gen)(?:/|$)|generated|\.gen\.|_gen\.|\.pb\.|\.d\.ts$|\.config\.`)
 	jsSourceRead   = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:fs\s*\.\s*(?:promises\s*\.\s*)?)?readFile(?:Sync)?\s*(\()`)
+	jsChangesDir   = regexp.MustCompile(`\bprocess\s*\.\s*chdir\s*\(`)
+	jsTestCall     = regexp.MustCompile(`\b(?:it|test)(?:\s*\.\s*\w+)*\s*\([^()\n]*$`)
 	jsIdentifier   = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 	jsStringText   = regexp.MustCompile(`['"` + "`" + `]([^'"` + "`" + `\n]+)['"` + "`" + `]`)
 )
@@ -70,8 +73,12 @@ func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		return r.goTest(ctx)
 	}
 	f := patternkit.NewJSFlat(ctx)
+	moved := jsMovedSpans(f)
 	var violations []*core.Violation
 	for _, m := range jsSourceRead.FindAllStringSubmatchIndex(f.Code, -1) {
+		if slices.ContainsFunc(moved, func(span patternkit.JsSpanRange) bool { return span.Start <= m[0] && m[0] < span.End }) {
+			continue
+		}
 		args := f.CallArgs(m[4])
 		if len(args) == 0 {
 			continue
@@ -104,6 +111,22 @@ func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 	return violations
 }
 
+// jsMovedSpans returns the places where a path is not counted from the project:
+// the test that calls process.chdir, or the whole file when a hook or a helper does.
+func jsMovedSpans(f patternkit.JsFlat) []patternkit.JsSpanRange {
+	var spans []patternkit.JsSpanRange
+	for _, m := range jsChangesDir.FindAllStringIndex(f.Code, -1) {
+		span := patternkit.JsSpanRange{Start: 0, End: len(f.Code)}
+		if fn, ok := f.EnclosingFunction(m[0]); ok && jsTestCall.MatchString(f.Code[:fn.Start]) {
+			if closing, ok := f.Closing(fn.Brace); ok {
+				span = patternkit.JsSpanRange{Start: fn.Brace, End: closing}
+			}
+		}
+		spans = append(spans, span)
+	}
+	return spans
+}
+
 func (r *SourceTextAssertionRule) report(violations []*core.Violation, ctx *core.FileContext, line int, source string) []*core.Violation {
 	return patternkit.JsReport(violations, r.BaseRule, ctx, line,
 		"The test looks for a string in the source file "+source+" — it passes whatever the code does, and a rename breaks it",
@@ -131,7 +154,7 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 	var violations []*core.Violation
 	for _, decl := range ctx.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") || changesDirectory(fn.Body) {
 			continue
 		}
 		sources := make(map[string]string) // variable holding a text -> file name
@@ -163,6 +186,12 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 		})
 	}
 	return violations
+}
+
+// changesDirectory reports t.Chdir or os.Chdir: a path is counted from there,
+// often from a directory where the test has a generator write its files.
+func changesDirectory(body ast.Node) bool {
+	return helpers.ContainsNode(body, func(selector *ast.SelectorExpr) bool { return selector.Sel.Name == "Chdir" })
 }
 
 // goSourceRead returns the source of the project a call reads.
@@ -268,7 +297,8 @@ func jsPath(f patternkit.JsFlat, start, end, depth int) ([]string, bool) {
 		return nil, false
 	}
 	var parts []string
-	for _, id := range jsIdentifier.FindAllString(f.Code[start:end], -1) {
+	code := strings.ReplaceAll(f.Code[start:end], "${", "  ") // `${__dirname}/app.ts`
+	for _, id := range jsIdentifier.FindAllString(code, -1) {
 		if jsPathWords[id] {
 			continue
 		}
