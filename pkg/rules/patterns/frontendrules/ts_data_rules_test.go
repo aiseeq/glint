@@ -346,6 +346,8 @@ func TestMetricFallbackZeroStartsCount(t *testing.T) {
 		"const percent = (job.percent ?? 0) + 10\nconst next = 1",
 		"const percent = (job.percent ?? 0)\n  + 10\n",
 		"return (job.percent ?? 0) > 0",
+		"const busy = limit > (job.percent ?? 0)",
+		"const busy = limit >= (job.percent ?? 0)",
 		"totals.sum = (totals.sum ?? 0) + value",
 		"totals.sum = (totals?.sum ?? 0) + value * 2",
 		"if (value) totals.sum = (totals.sum ?? 0) + value",
@@ -358,6 +360,8 @@ func TestMetricFallbackZeroStartsCount(t *testing.T) {
 	}
 	for _, line := range []string{
 		"const rate = stats.rate ?? 0",
+		"const rate = () => stats.rate ?? 0",
+		"const [rate] = useState<number>(stats.rate ?? 0)",
 		"const percent = (t.percent ?? 0) + bonus",
 		"const percent = bonus + (t.percent ?? 0)",
 		"const percent = (t.percent ?? 0) + 0",

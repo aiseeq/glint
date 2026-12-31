@@ -617,6 +617,7 @@ var (
 	jsConditionCompareSuffix = regexp.MustCompile(`(?:===?|!==?|<=|>=|<|>)$`)
 	jsNumberAfterPlus        = regexp.MustCompile(`^\s*\+\s*(\d[\d_]*(?:\.\d+)?)\s*(?:[^\s\w.+\-*/%]|\n\s*[^\s.+\-*/%]|$)`)
 	jsTextOrZeroAfterPlus    = regexp.MustCompile("^\\+\\s*(?:['\"`]|0[0_.]*(?:[^\\w.]|$))")
+	jsTypeArgumentsEnd       = regexp.MustCompile(`[\w$]<[\w$.,|\[\] ]+>$`)
 	jsArithmeticSuffix       = regexp.MustCompile(`[+\-*/%]\s*$`)
 	jsAssignedBefore         = regexp.MustCompile(`([\w$\])])\s*=\s*$`)
 	jsKeywordBeforeParen     = regexp.MustCompile(`(?:^|[^\w$.])(?:return|case|await|yield|typeof|void|else|in|of)$`)
@@ -683,7 +684,7 @@ func metricFallbackIsCompared(f patternkit.JsFlat, start, end int) bool {
 		cursor--
 	}
 	before := strings.TrimRight(code[:cursor], " \t\r\n")
-	return jsConditionCompareSuffix.MatchString(before[max(0, len(before)-len("===")):])
+	return !strings.HasSuffix(before, "=>") && jsConditionCompareSuffix.MatchString(before[max(0, len(before)-len("===")):])
 }
 
 // metricFallbackStartsCount reports whether the zero at [start, end) is where a
@@ -792,6 +793,9 @@ func isGroupingParen(code string, open int) bool {
 	}
 	if jsKeywordBeforeParen.MatchString(before[max(0, len(before)-10):]) {
 		return true
+	}
+	if jsTypeArgumentsEnd.MatchString(before[max(0, len(before)-100):]) {
+		return false // useState<number>(x)
 	}
 	last := before[len(before)-1]
 	return (last < 'a' || last > 'z') && (last < 'A' || last > 'Z') && (last < '0' || last > '9') && last != '_' && last != '$' && last != ')' && last != ']' &&
