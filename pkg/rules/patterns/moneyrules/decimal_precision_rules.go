@@ -63,18 +63,28 @@ func decimalDividedBeforeMultiplied(scope patternkit.FuncScope, fn *ast.FuncDecl
 		if !ok {
 			return true
 		}
-		for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
-			ratio, amount := pair[0], pair[1]
-			div := decimalQuotient(info, defs, ratio, 0)
-			if ident, ok := ast.Unparen(ratio).(*ast.Ident); ok && div == nil {
-				div = branches()[ident]
+		// What a branch left is asked about last: it must not take the place of
+		// a ratio known for certain.
+		for _, quotient := range []func(ast.Expr) *ast.CallExpr{
+			func(ratio ast.Expr) *ast.CallExpr { return decimalQuotient(info, defs, ratio, 0) },
+			func(ratio ast.Expr) *ast.CallExpr {
+				ident, ok := ast.Unparen(ratio).(*ast.Ident)
+				if !ok {
+					return nil
+				}
+				return branches()[ident]
+			},
+		} {
+			for _, pair := range [2][2]ast.Expr{{sel.X, call.Args[0]}, {call.Args[0], sel.X}} {
+				ratio, amount := pair[0], pair[1]
+				div := quotient(ratio)
+				if div == nil || !isRatio(div) || !looksLikeMoney(types.ExprString(amount)) || constantDecimal(info, defs, amount, 0) {
+					continue
+				}
+				findings = append(findings, patternkit.FuncFinding{Node: call,
+					Message: types.ExprString(amount) + " is multiplied by a ratio Div rounded first (" + types.ExprString(div) + ") — the rounding error stays in the amount as dust past the cents"})
+				return true
 			}
-			if div == nil || !isRatio(div) || !looksLikeMoney(types.ExprString(amount)) || constantDecimal(info, defs, amount, 0) {
-				continue
-			}
-			findings = append(findings, patternkit.FuncFinding{Node: call,
-				Message: types.ExprString(amount) + " is multiplied by a ratio Div rounded first (" + types.ExprString(div) + ") — the rounding error stays in the amount as dust past the cents"})
-			break
 		}
 		return true
 	})

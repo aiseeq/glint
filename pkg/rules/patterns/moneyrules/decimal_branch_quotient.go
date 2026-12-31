@@ -112,13 +112,7 @@ func readsBelow(info *types.Info, list []ast.Stmt, v *types.Var, visit func(*ast
 			}
 			return
 		case *ast.AssignStmt, *ast.DeclStmt, *ast.ExprStmt, *ast.ReturnStmt:
-			ast.Inspect(node, func(n ast.Node) bool {
-				if ident, ok := n.(*ast.Ident); ok && info.Uses[ident] == v {
-					visit(ident)
-				}
-				_, closure := n.(*ast.FuncLit)
-				return !closure
-			})
+			certainReads(info, node, v, visit)
 			if patternkit.MayMutateVar(info, stmt, v) {
 				return
 			}
@@ -128,10 +122,37 @@ func readsBelow(info *types.Info, list []ast.Stmt, v *types.Var, visit func(*ast
 	}
 }
 
+// certainReads visits the reads of a variable that run whenever the statement
+// does, or as the variable itself decides: not in a closure, nor to the right
+// of an && or || on anything else.
+func certainReads(info *types.Info, node ast.Node, v *types.Var, visit func(*ast.Ident)) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.Ident:
+			if info.Uses[x] == v {
+				visit(x)
+			}
+		case *ast.BinaryExpr:
+			if (x.Op == token.LAND || x.Op == token.LOR) && !asksOnlyAbout(info, x.X, v) {
+				certainReads(info, x.X, v, visit)
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // asksOnlyAbout reports a condition each part of which names the variable.
 func asksOnlyAbout(info *types.Info, cond ast.Expr, v *types.Var) bool {
-	if binary, ok := ast.Unparen(cond).(*ast.BinaryExpr); ok && (binary.Op == token.LAND || binary.Op == token.LOR) {
-		return asksOnlyAbout(info, binary.X, v) && asksOnlyAbout(info, binary.Y, v)
+	switch e := ast.Unparen(cond).(type) {
+	case *ast.UnaryExpr:
+		return asksOnlyAbout(info, e.X, v)
+	case *ast.BinaryExpr:
+		if e.Op == token.LAND || e.Op == token.LOR {
+			return asksOnlyAbout(info, e.X, v) && asksOnlyAbout(info, e.Y, v)
+		}
 	}
 	return helpers.ContainsNode(cond, func(ident *ast.Ident) bool { return info.Uses[ident] == v })
 }
@@ -166,6 +187,11 @@ func localWrites(info *types.Info, body *ast.BlockStmt) (writes map[types.Object
 			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && node.Op == token.AND {
 				shared[info.ObjectOf(ident)] = true
 			}
+		case *ast.SelectorExpr:
+			// price.UnmarshalText(data) and price.Scan(src) write to price.
+			if ident, ok := ast.Unparen(node.X).(*ast.Ident); ok && pointerMethod(info, node.Sel) {
+				shared[info.ObjectOf(ident)] = true
+			}
 		case *ast.FuncLit:
 			inside, pointed := localWrites(info, node.Body)
 			for obj, values := range inside {
@@ -177,4 +203,14 @@ func localWrites(info *types.Info, body *ast.BlockStmt) (writes map[types.Object
 		return true
 	})
 	return writes, shared
+}
+
+// pointerMethod reports a method that takes its receiver by pointer.
+func pointerMethod(info *types.Info, name *ast.Ident) bool {
+	method, ok := info.Uses[name].(*types.Func)
+	if !ok || method.Signature().Recv() == nil {
+		return false
+	}
+	_, ok = method.Signature().Recv().Type().(*types.Pointer)
+	return ok
 }

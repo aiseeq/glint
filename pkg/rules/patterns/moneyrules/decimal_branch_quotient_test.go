@@ -3,6 +3,9 @@ package moneyrules
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 )
 
@@ -443,6 +446,36 @@ func byFlagAndRatio(cost, part, total decimal.Decimal, whole bool) decimal.Decim
 	return cost.Mul(part).Div(total)
 }
 
+func underNegatedFlag(cost, part, total decimal.Decimal, derived bool) decimal.Decimal {
+	ratio := one
+	if derived {
+		ratio = part.Div(total)
+	}
+	if !(derived || ratio.IsZero()) {
+		return cost.Mul(ratio)
+	}
+	return cost
+}
+
+func limitUnlessDerived(cost, part, total, limit decimal.Decimal, derived bool) (decimal.Decimal, bool) {
+	price := one
+	if derived {
+		price = part.Div(total)
+	}
+	return price, !derived && cost.Mul(price).GreaterThan(limit)
+}
+
+func readAgain(cost, part, total decimal.Decimal, text []byte) decimal.Decimal {
+	price := one
+	if total.IsPositive() {
+		price = part.Div(total)
+	}
+	if price.UnmarshalText(text) == nil {
+		return cost.Mul(price)
+	}
+	return cost
+}
+
 func leavesByFlag(cost, part, total, fee decimal.Decimal, whole bool) decimal.Decimal {
 	ratio := fee
 	if whole {
@@ -466,4 +499,22 @@ retry:
 	return cost.Mul(ratio)
 }
 `)
+}
+
+// A ratio known for certain is named before one a branch may have left.
+func TestDecimalDividedBeforeMultipliedNamesCertainRatio(t *testing.T) {
+	violations, err := NewDecimalDividedBeforeMultipliedRule().AnalyzeGoProject(patterntest.DecimalProject(t, map[string]string{
+		"ledger/ledger.go": decimalBranchPrelude + `
+func value(quote, volume, units, paid decimal.Decimal, cash bool) decimal.Decimal {
+	price := quote.Div(volume)
+	amount := units
+	if cash {
+		amount = paid.Div(units)
+	}
+	return amount.Mul(price)
+}
+`}))
+	require.NoError(t, err)
+	require.Len(t, violations, 1)
+	assert.Contains(t, violations[0].Message, "quote.Div(volume)")
 }
