@@ -466,27 +466,20 @@ func guardAssignTargets(body *ast.BlockStmt) map[string]bool {
 // rootIdentName возвращает имя переменной, в которую в итоге идёт запись:
 // x, x.field, x[i] — всё это запись в x.
 func rootIdentName(expr ast.Expr) string {
-	if ident := rootIdent(expr); ident != nil {
-		return ident.Name
-	}
-	return ""
-}
-
-func rootIdent(expr ast.Expr) *ast.Ident {
 	switch node := expr.(type) {
 	case *ast.Ident:
 		if node.Name == "_" {
-			return nil
+			return ""
 		}
-		return node
+		return node.Name
 	case *ast.SelectorExpr:
-		return rootIdent(node.X)
+		return rootIdentName(node.X)
 	case *ast.IndexExpr:
-		return rootIdent(node.X)
+		return rootIdentName(node.X)
 	case *ast.StarExpr:
-		return rootIdent(node.X)
+		return rootIdentName(node.X)
 	}
-	return nil
+	return ""
 }
 
 func isAppendExprTo(expr ast.Expr, name string) bool {
@@ -540,89 +533,44 @@ func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 }
 
 // valueOfNamesake сообщает, что значение, которое hasValueBefore нашла по имени,
-// получила другая переменная, а та, в которую пишет guard, пуста:
+// получила другая переменная:
 //
 //	if h, ok := homes[id]; ok { return h }
 //	h := ""
 //	if u, err := user.LookupId(id); err == nil { h = u.HomeDir }
+//
+// Своя переменная заведомо пуста, если объявлена пустой и впервые после этого
+// упомянута в самой записи guard'а. Любое упоминание раньше могло её заполнить.
 func valueOfNamesake(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 	scopes := patternkit.FileScopes(ctx)
-	empty := false
-	ast.Inspect(stmt.Body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.ASSIGN {
-			return !empty
-		}
-		for _, lhs := range assign.Lhs {
-			ident := rootIdent(lhs)
-			if ident == nil || ident.Name != name {
-				continue
-			}
-			// Переменную другого файла и переменную самого guard'а не судим.
-			obj := scopes.ObjectOf(ident)
-			if obj != nil && (obj.Pos() < stmt.Pos() || obj.Pos() >= stmt.End()) {
-				empty = empty || !variableHasValue(ctx.GoAST, scopes, fn, stmt, obj)
-			}
-		}
-		return !empty
-	})
-	return empty
-}
-
-// variableHasValue сообщает, что к guard'у переменная приходит со значением: это
-// параметр функции или замыкания, элемент объемлющего range, ей присвоили
-// не нуль или так её объявили, хотя бы и на уровне пакета.
-func variableHasValue(file *ast.File, scopes *types.Info, fn *ast.FuncDecl, stmt *ast.IfStmt, obj types.Object) bool {
-	is := func(expr ast.Expr) bool {
-		ident := rootIdent(expr)
-		// У v в switch v := x.(type) объект есть только в ветках, но объявлен он здесь.
-		return ident != nil && (scopes.ObjectOf(ident) == obj || ident.Pos() == obj.Pos())
-	}
-	isParam := func(lists ...*ast.FieldList) bool {
-		for _, list := range lists {
-			if list != nil && slices.ContainsFunc(list.List, func(field *ast.Field) bool {
-				return slices.ContainsFunc(field.Names, func(name *ast.Ident) bool { return scopes.ObjectOf(name) == obj })
-			}) {
-				return true
-			}
-		}
-		return false
-	}
-	given := func(targets, values []ast.Expr) bool {
-		i := slices.IndexFunc(targets, is)
-		return i >= 0 && len(values) > 0 && (len(values) != len(targets) || !isZeroInit(values[i]))
-	}
-	found := isParam(fn.Recv, fn.Type.Params)
-	visit := func(n ast.Node) bool {
-		if n == nil || found {
-			return false
-		}
+	untouched := make(map[types.Object]bool)
+	written := make(map[*ast.Ident]bool)
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
-		case *ast.FuncLit:
-			found = isParam(node.Type.Params)
-		case *ast.RangeStmt:
-			// range по полю, for _, row.ID = range ids, остальное в row не меняет.
-			found = node.Pos() < stmt.Pos() && stmt.End() <= node.End() && slices.ContainsFunc([]ast.Expr{node.Key, node.Value}, func(expr ast.Expr) bool {
-				_, whole := expr.(*ast.Ident)
-				return whole && is(expr)
-			})
 		case *ast.AssignStmt:
-			found = node.Pos() < stmt.Pos() && given(node.Lhs, node.Rhs)
-		case *ast.ValueSpec:
-			names := make([]ast.Expr, len(node.Names))
-			for i, name := range node.Names {
-				names[i] = name
+			for i, lhs := range node.Lhs {
+				ident, ok := lhs.(*ast.Ident)
+				if !ok || ident.Name != name {
+					continue
+				}
+				if node.Tok == token.DEFINE {
+					untouched[scopes.Defs[ident]] = len(node.Lhs) == len(node.Rhs) && isZeroInit(node.Rhs[i])
+				}
+				written[ident] = node.Tok == token.ASSIGN && stmt.Body.Pos() <= node.Pos() && node.End() <= stmt.Body.End()
 			}
-			found = (node.Pos() < stmt.Pos() || node.Pos() >= fn.End()) && given(names, node.Values)
+		case *ast.ValueSpec:
+			for _, ident := range node.Names {
+				untouched[scopes.Defs[ident]] = len(node.Values) == 0
+			}
+		case *ast.Ident:
+			if obj := scopes.Uses[node]; obj != nil && untouched[obj] {
+				found = found || written[node]
+				untouched[obj] = false
+			}
 		}
 		return !found
-	}
-	ast.Inspect(fn.Body, visit)
-	for _, decl := range file.Decls {
-		if gen, ok := decl.(*ast.GenDecl); ok {
-			ast.Inspect(gen, visit)
-		}
-	}
+	})
 	return found
 }
 

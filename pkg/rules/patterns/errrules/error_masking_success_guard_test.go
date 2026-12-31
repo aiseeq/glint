@@ -433,6 +433,35 @@ func hosts(known map[string]string, raw string) {
 		server = host
 	}
 }`,
+		"read after a miss in the cache": `func hosts(cache map[string]string, key string, scan func(*string) error) string {
+	if addr, ok := cache[key]; ok {
+		return addr
+	}
+	var addr string
+	if err := scan(&addr); err != nil {
+		panic(err)
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	}
+	return addr
+}`,
+		"second field of one assignment": `func hosts(raw string) config {
+	var cfg config
+	cfg.Port, cfg.Home = "", "localhost"
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		cfg.Home = host
+	}
+	return cfg
+}`,
+		"declared with a value to fill": `func hosts(fill func(*config)) string {
+	var cfg = config{}
+	fill(&cfg)
+	if host, _, err := net.SplitHostPort(cfg.Home); err == nil {
+		cfg.Home = host
+	}
+	return cfg.Home
+}`,
 		"variable of the guard itself": `func hosts(addr string) string {
 	if addr, port, err := net.SplitHostPort(addr); err == nil {
 		addr = net.JoinHostPort(addr, port)
@@ -441,7 +470,7 @@ func hosts(known map[string]string, raw string) {
 	return addr
 }`,
 	} {
-		assert.Empty(t, successGuardViolations(t, "package dashboard\n\nimport \"net\"\n\ntype config struct{ Home string }\n\n"+body+"\n"), name)
+		assert.Empty(t, successGuardViolations(t, "package dashboard\n\nimport \"net\"\n\ntype config struct{ Home, Port string }\n\n"+body+"\n"), name)
 	}
 	for name, body := range map[string]string{
 		"empty in the package": `var server = ""
