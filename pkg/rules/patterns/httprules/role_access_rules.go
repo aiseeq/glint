@@ -388,9 +388,9 @@ func (t *nameText) assigned(ident *ast.Ident) (values []ast.Expr, known bool) {
 	ast.Inspect(t.fn.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.RangeStmt:
-			known = known && !(n.Key != nil && is(n.Key)) && !(n.Value != nil && is(n.Value))
+			known = known && (n.Key == nil || !is(n.Key)) && (n.Value == nil || !is(n.Value))
 		case *ast.UnaryExpr:
-			known = known && !(n.Op == token.AND && is(n.X))
+			known = known && (n.Op != token.AND || !is(n.X))
 		}
 		left, right, declares := assignmentIn(n)
 		for i, name := range left {
