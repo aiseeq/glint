@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/template/parse"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -1083,7 +1084,9 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 	}
 	page := parseHtmxTemplate(string(ctx.Content))
 	counters := page.counters()
-	var raised map[string]bool
+	raisedEvents := sync.OnceValues(func() (map[string]bool, error) {
+		return serverEvents(filepath.Join(ctx.ProjectRoot, filepath.Dir(ctx.RelPath)))
+	})
 	var violations []*core.Violation
 	for _, tag := range htmxGetTag.FindAllStringIndex(page.text, -1) {
 		open := page.text[tag[0]:tag[1]]
@@ -1096,9 +1099,11 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 			continue
 		}
 		counter := page.staleCounter(tag[0], open, m[1], start, end, counters, nil)
+		unread := ""
 		if counter != "" && ctx.ProjectRoot != "" { // the Go code is read only for a finding
-			if raised == nil {
-				raised = serverEvents(filepath.Join(ctx.ProjectRoot, filepath.Dir(ctx.RelPath)))
+			raised, err := raisedEvents()
+			if err != nil {
+				unread = fmt.Sprintf(" (whether the server raises an event after it is unknown: %v)", err)
 			}
 			counter = page.staleCounter(tag[0], open, m[1], start, end, counters, raised)
 		}
@@ -1107,7 +1112,7 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 			continue
 		}
 		v := r.CreateViolation(ctx.RelPath, line, fmt.Sprintf(
-			"The request swaps only #%s, the list, while .%s of that list is rendered outside it — after the request it still shows the first load", m[1], counter))
+			"The request swaps only #%s, the list, while .%s of that list is rendered outside it — after the request it still shows the first load%s", m[1], counter, unread))
 		v.WithCode(strings.TrimSpace(ctx.GetLine(line)))
 		v.WithSuggestion("Target the element that holds the list with its total and pagination, or update them out of band (hx-swap-oob)")
 		violations = append(violations, v)

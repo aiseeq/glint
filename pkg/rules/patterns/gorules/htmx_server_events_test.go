@@ -46,5 +46,13 @@ func TestHtmxSwapTargetServerEvent(t *testing.T) {
 		assert.Equal(t, stale, found(page, handler, "items.go"), handler)
 	}
 	assert.Equal(t, stale, found(page, `w.Header().Set("HX-Trigger", listed)`, "items_test.go"))
+	// Another handler raises an event that reloads the list too.
+	for _, reload := range []string{
+		`{{define "list"}}` + page[:strings.Index(page, "\n")] + `{{end}}<main id="all">{{template "list" .}}</main><i hx-get="/" hx-trigger="items-listed from:body" hx-target="#all"></i>`,
+		`{{define "list"}}` + page[:strings.Index(page, "\n")] + `{{end}}{{with blockAt "list" "items-listed from:body"}}<main hx-get="{{.URL}}" hx-trigger="{{.Trigger}}"></main>{{end}}`,
+	} {
+		assert.Equal(t, stale, found(reload+page[strings.Index(page, "\n"):], `w.Header().Set("HX-Trigger", listed)`, "items.go"), reload)
+	}
+	assert.Equal(t, stale, found(page, `w.Header().Set("HX-Trigger", listed) }}`, "items.go"), "code that does not parse")
 	assert.Equal(t, stale, found(strings.Replace(page, "items-listed from:body", "items-listed", 1), `w.Header().Set("HX-Trigger", listed)`, "items.go"))
 }

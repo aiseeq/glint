@@ -2,10 +2,12 @@ package gorules
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,10 +17,13 @@ import (
 // serverEvents returns the events that the Go code beside a template, in its
 // directory or the one above, raises on the page with every response of a
 // handler: w.Header().Set("HX-Trigger", "items-listed") under no condition.
-func serverEvents(dir string) map[string]bool {
+func serverEvents(dir string) (map[string]bool, error) {
 	events := make(map[string]bool)
 	for _, dir := range []string{dir, filepath.Dir(dir)} {
-		files := goFilesOf(dir)
+		files, err := goFilesOf(dir)
+		if err != nil {
+			return nil, err
+		}
 		constants := make(map[string]string)
 		for _, file := range files {
 			collectStringConstants(file, constants)
@@ -30,7 +35,7 @@ func serverEvents(dir string) map[string]bool {
 					return true
 				}
 				for _, stmt := range body.List {
-					for _, event := range raisedEvents(stmt, constants) {
+					for _, event := range eventsRaisedBy(stmt, constants) {
 						events[event] = true
 					}
 				}
@@ -38,7 +43,7 @@ func serverEvents(dir string) map[string]bool {
 			})
 		}
 	}
-	return events
+	return events, nil
 }
 
 func functionBody(n ast.Node) *ast.BlockStmt {
@@ -51,43 +56,38 @@ func functionBody(n ast.Node) *ast.BlockStmt {
 	return nil
 }
 
-func goFilesOf(dir string) []*ast.File {
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+func goFilesOf(dir string) ([]*ast.File, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil // the name of the directory is not a pattern
+		return nil, fmt.Errorf("list the Go files beside a template: %w", err)
 	}
 	var files []*ast.File
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".go" || strings.HasSuffix(entry.Name(), "_test.go") {
 			continue
 		}
-		if file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution); err == nil {
-			files = append(files, file)
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("parse the Go code beside a template: %w", err)
 		}
+		files = append(files, file)
 	}
-	return files
+	return files, nil
 }
 
 func collectStringConstants(file *ast.File, constants map[string]string) {
-	for _, decl := range file.Decls {
-		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Names) != len(spec.Values) {
+			return true
 		}
-		for _, spec := range group.Specs {
-			values, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for i, name := range values.Names {
-				if i < len(values.Values) {
-					if text, ok := stringOf(values.Values[i], nil); ok {
-						constants[name.Name] = text
-					}
-				}
+		for i, name := range spec.Names {
+			if text, ok := stringOf(spec.Values[i], nil); ok {
+				constants[name.Name] = text
 			}
 		}
-	}
+		return true
+	})
 }
 
 func stringOf(expr ast.Expr, constants map[string]string) (string, bool) {
@@ -102,9 +102,9 @@ func stringOf(expr ast.Expr, constants map[string]string) (string, bool) {
 	return "", false
 }
 
-// raisedEvents returns the events of a statement that sets HX-Trigger: a list
+// eventsRaisedBy returns the events of a statement that sets HX-Trigger: a list
 // of names or a JSON object with them as keys.
-func raisedEvents(stmt ast.Stmt, constants map[string]string) []string {
+func eventsRaisedBy(stmt ast.Stmt, constants map[string]string) []string {
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
 		return nil

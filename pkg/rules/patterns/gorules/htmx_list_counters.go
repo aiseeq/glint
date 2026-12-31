@@ -52,7 +52,7 @@ func (t *htmxTemplate) staleCounter(pos int, element, id string, start, end int,
 	}
 	refresh := t.refreshOf(pos, trigger, id, start, end)
 	refresh.raised = maps.Clone(raised)
-	for _, event := range splitTrigger(trigger) {
+	for _, event := range append(t.reloadEvents(start, nil), splitTrigger(trigger)...) {
 		name, _, _ := strings.Cut(event, " ")
 		delete(refresh.raised, name)
 	}

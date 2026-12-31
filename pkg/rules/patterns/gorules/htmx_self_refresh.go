@@ -11,6 +11,7 @@ var (
 	templateComment  = regexp.MustCompile(`(?s)<!--.*?-->|\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
 	templateControl  = regexp.MustCompile("\\{\\{-?\\s*(define|block|if|range|with|else|end)\\b(?:\\s*[\"`]([^\"`]*)[\"`])?")
 	templateCall     = regexp.MustCompile("\\{\\{-?\\s*(?:template|block)\\s+[\"`]([^\"`]+)[\"`]([^}]*)\\}\\}")
+	templateWith     = regexp.MustCompile(`\{\{-?\s*with\s([^}]*)\}\}`)
 	templateArgument = regexp.MustCompile("\"[^\"]*\"|`[^`]*`|[$.\\w]+")
 	wholeAction      = regexp.MustCompile(`^\{\{-?\s*([$.\w]+)\s*-?\}\}$`)
 	actionOverDot    = regexp.MustCompile(`\{\{[^}]*[.$]`)
@@ -55,7 +56,8 @@ type htmxLoader struct {
 }
 
 // fragmentCall is a {{template}} action: it renders a fragment in place, or
-// passes the name of another fragment and the events that reload it.
+// passes the name of another fragment and the events that reload it. A
+// {{with}} passes them to the elements in it and renders no fragment.
 type fragmentCall struct {
 	pos      int
 	fragment string
@@ -90,21 +92,34 @@ func parseHtmxTemplate(text string) *htmxTemplate {
 		arguments := templateArgument.FindAllString(text[m[4]:m[5]], -1)
 		around := t.around(m[0])
 		call := fragmentCall{pos: m[0], fragment: text[m[2]:m[3]], bare: len(arguments) == 0, ofItem: around.takesItem(arguments), path: around.pathOf(arguments)}
-		for _, argument := range arguments {
-			value := strings.Trim(argument, "\"`")
-			switch {
-			case value == argument:
-				call.events = append(call.events, "{{"+value+"}}")
-			case call.loads == "":
-				call.loads = value
-			default:
-				call.events = append(call.events, withoutDelay(splitTrigger(value))...)
-			}
-		}
+		call.readPlace(arguments)
 		t.calls = append(t.calls, call)
+	}
+	for _, m := range templateWith.FindAllStringSubmatchIndex(text, -1) {
+		call := fragmentCall{pos: m[0], bare: true}
+		call.readPlace(templateArgument.FindAllString(text[m[2]:m[3]], -1))
+		if t.fragments[call.loads] != nil {
+			t.calls = append(t.calls, call)
+		}
 	}
 	t.outOfBand = t.elementsOutOfBand()
 	return t
+}
+
+// readPlace reads the fragment and the events that the arguments of a call
+// give to an element which loads it.
+func (c *fragmentCall) readPlace(arguments []string) {
+	for _, argument := range arguments {
+		value := strings.Trim(argument, "\"`")
+		switch {
+		case value == argument:
+			c.events = append(c.events, "{{"+value+"}}")
+		case c.loads == "":
+			c.loads = value
+		default:
+			c.events = append(c.events, withoutDelay(splitTrigger(value))...)
+		}
+	}
 }
 
 // elementsOutOfBand returns the elements that a response replaces by their id
@@ -416,12 +431,14 @@ func (r *listRefresh) coversFragment(fragment string) bool {
 }
 
 // reloadedByPlace reports a call that names a fragment for an element which
-// loads it: {{template "place" (placeOf "fragment" events)}}. The element
+// loads it: {{template "place" (placeOf "fragment" events)}} or {{with placeOf
+// "fragment" events}}<div hx-get="{{.URL}}">. The element
 // follows its own events and, when its trigger is a value of the call, the
 // events passed to it.
 func (r *listRefresh) reloadedByPlace(call fragmentCall) bool {
 	return slices.ContainsFunc(r.loaders, func(loader htmxLoader) bool {
-		if r.sectionAt(loader.pos).define != call.fragment {
+		at := r.sectionAt(loader.pos)
+		if call.fragment != "" && at.define != call.fragment || call.fragment == "" && at.branch != r.sectionAt(call.pos).branch {
 			return false
 		}
 		events := loader.events
@@ -432,8 +449,32 @@ func (r *listRefresh) reloadedByPlace(call fragmentCall) bool {
 	})
 }
 
-// afterList reports an event the server raises when the list has come. The
-// list does not follow it: it would reload itself for ever.
+// reloadEvents returns the events that reload the place at pos: those of the
+// elements around it and around the calls of its fragment.
+func (t *htmxTemplate) reloadEvents(pos int, passed []string) []string {
+	var events []string
+	for _, loader := range t.loaders {
+		if loader.start <= pos && pos < loader.end {
+			events = append(events, loader.events...)
+		}
+	}
+	fragment := t.sectionAt(pos).define
+	if fragment == "" || slices.Contains(passed, fragment) {
+		return events
+	}
+	for _, call := range t.calls {
+		switch fragment {
+		case call.fragment:
+			events = append(events, t.reloadEvents(call.pos, append(passed, fragment))...)
+		case call.loads:
+			events = append(events, call.events...)
+		}
+	}
+	return events
+}
+
+// afterList reports an event the server raises when the list has come. No
+// element reloads the list on it: the list would reload itself for ever.
 func (r *listRefresh) afterList(event string) bool {
 	name, source, _ := strings.Cut(event, " ")
 	return r.raised[name] && slices.Contains([]string{"from:body", "from:document", "from:window"}, source)
