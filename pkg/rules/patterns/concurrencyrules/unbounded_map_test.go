@@ -166,6 +166,32 @@ func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			expects: []string{"app/app.go:10"},
 		},
 		{
+			name: "key replaced by a constant before the write",
+			source: `package app
+
+import (
+	"net/http"
+	"sync"
+)
+
+type Counter struct {
+	mu      sync.Mutex
+	byGroup map[string]int
+}
+
+var counter = &Counter{byGroup: map[string]int{}}
+
+func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	group := r.Header.Get("X-Group")
+	w.Header().Set("X-Group", group)
+	group = "all"
+	c.byGroup[group]++
+}
+`,
+		},
+		{
 			name: "key assigned outside the closure that writes",
 			source: `package app
 
