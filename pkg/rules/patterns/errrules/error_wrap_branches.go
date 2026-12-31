@@ -20,16 +20,18 @@ import (
 //	}
 //	if err != nil {
 //
-// Only an error certain to reach the check counts: the branch sets it in its
-// own statement list, and what follows there neither names it nor leaves. A
-// check that returns in several places may tell the branches apart, and a
-// deferred call that names the error may add the context: neither is judged.
+// Only the plain form counts: the assignment ends its branch, and the check
+// does nothing but return. Any other statement may tell the branches apart or
+// give the error its context, and so may a deferred call that names the error.
 func branchErrorCalls(info *types.Info, fn *ast.FuncDecl, ifStmt *ast.IfStmt, before []ast.Stmt, errName string) []*ast.CallExpr {
-	if info == nil || ifStmt.Init != nil || len(before) == 0 {
+	if info == nil || ifStmt.Init != nil || len(before) == 0 || len(ifStmt.Body.List) != 1 {
+		return nil
+	}
+	if _, returns := ifStmt.Body.List[0].(*ast.ReturnStmt); !returns {
 		return nil
 	}
 	checked := errVarObject(info, ifStmt, errName)
-	if checked == nil || returnsUnderCondition(ifStmt.Body) || deferNames(info, fn, checked) {
+	if checked == nil || deferNames(info, fn, checked) {
 		return nil
 	}
 	var calls []*ast.CallExpr
@@ -80,48 +82,20 @@ func forkBranches(stmt ast.Stmt) [][]ast.Stmt {
 	return branches
 }
 
-// lastErrorCall returns the call whose error the variable holds at the end of
-// a branch, nil when that is not certain.
+// lastErrorCall returns the call whose error the last statement of a branch
+// assigns to the variable.
 func lastErrorCall(info *types.Info, branch []ast.Stmt, checked types.Object) *ast.CallExpr {
-	for i := len(branch) - 1; i >= 0; i-- {
-		if assign, ok := branch[i].(*ast.AssignStmt); ok {
-			for _, lhs := range assign.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && info.ObjectOf(ident) == checked {
-					return patternkit.AssignedCall(assign)
-				}
-			}
-		}
-		if namesOrLeaves(info, branch[i], checked) {
-			return nil
-		}
+	if len(branch) == 0 {
+		return nil
 	}
-	return nil
-}
-
-// namesOrLeaves reports a statement that names the variable or may not go on
-// to the next one.
-func namesOrLeaves(info *types.Info, stmt ast.Stmt, v types.Object) bool {
-	found := false
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.Ident:
-			found = found || info.ObjectOf(node) == v
-		case *ast.ReturnStmt, *ast.BranchStmt:
-			found = true
-		case ast.Stmt:
-			found = found || patternkit.StmtNoReturn(node, info, nil) != patternkit.CallReturns
-		}
-		return !found
-	})
-	return found
-}
-
-// returnsUnderCondition reports a return nested in a statement of the block.
-func returnsUnderCondition(block *ast.BlockStmt) bool {
-	return slices.ContainsFunc(block.List, func(stmt ast.Stmt) bool {
-		_, direct := stmt.(*ast.ReturnStmt)
-		return !direct && helpers.ContainsNode[*ast.ReturnStmt](stmt, func(*ast.ReturnStmt) bool { return true })
-	})
+	assign, ok := branch[len(branch)-1].(*ast.AssignStmt)
+	if !ok || !slices.ContainsFunc(assign.Lhs, func(lhs ast.Expr) bool {
+		ident, ok := lhs.(*ast.Ident)
+		return ok && info.ObjectOf(ident) == checked
+	}) {
+		return nil
+	}
+	return patternkit.AssignedCall(assign)
 }
 
 // deferNames reports a deferred call that names the variable.

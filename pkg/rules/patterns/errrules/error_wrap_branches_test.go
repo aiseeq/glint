@@ -186,6 +186,14 @@ func TestErrorWrapBranchesWithoutForeignError(t *testing.T) {
 	} else {
 		err = own(path)
 	}`,
+		"replaced by a call": `var err error
+	retry := func() { err = own(path) }
+	if a {
+		err = os.Remove(path)
+		retry()
+	} else {
+		err = own(path)
+	}`,
 		"overwritten after the fork": `var err error
 	if a {
 		err = os.Remove(path)
@@ -237,6 +245,21 @@ func TestErrorWrapBranchesHandledPastTheFork(t *testing.T) {
 	var err error` + fork + `		if a {
 			return fmt.Errorf("remove: %w", err)
 		}
+		return err
+	}
+	return nil
+}`,
+		"next turn of a loop": `func run(path string, a bool) error {
+	for {
+		var err error` + fork + `			if a {
+				continue
+			}
+			return err
+		}
+	}
+}`,
+		"wrapped in the check": `func run(path string, a bool) error {
+	var err error` + fork + `		err = fmt.Errorf("run: %w", err)
 		return err
 	}
 	return nil
