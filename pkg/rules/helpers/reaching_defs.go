@@ -22,9 +22,6 @@ type Definition struct {
 	// Range marks a variable a range stores its keys (Index 0) or elements
 	// (Index 1) in.
 	Range bool
-	// Elsewhere marks a write of a closure the place is not in: when the closure
-	// runs, and whether it does, is not known.
-	Elsewhere bool
 }
 
 // Value returns the expression whose value the variable gets, nil where there
@@ -62,7 +59,9 @@ type Definitions struct {
 	// declared outside of the node the search was given; where a write is out of
 	// sight: by a closure made before, whose writes are in List all the same, by
 	// other code while the closure with the place waits, or through the address;
-	// and where the place never runs.
+	// and where the place never runs. A change of a part of the variable, a field
+	// or an element, is no write: Complete does not speak of it, nor of the loop
+	// variable that all turns share in a module older than go 1.22.
 	Complete bool
 }
 

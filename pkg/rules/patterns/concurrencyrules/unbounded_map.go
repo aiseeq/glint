@@ -432,7 +432,8 @@ func externalKey(info *types.Info, body *ast.BlockStmt, key ast.Expr) bool {
 				found = true
 				return false
 			}
-			if body != nil && !seen[ident] {
+			variable, ok := info.Uses[ident].(*types.Var)
+			if ok && body != nil && !seen[ident] && variable.Pos() > body.Pos() && variable.Pos() < body.End() {
 				seen[ident] = true
 				for _, def := range helpers.ReachingDefinitionsOf(info, body, ident).List {
 					if source := def.Source(); source != nil {

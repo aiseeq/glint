@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 
+	"golang.org/x/tools/go/ast/astutil"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
 	"github.com/aiseeq/glint/pkg/rules/helpers"
@@ -167,7 +169,8 @@ func pageSizeQuery(expr ast.Expr) bool {
 }
 
 // pageSizeSource reports a parse argument that is a page-size query value,
-// or a variable that may hold one there: one path on which it does is enough.
+// or a variable that may hold one there: one path on which it does is enough,
+// unless the text was checked and replaced on the way.
 func pageSizeSource(ctx *core.FileContext, fn *ast.FuncDecl, arg ast.Expr) bool {
 	ident, ok := ast.Unparen(arg).(*ast.Ident)
 	if !ok {
@@ -175,9 +178,74 @@ func pageSizeSource(ctx *core.FileContext, fn *ast.FuncDecl, arg ast.Expr) bool 
 	}
 	info := helpers.VarInfo(ctx)
 	v, ok := info.Uses[ident].(*types.Var)
-	return ok && slices.ContainsFunc(helpers.ReachingDefinitions(info, fn, v, arg).List, func(def helpers.Definition) bool {
-		return pageSizeQuery(def.Value())
+	if !ok {
+		return false
+	}
+	defs := helpers.ReachingDefinitions(info, fn, v, arg).List
+	return slices.ContainsFunc(defs, func(query helpers.Definition) bool {
+		return pageSizeQuery(query.Value()) && !slices.ContainsFunc(defs, func(def helpers.Definition) bool {
+			return checkedBefore(ctx.GoAST, def.Node, query.Node) &&
+				slices.ContainsFunc(helpers.ReachingDefinitions(info, fn, v, def.Node).List, func(replaced helpers.Definition) bool {
+					return replaced.Node == query.Node
+				})
+		})
 	})
+}
+
+// checkedBefore reports a write made under a condition that lets only some texts
+// past it: if !sizes[raw] { raw = "25" }. The nearest condition decides; one
+// around the query as well says nothing of its text.
+func checkedBefore(file *ast.File, write, query ast.Node) bool {
+	path, _ := astutil.PathEnclosingInterval(file, write.Pos(), write.End())
+	for i, parent := range path[1:] {
+		child := path[i]
+		if child.Pos() <= query.Pos() && query.End() <= child.End() {
+			return false
+		}
+		switch node := parent.(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			return false
+		case *ast.IfStmt:
+			if child == node.Body || child == node.Else {
+				return !namesValue(node.Cond, child == node.Body)
+			}
+		case *ast.CaseClause:
+			sw, ok := path[i+3].(*ast.SwitchStmt) // the block of the switch is between
+			return ok && !slices.ContainsFunc(node.List, func(expr ast.Expr) bool {
+				if sw.Tag != nil {
+					return isLiteral(expr)
+				}
+				return namesValue(expr, true)
+			})
+		}
+	}
+	return false
+}
+
+// namesValue reports a condition that, where it gives holds, may single out one
+// value, the empty text most often: whatever else there is goes past it.
+func namesValue(cond ast.Expr, holds bool) bool {
+	switch node := ast.Unparen(cond).(type) {
+	case *ast.UnaryExpr:
+		return node.Op == token.NOT && namesValue(node.X, !holds)
+	case *ast.BinaryExpr:
+		switch node.Op {
+		case token.LAND, token.LOR:
+			x, y := namesValue(node.X, holds), namesValue(node.Y, holds)
+			if (node.Op == token.LOR) == holds { // Either side is enough.
+				return x && y
+			}
+			return x || y
+		case token.EQL, token.NEQ:
+			return (node.Op == token.EQL) == holds && (isLiteral(node.X) || isLiteral(node.Y))
+		}
+	}
+	return false
+}
+
+func isLiteral(expr ast.Expr) bool {
+	_, ok := ast.Unparen(expr).(*ast.BasicLit)
+	return ok
 }
 
 // isIntParse reports strconv.Atoi, ParseInt or ParseUint.

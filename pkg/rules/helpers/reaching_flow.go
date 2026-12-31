@@ -538,9 +538,6 @@ func (w *defsWalk) scan(root ast.Node, until token.Pos, foreign bool) {
 		w.hidden = w.hidden || w.handsOut(n)
 		if foreign {
 			if defs := w.closureWrites(n); len(defs) > 0 {
-				for i := range defs {
-					defs[i].Elsewhere = true
-				}
 				w.add(defs...)
 				w.hidden = true
 			}
@@ -569,12 +566,9 @@ func (w *defsWalk) handsOut(n ast.Node) bool {
 	case *ast.UnaryExpr:
 		return node.Op == token.AND && w.is(node.X)
 	case *ast.SelectorExpr:
-		return w.is(node.X) && w.takesAddress(node)
-	case *ast.CallExpr:
 		// Of a type FileScopes does not know, any method may be one with a
 		// pointer receiver.
-		sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr)
-		return ok && w.is(sel.X) && w.v.Type() == types.Typ[types.Invalid]
+		return w.is(node.X) && (types.Unalias(w.v.Type()) == types.Typ[types.Invalid] || w.takesAddress(node))
 	}
 	return false
 }

@@ -222,3 +222,76 @@ for i := 0; i < 2; i++ {
 return 0
 }`))
 }
+
+// A text replaced unless it is one of the known sizes, or fits a check, is
+// bounded before it is parsed. One replaced only where it is empty or a value
+// of its own is not.
+func TestPaginationLimitUncapped_TextChecked(t *testing.T) {
+	lines := func(body string) []int {
+		return ruleLines(t, NewPaginationLimitUncappedRule(), `package api
+
+import (
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+)
+
+var sizes = map[string]bool{"10": true, "50": true}
+var two = regexp.MustCompile("^[0-9]{1,2}$")
+
+func page(req *http.Request) int {
+	raw := req.URL.Query().Get("limit")
+`+body+`
+	limit, _ := strconv.Atoi(raw)
+	return limit
+}
+`)
+	}
+	for name, body := range map[string]string{
+		"known sizes of a switch":   `switch raw { case "10", "50": default: raw = "25" }`,
+		"cases that are conditions": `switch { case !sizes[raw]: raw = "25" }`,
+		"known sizes of a map":      `if !sizes[raw] { raw = "25" }`,
+		"known sizes, kept apart":   `valid := sizes[raw]; if !valid { raw = "25" }`,
+		"known sizes of a slice":    `if !slices.Contains([]string{"10", "50"}, raw) { raw = "25" }`,
+		"compared one by one":       `if raw != "10" && raw != "50" { raw = "25" }`,
+		"replaced in the else":      `if raw == "10" || raw == "50" { _ = raw } else { raw = "25" }`,
+		"length":                    `if len(raw) > 2 { raw = "25" }`,
+		"pattern":                   `if raw == "" || !two.MatchString(raw) { raw = "25" }`,
+		"parsed for the check":      `if n, err := strconv.Atoi(raw); err != nil || n > 100 { raw = "25" }`,
+		"empty, then checked":       `if raw == "" { raw = "10" } else if !sizes[raw] { raw = "25" }`,
+	} {
+		assert.Empty(t, lines(body), name)
+	}
+	for name, body := range map[string]string{
+		"empty":                       `if raw == "" { raw = "25" }`,
+		"empty by its length":         `if len(raw) == 0 { raw = "25" }`,
+		"not empty, in the else":      `if !(raw == "") { _ = raw } else { raw = "25" }`,
+		"empty and something else":    `if raw == "" && req.Method != "POST" { raw = "25" }`,
+		"a value of its own":          `if raw == "" || raw == "all" { raw = "25" }`,
+		"a case of its own":           `switch raw { case "", "all": raw = "25" }`,
+		"a condition of its own":      `switch { case raw == "": raw = "25" }`,
+		"read again after the check":  `if !sizes[raw] { raw = "25" }; if req.Method == "POST" { raw = req.FormValue("limit") }`,
+		"the check is of another way": `if req.Method != "POST" { raw = "25" } else { raw = req.FormValue("limit") }`,
+	} {
+		assert.Len(t, lines(body), 1, name)
+	}
+	assert.Len(t, ruleLines(t, NewPaginationLimitUncappedRule(), `package api
+
+import (
+	"net/http"
+	"strconv"
+)
+
+func page(req *http.Request) int {
+	if req.Method != "POST" {
+		raw := req.FormValue("limit")
+		reset := func() { raw = "25" }
+		_ = reset
+		limit, _ := strconv.Atoi(raw)
+		return limit
+	}
+	return 0
+}
+`), 1, "the condition is around the parameter too")
+}

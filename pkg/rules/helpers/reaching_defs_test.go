@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/glint/pkg/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -344,4 +345,36 @@ func TestReachingDefinitions_LongFunction(t *testing.T) {
 		assert.NotEmpty(t, got.List, name)
 		assert.Less(t, time.Since(start), 10*time.Second, name)
 	}
+}
+
+// Of a variable whose type is not loaded any method may write it, called at once
+// or later; the name of the type may be an alias of the file.
+func TestReachingDefinitions_TypeNotLoaded(t *testing.T) {
+	complete := func(src string) bool {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "case.go", "package p\nimport \"log/slog\"\n"+src, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		info := FileScopes(&core.FileContext{GoAST: file, GoFileSet: fset})
+		var got Definitions
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && IsIdentNamed(call.Fun, "use") {
+					at, ok := call.Args[0].(*ast.Ident)
+					require.True(t, ok)
+					got = ReachingDefinitionsOf(info, fn, at)
+				}
+				return true
+			})
+		}
+		require.Len(t, got.List, 1)
+		return got.Complete
+	}
+	assert.True(t, complete(`func f() { var x slog.LevelVar; use(x) }`))
+	assert.False(t, complete(`func f() { var x slog.LevelVar; x.Set(1); use(x) }`))
+	assert.False(t, complete(`func f() { var x slog.LevelVar; set := x.Set; set(1); use(x) }`))
+	assert.False(t, complete("type level = slog.LevelVar\nfunc f() { var x level; x.Set(1); use(x) }"))
 }

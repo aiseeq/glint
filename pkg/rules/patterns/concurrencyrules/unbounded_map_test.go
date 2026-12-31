@@ -192,6 +192,36 @@ func (c *Counter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 `,
 		},
 		{
+			name: "a parameter given a default",
+			source: `package app
+
+import "sync"
+
+type Counter struct {
+	mu     sync.Mutex
+	byKind map[string]int
+}
+
+var counter = &Counter{byKind: map[string]int{}}
+
+func kindOf(path string) string {
+	if path == "" {
+		return "none"
+	}
+	return "some"
+}
+
+func (c *Counter) Inc(kind, path string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if kind == "" {
+		kind = kindOf(path)
+	}
+	c.byKind[kind]++
+}
+`,
+		},
+		{
 			name: "key assigned outside the closure that writes",
 			source: `package app
 
