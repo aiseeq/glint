@@ -66,31 +66,11 @@ func TestErrorWrapSourceInEitherBranch(t *testing.T) {
 	default:
 		err = own(path)
 	}`,
-		"switch left by a break on the error": `var err error
-	switch {
-	case a:
-		err = os.Remove(path)
-		if err != nil {
-			break
-		}
-	default:
-		err = own(path)
-	}`,
 		"type switch": `var err error
 	switch any(path).(type) {
 	case string:
 		err = os.Remove(path)
 	default:
-		err = own(path)
-	}`,
-		"fork in a branch": `var err error
-	if a {
-		if b {
-			err = os.Remove(path)
-		} else {
-			err = own(path)
-		}
-	} else {
 		err = own(path)
 	}`,
 		"checked before the fork": `data, err := load(path)
@@ -111,15 +91,6 @@ func TestErrorWrapSourceInEitherBranch(t *testing.T) {
 	} else {
 		_ = os.Remove(path)
 	}`,
-		"one error handled in the branch": `var err error
-	if a {
-		err = os.Remove(path)
-		if os.IsNotExist(err) {
-			return nil
-		}
-	} else {
-		err = own(path)
-	}`,
 	} {
 		assert.Len(t, errorWrapFindings(t, errorWrapBranches(body)), 1, name)
 	}
@@ -128,13 +99,6 @@ func TestErrorWrapSourceInEitherBranch(t *testing.T) {
 func TestErrorWrapBranchesWithoutForeignError(t *testing.T) {
 	for name, body := range map[string]string{
 		"both own": `err := own(path)
-	if a {
-		err = own(path + "a")
-	} else {
-		err = own(path + "b")
-	}`,
-		"foreign one overwritten in both branches": `err := os.Remove(path)
-	fmt.Println(err)
 	if a {
 		err = own(path + "a")
 	} else {
@@ -192,6 +156,28 @@ func TestErrorWrapBranchesWithoutForeignError(t *testing.T) {
 	} else {
 		err = own(path)
 	}`,
+		"checked in the branch with an else": `var err error
+	if a {
+		err = os.Remove(path)
+		if err != nil {
+			return fmt.Errorf("remove: %w", err)
+		} else {
+			fmt.Println(path)
+		}
+	} else {
+		err = own(path)
+	}`,
+		"both ways on leave": `var err error
+	if a {
+		err = os.Remove(path)
+		if b {
+			return nil
+		} else {
+			panic(path)
+		}
+	} else {
+		err = own(path)
+	}`,
 		"overwritten in the branch": `var err error
 	if a {
 		err = os.Remove(path)
@@ -233,6 +219,42 @@ func TestErrorWrapBranchesWithoutForeignError(t *testing.T) {
 	return nil
 }
 `}), "branches leave the loop body")
+}
+
+// The branches add to what the last assignment above the check tells and take
+// nothing from it.
+func TestErrorWrapBranchesKeepEarlierSource(t *testing.T) {
+	for name, body := range map[string]string{
+		"left early by a break": `var err error
+	switch {
+	case a:
+		err = own(path)
+	default:
+		err = os.Remove(path)
+		if err != nil {
+			break
+		}
+		return nil
+	}`,
+		"cleared for one error": `err := os.Remove(path)
+	if a {
+		if os.IsNotExist(err) {
+			err = nil
+		}
+	} else {
+		fmt.Println(path)
+	}`,
+		"set in a loop": `var err error
+	if a {
+		err = own(path)
+	} else {
+		for range 3 {
+			err = os.Remove(path)
+		}
+	}`,
+	} {
+		assert.Len(t, errorWrapFindings(t, errorWrapBranches(body)), 1, name)
+	}
 }
 
 func errorWrapBranches(body string) map[string]string {

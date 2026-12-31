@@ -95,10 +95,12 @@ func (r *ErrorWrapRule) checkErrorBranch(ctx *core.FileContext, info *types.Info
 		return nil
 	}
 
-	origin := ""
-	for _, call := range errorSourceCalls(info, fn, ifStmt, before, errName) {
-		if origin = unwrappedOrigin(ctx, info, own, fn, call); origin != "" {
-			break
+	origin := unwrappedOrigin(ctx, info, own, fn, errorSourceCall(info, fn, ifStmt, before, errName))
+	if origin == "" {
+		for _, call := range branchErrorCalls(info, ifStmt, before, errName) {
+			if origin = unwrappedOrigin(ctx, info, own, fn, call); origin != "" {
+				break
+			}
 		}
 	}
 	if origin == "" {
