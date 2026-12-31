@@ -115,7 +115,7 @@ func (r *DependencyGroupMismatchRule) RequiresAdditionalFile(file string) bool {
 var (
 	// testTool is a package that does nothing outside a test run.
 	// @playwright/test is not one: servers take a browser from it.
-	testTool = regexp.MustCompile(`^(?:vitest|jest|mocha|ava|jasmine|cypress|supertest|sinon|nock|chai|nyc|c8|ts-jest|babel-jest|@vitest/.+|@jest/.+|@testing-library/.+)$`)
+	testTool = regexp.MustCompile(`^(?:vitest|jest|mocha|ava|jasmine|cypress|supertest|sinon|nock|nyc|c8|ts-jest|babel-jest|@vitest/.+|@jest/.+|@testing-library/.+)$`)
 	// testProject is a package made of tests, by its name or its directory.
 	testProject      = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:e2e|tests?|testing|qa|spec)(?:[^a-z]|$)`)
 	jsonDependencies = regexp.MustCompile(`"dependencies"\s*:\s*\{([^{}]*)\}`)

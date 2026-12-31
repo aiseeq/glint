@@ -71,26 +71,56 @@ func (r *CORSOriginCallbackThrowsRule) AnalyzeFile(ctx *core.FileContext) []*cor
 				"The CORS callback refuses an origin with an error — the client gets a 500 instead of an answer without Access-Control-Allow-Origin",
 				"Refuse with "+f.Code[m[2]:m[3]]+"(null, false), and allow a request without an Origin header")
 		}
-		if !fastifyCORS.Match(ctx.Content) {
-			continue
-		}
-		origin := regexp.QuoteMeta(strings.TrimSpace(corsParameter.FindStringSubmatch(f.Code[m[0]:])[1]))
-		maybeMissing := regexp.MustCompile(`^\s*(?:` + origin + `\s*&&[^|?]*|[\w$.]+\s*\.\s*find\s*\(.*\))\s*$`)
-		for _, answer := range regexp.MustCompile(`(?:^|[^\w$.])`+callback+`\s*(\()\s*null\s*,`).FindAllStringSubmatchIndex(code, -1) {
-			arguments := f.CallArgs(body.Start + answer[2])
-			if len(arguments) != 2 || !maybeMissing.MatchString(f.Code[arguments[1].Start:arguments[1].End]) {
-				continue
-			}
-			violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(body.Start+answer[2]),
-				"The CORS callback may answer undefined, which @fastify/cors takes for an invalid option — a request without an Origin header gets a 500",
-				"Answer true or false: "+f.Code[m[2]:m[3]]+"(null, !origin || allowed.has(origin))")
+		if fastifyCORS.Match(ctx.Content) {
+			violations = r.missingOrigin(ctx, f, corsCallback{origin: corsParameter.FindStringSubmatch(f.Code[m[0]:])[1], name: f.Code[m[2]:m[3]], body: body}, violations)
 		}
 	}
 	return violations
 }
 
+// corsCallback is an origin callback: the names of its parameters and its body.
+type corsCallback struct {
+	origin, name string
+	body         patternkit.JsSpanRange
+}
+
+// missingOrigin reports the answers that are undefined for a request without an
+// Origin header, or for an origin a search does not find.
+func (r *CORSOriginCallbackThrowsRule) missingOrigin(ctx *core.FileContext, f patternkit.JsFlat, callback corsCallback, violations []*core.Violation) []*core.Violation {
+	code := f.Code[callback.body.Start:callback.body.End]
+	origin := regexp.QuoteMeta(callback.origin)
+	ofOrigin := regexp.MustCompile(`^\s*` + origin + `\s*(?:&&[^|?]*|\?\.[^|?&=<>]*)$`)
+	asked := regexp.MustCompile(`!\s*` + origin + `\b\s*[)|&]|\b` + origin + `\s*===?\s*(?:undefined|null)\b`)
+	for _, answer := range regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(callback.name)+`\s*(\()\s*null\s*,`).FindAllStringSubmatchIndex(code, -1) {
+		arguments := f.CallArgs(callback.body.Start + answer[2])
+		if len(arguments) != 2 {
+			continue
+		}
+		value := f.Code[arguments[1].Start:arguments[1].End]
+		mayBeMissing := ofOrigin.MatchString(value) && !asked.MatchString(code[:answer[2]])
+		if !mayBeMissing && !endsInSearch(value) {
+			continue
+		}
+		violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(callback.body.Start+answer[2]),
+			"The CORS callback may answer undefined, which @fastify/cors takes for an invalid option — such a request gets a 500",
+			"Answer true or false: "+callback.name+"(null, !"+callback.origin+" || allowed.has("+callback.origin+"))")
+	}
+	return violations
+}
+
+// endsInSearch reports list.find(...) with nothing after it.
+func endsInSearch(value string) bool {
+	call := corsSearch.FindStringIndex(value)
+	if call == nil {
+		return false
+	}
+	end, ok := (patternkit.JsFlat{Code: value}).Closing(call[1] - 1)
+	return ok && strings.TrimSpace(value[end+1:]) == ""
+}
+
 var (
 	fastifyCORS   = regexp.MustCompile(`['"](?:@fastify/cors|fastify-cors)['"]`)
+	corsSearch    = regexp.MustCompile(`^\s*[\w$.]+\s*\.\s*find\s*\(`)
 	corsParameter = regexp.MustCompile(`^\(\s*([A-Za-z_$][\w$]*)`)
 )
 

@@ -58,22 +58,29 @@ var (
 	momentPattern = regexp.MustCompile(`^\s*,\s*['"\x60](?:L+|[Pp]+|` + patternPart + `(?:yy|YY|MM|dd|DD|HH|hh|mm|LT)` + patternPart + `)['"\x60]`)
 	momentBase    = regexp.MustCompile(`^\s*,\s*(?:new\s+Date\b|Date\s*\.\s*now\b|now\b)`)
 	noQuantity    = regexp.MustCompile(`(?i)(?:pct|percent\w*|ratio|share|rate|avg|average|mean|divide|div)\s*\([^()]*,\s*$|\bnew\s+date\s*\(\s*$|\bdayjs\s*\(\s*$`)
-	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
+	declaredType  = regexp.MustCompile(`^\s*\??\s*:\s*([A-Za-z_$][\w$.]*(?:<[\w$\s.]*>)?(?:\[\])*(?:\s*\|\s*[A-Za-z_$][\w$.]*)*)`)
 	rowTypeName   = regexp.MustCompile(`^[A-Z][\w$]*`)
 	// rowParameter follows the element a callback takes, rowArrow any parameter of
 	// an arrow function, rowOfLoop the variable of a loop over a list.
-	rowParameter  = regexp.MustCompile(`^\s*(?:,[^()]*)?\)?\s*=>`)
-	rowArrow      = regexp.MustCompile(`^\s*(?:,[^(){}]*)?\)\s*=>|^\s*=>`)
-	rowOfLoop     = regexp.MustCompile(`^\s+of\s+([A-Za-z_$][\w$]*)\s*\)`)
-	rowDeclared   = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
-	rowOfList     = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
-	jsDecimalType = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
+	rowParameter = regexp.MustCompile(`^\s*(?:,[^()]*)?\)?\s*=>`)
+	rowArrow     = regexp.MustCompile(`^\s*(?:,[^(){}]*)?\)\s*=>|^\s*=>`)
+	rowOfLoop    = regexp.MustCompile(`^\s+of\s+([A-Za-z_$][\w$]*)\s*\)`)
+	// patternOfProps ends a pattern that takes an object apart, stateOfHook the
+	// pair of useState, and listOfType is a list of a named type.
+	patternOfProps = regexp.MustCompile(`^[^{}()]*\}\s*(?::\s*([A-Z][\w$]*)\s*[,)=]|\)\s*=>|=[^=>])`)
+	stateOfHook    = regexp.MustCompile(`^\s*(?:,[^\]=]*)?\]\s*=\s*(?:React\s*\.\s*)?useState\s*<\s*([A-Z][\w$]*(?:\[\]|\s*<\s*[\w$]+\s*>)?)\s*>`)
+	listOfType     = regexp.MustCompile(`^(?:([A-Z][\w$]*)\[\]|(?:Readonly)?Array\s*<\s*([A-Z][\w$]*)\s*>)$`)
+	tsPrimitive    = regexp.MustCompile(`^(?:number|string|boolean|bigint|any|unknown|object|never)\b`)
+	rowDeclared    = regexp.MustCompile(`\b(?:const|let|var)\s+$`)
+	rowOfList      = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*(?:map|forEach|flatMap|filter)\s*\(\s*\(?\s*$`)
+	jsDecimalType  = regexp.MustCompile(`\b(?:Decimal|BigNumber|Big)\b`)
 )
 
 // checkFalsyPlaceholder reports a value known to be a number that a truthiness
 // check replaces with a placeholder.
 func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var out []*core.Violation
+	numbers := knownNumbers{ctx: ctx, f: f, declared: make(map[string]writtenAs), imported: make(map[importedValue]bool)}
 	for _, re := range []*regexp.Regexp{falsyOrPlaceholder, falsyTernaryPlaceholder} {
 		for _, m := range re.FindAllStringSubmatchIndex(f.Text, -1) {
 			value := f.Code[m[2]:m[3]]
@@ -95,7 +102,7 @@ func checkFalsyPlaceholder(r *tsRule, ctx *core.FileContext, f patternkit.JsFlat
 					continue
 				}
 			}
-			if neverZero.MatchString(name) && !hasZero.MatchString(name) || !numberValue(ctx, f, m[0], value, name, shown) || zeroHandled(f, m[0], value) {
+			if neverZero.MatchString(name) && !hasZero.MatchString(name) || !numbers.has(m[0], value, name, shown) || zeroHandled(f, m[0], value) {
 				continue
 			}
 			out = patternkit.JsReport(out, r.BaseRule, ctx, f.Line(m[0]),
@@ -119,28 +126,67 @@ func givenTo(shown, text, name, value string, form *regexp.Regexp, following ...
 	return false
 }
 
-// numberValue reports a value the file, or the module it takes the type of the
-// row from, types as a number, or one the shown branch formats with toFixed while the file has no decimal type: a decimal
-// object is truthy at zero.
-func numberValue(ctx *core.FileContext, f patternkit.JsFlat, pos int, value, name, shown string) bool {
-	number := false
-	for at := range nameOffsets(f.Code, name) {
-		m := declaredType.FindStringSubmatch(f.Code[at+len(name) : min(len(f.Code), at+len(name)+200)])
-		if m == nil || at > 0 && f.Code[at-1] == '.' {
+// knownNumbers answers which values of a file are numbers. A name is looked up
+// once: a table repeats it in every cell.
+type knownNumbers struct {
+	ctx      *core.FileContext
+	f        patternkit.JsFlat
+	declared map[string]writtenAs
+	imported map[importedValue]bool
+}
+
+// writtenAs is what the types written after a name in the file say of it.
+type writtenAs struct{ number, other bool }
+
+// importedValue is a value in a statement of the top level.
+type importedValue struct {
+	statement int
+	value     string
+}
+
+// has reports a value the file, or the module it takes the type of the row
+// from, types as a number, or one the shown branch formats with toFixed while
+// the file has no decimal type: a decimal object is truthy at zero.
+func (n knownNumbers) has(pos int, value, name, shown string) bool {
+	written, seen := n.declared[name]
+	if !seen {
+		written = declaredAs(n.f.Code, name)
+		n.declared[name] = written
+	}
+	if written.other || written.number {
+		return !written.other
+	}
+	key := importedValue{statement: n.f.TopLevelStatement(pos).Start, value: patternkit.JsCompact(value)}
+	number, seen := n.imported[key]
+	if !seen {
+		number = importedNumber(n.ctx, n.f, pos, value)
+		n.imported[key] = number
+	}
+	return number || strings.Contains(patternkit.JsCompact(shown), key.value+".toFixed(") && !jsDecimalType.MatchString(n.f.Code)
+}
+
+func declaredAs(code, name string) writtenAs {
+	var written writtenAs
+	for at := range nameOffsets(code, name) {
+		m := declaredType.FindStringSubmatch(code[at+len(name) : min(len(code), at+len(name)+200)])
+		if m == nil || at > 0 && code[at-1] == '.' {
 			continue
 		}
 		numeric, other := numberType(m[1])
 		if other {
-			return false
+			return writtenAs{other: true}
 		}
-		number = number || numeric
+		written.number = written.number || numeric
 	}
-	return number || importedNumber(ctx, f, pos, value) || strings.Contains(patternkit.JsCompact(shown), patternkit.JsCompact(value)+".toFixed(") && !jsDecimalType.MatchString(f.Code)
+	return written
 }
 
 // numberType reports a type that is a number, and one that is something else;
 // null and undefined are neither.
 func numberType(written string) (numeric, other bool) {
+	if written == "" {
+		return false, false
+	}
 	for part := range strings.SplitSeq(written, "|") {
 		switch part = strings.TrimSpace(part); {
 		case part == "number":
@@ -161,12 +207,16 @@ func importedNumber(ctx *core.FileContext, f patternkit.JsFlat, pos int, value s
 		return false
 	}
 	statement := f.TopLevelStatement(pos)
+	scope := typeScope{f: f, code: f.Code[statement.Start:statement.End]}
 	typ := ""
 	if dotted {
-		typ = rowType(f.Code[statement.Start:statement.End], row)
+		typ = scope.typeOf(row, 0)
 	} else {
 		property = row
-		typ = givenProperties(f.Code[statement.Start:pos], row)
+		typ = scope.givenProperties(row)
+	}
+	if rowTypeName.FindString(typ) != typ {
+		return false
 	}
 	return typ != "" && numberInModules(ctx, moduleType{file: filepath.ToSlash(ctx.RelPath), flat: f, name: typ}, property)
 }
@@ -208,66 +258,32 @@ func numberInModules(ctx *core.FileContext, start moduleType, property string) b
 
 type moduleTypeKey struct{ file, name string }
 
+// typeScope is a statement of the top level, a component or a function, where
+// the types of its names are looked up.
+type typeScope struct {
+	f    patternkit.JsFlat
+	code string
+}
+
+// around returns the code before and after a name, no more than a declaration
+// of it needs.
+func (s typeScope) around(at int, name string) (before, after string) {
+	end := at + len(name)
+	return s.code[max(0, at-120):at], s.code[end:min(len(s.code), end+400)]
+}
+
 // givenProperties returns the type of the parameter whose properties the name
-// is among: ({ total }: CellProps) =>.
-func givenProperties(code, name string) string {
+// is among: ({ total }: CellProps) =>. Empty when it is also something else.
+func (s typeScope) givenProperties(name string) string {
 	found := ""
-	for _, m := range regexp.MustCompile(`\{[^{}:=]*\b`+regexp.QuoteMeta(name)+`\b[^{}:=]*\}\s*:\s*([A-Z][\w$]*)\s*[,)]`).FindAllStringSubmatch(code, -1) {
-		if found != "" && found != m[1] {
+	for at := range nameOffsets(s.code, name) {
+		before, after := s.around(at, name)
+		typ, taken := takenApart(before, after)
+		if !taken && (rowDeclared.MatchString(before) || rowArrow.MatchString(after)) {
 			return ""
 		}
-		found = m[1]
-	}
-	return found
-}
-
-// rowType returns the type every declaration of the name in a statement gives
-// it: row: Row, or an element of rows: Row[]. Empty when they differ or one has
-// no type to be seen.
-func rowType(code, row string) string {
-	found := ""
-	agree := func(typ string) bool {
-		same := typ != "" && (found == "" || found == typ)
-		found = typ
-		return same
-	}
-	for at := range nameOffsets(code, row) {
-		before, after := code[:at], code[at+len(row):]
-		if m := declaredType.FindStringSubmatch(after[:min(len(after), 200)]); m != nil {
-			if rowTypeName.FindString(m[1]) != m[1] || !agree(m[1]) {
-				return ""
-			}
+		if !taken {
 			continue
-		}
-		list := rowOfList.FindStringSubmatch(before[max(0, at-120):])
-		if list != nil && rowParameter.MatchString(after) {
-			if !agree(listType(code, list[1])) {
-				return ""
-			}
-			continue
-		}
-		if m := rowOfLoop.FindStringSubmatch(after); m != nil && rowDeclared.MatchString(before) {
-			if !agree(listType(code, m[1])) {
-				return ""
-			}
-			continue
-		}
-		if rowDeclared.MatchString(before) || rowArrow.MatchString(after) && !strings.HasSuffix(strings.TrimSpace(before), ".") {
-			return "" // a value whose type is not written
-		}
-	}
-	return found
-}
-
-// listType returns the type of the elements of a list: rows: Row[], or
-// const [rows, setRows] = useState<Row[]>([]).
-func listType(code, list string) string {
-	quoted := regexp.QuoteMeta(list)
-	found := ""
-	for _, m := range regexp.MustCompile(`(?:^|[^\w$.])`+quoted+`\s*\??\s*:\s*(?:readonly\s+)?([A-Z][\w$]*)(\[\])?|\[\s*`+quoted+`\b[^\]=]*\]\s*=\s*(?:React\s*\.\s*)?useState\s*<\s*([A-Z][\w$]*)\[\]|\b(?:const|let|var)\s+`+quoted+`\s*=()`).FindAllStringSubmatch(code, -1) {
-		typ := m[3]
-		if m[2] != "" {
-			typ = m[1]
 		}
 		if typ == "" || found != "" && found != typ {
 			return ""
@@ -275,6 +291,76 @@ func listType(code, list string) string {
 		found = typ
 	}
 	return found
+}
+
+// takenApart reports a name among those a pattern takes from an object, and the
+// name of the object's type: ({ total }: CellProps), const { total } = useCell().
+// A type written in place, ({ row }: { row: Row }), declares the name itself.
+func takenApart(before, after string) (typ string, taken bool) {
+	before = strings.TrimRight(before, " \t\r\n")
+	if !strings.HasSuffix(before, "{") && !strings.HasSuffix(before, ",") {
+		return "", false
+	}
+	m := patternOfProps.FindStringSubmatch(after)
+	return strings.Join(m[min(len(m), 1):], ""), m != nil
+}
+
+// typeOf returns the type every declaration of the name in the statement gives
+// it: row: Row, an element of rows: Row[], a property of the Props of the
+// component. Empty when they differ or one has no type to be seen.
+func (s typeScope) typeOf(name string, depth int) string {
+	if depth > 3 {
+		return "" // a list of a list named alike
+	}
+	found := ""
+	for at := range nameOffsets(s.code, name) {
+		before, after := s.around(at, name)
+		if strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "...") {
+			continue
+		}
+		typ, declares := s.declaredAt(before, after, name, depth)
+		if !declares {
+			continue
+		}
+		if typ == "" || found != "" && found != typ {
+			return ""
+		}
+		found = typ
+	}
+	return found
+}
+
+// declaredAt returns the type a name gets between before and after; declares is
+// false for a use of it.
+func (s typeScope) declaredAt(before, after, name string, depth int) (typ string, declares bool) {
+	if m := declaredType.FindStringSubmatch(after); m != nil {
+		written := m[1]
+		known := written[0] >= 'A' && written[0] <= 'Z' || tsPrimitive.MatchString(written)
+		return written, known // { row: data } is a property of another object
+	}
+	if props, taken := takenApart(before, after); taken {
+		written, _ := propertyType(s.f, props, name)
+		return written, true
+	}
+	if m := rowOfList.FindStringSubmatch(before); m != nil && rowParameter.MatchString(after) {
+		return elementType(s.typeOf(m[1], depth+1)), true
+	}
+	if m := stateOfHook.FindStringSubmatch(after); m != nil && strings.HasSuffix(strings.TrimRight(before, " \t\r\n"), "[") {
+		return strings.TrimSpace(m[1]), true
+	}
+	if !rowDeclared.MatchString(before) {
+		return "", rowArrow.MatchString(after)
+	}
+	if m := rowOfLoop.FindStringSubmatch(after); m != nil {
+		return elementType(s.typeOf(m[1], depth+1)), true
+	}
+	return "", true // a value whose type is not written
+}
+
+// elementType returns the type of the elements of a list, Row of Row[].
+func elementType(list string) string {
+	m := listOfType.FindStringSubmatch(list)
+	return strings.Join(m[min(len(m), 1):], "")
 }
 
 // importedAs returns the name a type has in the module it comes from.
@@ -301,25 +387,35 @@ func importedAs(clause, name string) (string, bool) {
 // numberProperty reports a property of an interface or an object type of the
 // file that is a number; declared is false when the file has no such type.
 func numberProperty(f patternkit.JsFlat, typ, property string) (number, declared bool) {
+	written, declared := propertyType(f, typ, property)
+	number, _ = numberType(written)
+	return number, declared
+}
+
+// propertyType returns the type a property of an interface or an object type of
+// the file is written with; declared is false when the file has no such type.
+func propertyType(f patternkit.JsFlat, typ, property string) (written string, declared bool) {
+	if typ == "" {
+		return "", false
+	}
 	head := regexp.MustCompile(`\b(?:interface\s+` + regexp.QuoteMeta(typ) + `\b[^{};=]*|type\s+` + regexp.QuoteMeta(typ) + `\s*=\s*)\{`).FindStringIndex(f.Code)
 	if head == nil {
-		return false, regexp.MustCompile(`\btype\s+` + regexp.QuoteMeta(typ) + `\s*=`).MatchString(f.Code)
+		return "", regexp.MustCompile(`\btype\s+` + regexp.QuoteMeta(typ) + `\s*=`).MatchString(f.Code)
 	}
 	open := head[1] - 1
 	end, ok := f.Closing(open)
 	if !ok {
-		return false, true
+		return "", true
 	}
 	for at := range nameOffsets(f.Code[open:end], property) {
 		if f.EnclosingBrace(open+at) != open {
 			continue
 		}
 		if m := declaredType.FindStringSubmatch(f.Code[open+at+len(property) : end+1]); m != nil {
-			numeric, _ := numberType(m[1])
-			return numeric, true
+			return m[1], true
 		}
 	}
-	return false, true
+	return "", true
 }
 
 // zeroHandled reports a value the function compared with zero, or left on,

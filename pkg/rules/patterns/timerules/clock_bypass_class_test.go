@@ -18,6 +18,10 @@ func TestClockBypass_Class(t *testing.T) {
 	for _, method := range []string{
 		"  record(turn) { turn.at = new Date() }",
 		"  record(turn: Turn): void { turn.at = Date.now() }",
+		"  touched() { this.lastSeen = Date.now() }  expired() { return this.now() - this.lastSeen > 1000 }",
+		"  wait() { const start = Date.now(); run(); log(this.now() - start) }",
+		"  wait() { const at = this.now(); run(); log(Date.now() - at) }",
+		"  touched() { this.lastSeen = Date.now() }  expired() { const at = this.now(); return at - this.lastSeen > 1000 }",
 		"  async record(turns) { turns.forEach((turn) => { turn.at = new Date().toISOString() }) }",
 	} {
 		assert.Equal(t, []string{"src/store.ts:4"}, classClockFindings(t, "src/store.ts", head, method), method)
@@ -59,6 +63,7 @@ func TestClockBypass_ClassKeepsClockElsewhere(t *testing.T) {
 		"class Store {\n  constructor(now) { this._now = now }\n  touch(s) { s.at = this._now() }",
 		"class Store {\n  #now\n  constructor(now) { this.#now = now } touch(s) { s.at = this.#now() }",
 		"class Store {\n  constructor(private deps: { now: () => Date }) {}\n  touch(s) { s.at = this.deps.now() }",
+		"class Store {\n  constructor(private clock: Clock) {}\n  touch(s) { s.at = this.clock.instant() }",
 		"class Store {\n  constructor(deps) { this.clock = deps.clock }\n  touch(s) { s.at = this.clock.now() }",
 	} {
 		assert.Equal(t, []string{"src/store.ts:4"}, patterntest.LinesOf(t, NewClockBypassRule(), "src/store.ts", class+"\n  record(turn) { turn.at = new Date() }\n}\n"), class)

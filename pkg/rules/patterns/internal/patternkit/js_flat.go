@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/glint/pkg/core"
 )
@@ -18,6 +19,8 @@ type JsFlat struct {
 	Text string
 	// starts holds the offset of every line's first byte.
 	starts []int
+	// statements returns where those of the top level start, found once.
+	statements func() []int
 }
 
 func NewJSFlat(ctx *core.FileContext) JsFlat {
@@ -28,6 +31,8 @@ func NewJSFlat(ctx *core.FileContext) JsFlat {
 		f.starts = append(f.starts, offset)
 		offset += len(line) + 1
 	}
+	code := f.Code
+	f.statements = sync.OnceValue(func() []int { return topLevelStarts(code) })
 	return f
 }
 

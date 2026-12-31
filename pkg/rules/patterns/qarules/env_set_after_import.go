@@ -3,6 +3,7 @@ package qarules
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,8 +36,10 @@ var (
 	// jsVitest is a test that runs as an ES module: its imports load before any
 	// of its lines. CommonJS keeps the order written.
 	jsVitest = regexp.MustCompile(`['"]vitest['"]|\bvi\s*\.`)
+	// jsEnvOwner stands before a property of a kept environment.
+	jsEnvOwner = regexp.MustCompile(`(?i)\benv(?:ironment)?\s*\??\.\s*$`)
 	// jsHelperName is a helper by its name, and jsHelperUser a test by its own.
-	jsHelperName = regexp.MustCompile(`(?i)helper|util|harness|support|setup|fixture`)
+	jsHelperName = regexp.MustCompile(`(?i)helper|util|harness|support|setup|fixture|runner|spawn|launch|\bcli\b`)
 	jsHelperUser = regexp.MustCompile(`\.(?:test|spec)\.|(?:^|/)(?:tests?|__tests__|e2e)/`)
 	jsWord       = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 )
@@ -123,7 +126,7 @@ func importedModules(ctx *core.FileContext, f patternkit.JsFlat) []jsModule {
 // readAtImport returns the place where a module reads the variable as it is
 // loaded; false when any of them may read it later.
 func readAtImport(modules []jsModule, key string) (string, bool) {
-	name := regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(key) + `(?:[^\w$]|$)`)
+	name := regexp.MustCompile(`(?:^|[^\w$])(` + regexp.QuoteMeta(key) + `)\b`)
 	read := regexp.MustCompile(`\bprocess\s*\.\s*env\s*(?:\??\.\s*` + regexp.QuoteMeta(key) + `\b|\[\s*['"]` + regexp.QuoteMeta(key) + `['"]\s*\])|\{[^{}]*\b` + regexp.QuoteMeta(key) + `\b[^{}]*\}\s*=\s*process\s*\.\s*env\s*(?:[;\n]|$)`)
 	place := ""
 	for _, module := range modules {
@@ -132,8 +135,10 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 		}
 		f := module.flat
 		reads := read.FindAllStringIndex(f.Text, -1)
-		if len(name.FindAllStringIndex(f.Text, -1)) > len(reads) {
-			return "", false // named some other way: envOr('KEY')
+		for _, m := range name.FindAllStringSubmatchIndex(f.Text, -1) {
+			if !spans(reads, m[2]) && namedToRead(f, m[2]) {
+				return "", false
+			}
 		}
 		for _, m := range reads {
 			if !f.RunsAtLoad(m[0]) {
@@ -145,6 +150,20 @@ func readAtImport(modules []jsModule, key string) (string, bool) {
 		}
 	}
 	return place, place != ""
+}
+
+func spans(reads [][]int, pos int) bool {
+	return slices.ContainsFunc(reads, func(read []int) bool { return read[0] <= pos && pos < read[1] })
+}
+
+// ownerRoom is room for the name of a kept environment and its dot.
+const ownerRoom = 40
+
+// namedToRead reports a name of the variable that some other code may read it
+// by: a string, envOr('KEY'), or a property of an environment kept in a
+// variable, env.KEY. A constant named like the variable is none.
+func namedToRead(f patternkit.JsFlat, pos int) bool {
+	return strings.TrimSpace(f.Code[pos:pos+1]) == "" || jsEnvOwner.MatchString(f.Code[max(0, pos-ownerRoom):pos])
 }
 
 // testHelper reports a module that only tests use: it stands with them, or the

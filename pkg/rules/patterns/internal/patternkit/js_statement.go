@@ -2,6 +2,7 @@ package patternkit
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -10,16 +11,30 @@ import (
 // such line. A line that starts with a closing bracket or an operator continues
 // the one above.
 func (f JsFlat) TopLevelStatement(pos int) JsSpanRange {
+	starts := f.statements
+	if starts == nil {
+		starts = func() []int { return topLevelStarts(f.Code) }
+	}
+	offsets := starts()
+	next := sort.SearchInts(offsets, pos+1)
 	statement := JsSpanRange{End: len(f.Code)}
+	if next > 0 {
+		statement.Start = offsets[next-1]
+	}
+	if next < len(offsets) {
+		statement.End = offsets[next]
+	}
+	return statement
+}
+
+// topLevelStarts returns where the statements of the top level start.
+func topLevelStarts(code string) []int {
+	var starts []int
 	depth, margin := 0, true
-	for i := 0; i < len(f.Code); i++ {
-		c := f.Code[i]
-		if margin && depth == 0 && !strings.ContainsRune(" \t\r\n)]}.,;?:|&+-*/<>=%", rune(c)) {
-			if i > pos {
-				statement.End = i
-				return statement
-			}
-			statement.Start = i
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if margin && depth == 0 && !strings.ContainsRune(" \t\r\n{)]}.,;?:|&+-*/<>=%", rune(c)) {
+			starts = append(starts, i)
 		}
 		margin = c == '\n'
 		switch c {
@@ -29,7 +44,7 @@ func (f JsFlat) TopLevelStatement(pos int) JsSpanRange {
 			depth = max(0, depth-1)
 		}
 	}
-	return statement
+	return starts
 }
 
 var (
@@ -45,6 +60,9 @@ func (f JsFlat) RunsAtLoad(pos int) bool {
 		head, _ := f.Header(brace)
 		if _, function := f.FunctionAtBrace(brace); function || jsClassHeader.MatchString(head) {
 			return false
+		}
+		if head == "" && strings.HasSuffix(strings.TrimSpace(f.Code[:brace]), ")") {
+			return false // a body whose brace stands on a line of its own
 		}
 	}
 	start := f.TopLevelStatement(pos).Start

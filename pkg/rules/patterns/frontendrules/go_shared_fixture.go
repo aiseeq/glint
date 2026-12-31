@@ -36,6 +36,12 @@ var (
 	goAsserter = regexp.MustCompile(`^(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)$`)
 	// goSetsUp is a function or a method that puts things back by its name.
 	goSetsUp = regexp.MustCompile(`(?i)^(?:reset|clear|restore|setup|fresh|clean|init|prepare|begin|start|truncate|wipe|flush)`)
+	// goSetsUpMethod is the same for env.begin(): a method of a server that
+	// starts, or t.Cleanup, says nothing of the variable.
+	goSetsUpMethod = regexp.MustCompile(`^(?:(?i:reset|clear|restore|setup|fresh|clean|init|initialize|prepare|begin|truncate|wipe|flush))(?:[A-Z_]\w*)?$`)
+	// goContents is a method without arguments that answers from what the value
+	// holds: cart.Len(), srv.Routes(). srv.Ping() and srv.Version() do not.
+	goContents = regexp.MustCompile(`^(?i:len|length|count|size|num|total|sum|empty|isempty|all|list|value|load|get|current|state|balance|first|last|front|back|peek|top|pop|next|snapshot|string|dump)(?:[A-Z_]\w*)?$|[^su]s$`)
 )
 
 // goFixtures reports a package variable of a test file that one test changes
@@ -57,10 +63,10 @@ func (r sharedFixtureRule) goFixtures(ctx *core.FileContext) []*core.Violation {
 	if len(tests) < 2 {
 		return nil
 	}
-	assertions := assertionPackages(ctx.GoAST)
+	assertions, packages := assertionPackages(ctx.GoAST), importedNames(ctx.GoAST)
 	var out []*core.Violation
 	for _, variable := range packageVariables(ctx.GoAST) {
-		fixture := goFixture{name: variable.Name, functions: functions, assertions: assertions}
+		fixture := goFixture{name: variable.Name, functions: functions, assertions: assertions, packages: packages}
 		changer, reader := fixture.changerAndReader(tests)
 		if changer == nil || reader == nil {
 			continue
@@ -93,6 +99,19 @@ func assertionPackages(file *ast.File) map[string]bool {
 	return names
 }
 
+// importedNames returns the names of the packages the file imports.
+func importedNames(file *ast.File) map[string]bool {
+	names := make(map[string]bool)
+	for _, spec := range file.Imports {
+		if spec.Name != nil {
+			names[spec.Name.Name] = true
+		} else if imported, ok := helpers.StringLiteral(spec.Path); ok {
+			names[path.Base(imported)] = true
+		}
+	}
+	return names
+}
+
 func packageVariables(file *ast.File) []*ast.Ident {
 	var names []*ast.Ident
 	for _, decl := range file.Decls {
@@ -114,6 +133,7 @@ type goFixture struct {
 	name       string
 	functions  map[string]*ast.FuncDecl // those of the file that are not tests
 	assertions map[string]bool          // the names of the imported assertion packages
+	packages   map[string]bool          // the names of all imported packages
 }
 
 // goFixtureUse is what a test does with the variable. A part is a field or an
@@ -150,7 +170,7 @@ func (u goFixtureUse) sees(part string) bool {
 }
 
 func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
-	reader := goFixtureReader{goFixture: x, assigned: make(map[string]bool), held: make(map[string][]string)}
+	reader := goFixtureReader{goFixture: x, test: test, assigned: make(map[string]bool), held: make(map[string][]string)}
 	ast.Inspect(test.Body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.DeferStmt:
@@ -164,7 +184,7 @@ func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
 		case *ast.IfStmt:
 			reader.condition(node)
 		case *ast.CallExpr:
-			reader.restored = reader.restored || x.restores(node, reader.changed)
+			reader.restored = reader.restored || reader.restores(node)
 			reader.assertion(node)
 		}
 		return true
@@ -176,6 +196,7 @@ func (x goFixture) use(test *ast.FuncDecl) goFixtureUse {
 type goFixtureReader struct {
 	goFixture
 	goFixtureUse
+	test     *ast.FuncDecl
 	assigned map[string]bool     // the places given a value, as written
 	held     map[string][]string // the parts a variable of the test was read from
 }
@@ -238,7 +259,7 @@ func (r *goFixtureReader) assignment(assign *ast.AssignStmt) {
 		r.mutation(assign.Rhs[0])
 	} else if assign.Tok == token.DEFINE {
 		for i, target := range assign.Lhs {
-			if id, ok := target.(*ast.Ident); ok {
+			if id, ok := target.(*ast.Ident); ok && id.Name != "err" { // an error says how the call went
 				r.held[id.Name] = r.parts(assign.Rhs[min(i, len(assign.Rhs)-1)])
 			}
 		}
@@ -261,7 +282,9 @@ func (r *goFixtureReader) condition(branch *ast.IfStmt) {
 		return
 	}
 	if branch.Init != nil {
-		r.read = append(r.read, r.readParts(branch.Init)...)
+		if assign, ok := branch.Init.(*ast.AssignStmt); ok {
+			r.assignment(assign)
+		}
 	}
 	r.read = append(r.read, r.readParts(branch.Cond)...)
 }
@@ -311,40 +334,72 @@ func keyPart(key ast.Expr) string {
 // that names it, delete after a change, a set-up by its name, a function of the
 // file that gives it a value, itself or through another, or a function of another
 // file that gets the test and may do the same.
-func (x goFixture) restores(call *ast.CallExpr, changed []string) bool {
+func (r *goFixtureReader) restores(call *ast.CallExpr) bool {
+	if r.clears(call) {
+		return true
+	}
 	switch callee := call.Fun.(type) {
 	case *ast.Ident:
-		if goSetsUp.MatchString(callee.Name) || x.clears(call) || callee.Name == "delete" && len(changed) > 0 && len(call.Args) == 2 && isIdent(call.Args[0], x.name) {
+		if goSetsUp.MatchString(callee.Name) || callee.Name == "delete" && len(r.changed) > 0 && len(call.Args) == 2 && isIdent(call.Args[0], r.name) {
 			return true
 		}
-		if fn, ok := x.functions[callee.Name]; ok {
-			return x.setsUp(fn, make(map[string]bool))
+		if r.functions[callee.Name] != nil {
+			return r.setsUp(call, make(map[string]bool))
 		}
 		return slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return isIdent(argument, "t") })
 	case *ast.SelectorExpr:
-		return x.clears(call) || goSetsUp.MatchString(callee.Sel.Name) ||
-			callee.Sel.Name == "Cleanup" && slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return namesIdent(argument, x.name) })
+		if callee.Sel.Name == "Cleanup" {
+			return slices.ContainsFunc(call.Args, func(argument ast.Expr) bool { return namesIdent(argument, r.name) })
+		}
+		owner, ok := callee.X.(*ast.Ident) // a value of the package: a buffer of the test and strings.Clean are not
+		return ok && goSetsUpMethod.MatchString(callee.Sel.Name) && !r.packages[owner.Name] && !declaresIdent(r.test, owner.Name)
 	}
 	return false
 }
 
-// setsUp reports a function of the file that gives the variable a value.
-func (x goFixture) setsUp(fn *ast.FuncDecl, seen map[string]bool) bool {
-	if seen[fn.Name.Name] {
-		return false
-	}
-	seen[fn.Name.Name] = true
-	return helpers.ContainsNode(fn.Body, func(assign *ast.AssignStmt) bool {
-		return assign.Tok == token.ASSIGN && slices.ContainsFunc(assign.Lhs, func(target ast.Expr) bool {
-			_, ok := x.part(target)
-			return ok || isIdent(target, x.name)
-		})
-	}) || helpers.ContainsNode(fn.Body, func(call *ast.CallExpr) bool {
-		if callee, ok := call.Fun.(*ast.Ident); ok && x.functions[callee.Name] != nil {
-			return x.setsUp(x.functions[callee.Name], seen)
-		}
+// setsUp reports a call of a function of the file that gives the variable a new
+// value, under its own name or under that of the parameter it is passed as.
+func (x goFixture) setsUp(call *ast.CallExpr, seen map[string]bool) bool {
+	callee, ok := call.Fun.(*ast.Ident)
+	if !ok || x.functions[callee.Name] == nil {
 		return x.clears(call)
-	})
+	}
+	fn := x.functions[callee.Name]
+	inside := x
+	if i := slices.IndexFunc(call.Args, func(argument ast.Expr) bool { return isIdent(argument, x.name) }); i >= 0 {
+		inside.name = goParameter(fn, i)
+	}
+	if key := callee.Name + " " + inside.name; seen[key] {
+		return false
+	} else {
+		seen[key] = true
+	}
+	return helpers.ContainsNode(fn.Body, inside.givesValue) ||
+		helpers.ContainsNode(fn.Body, func(next *ast.CallExpr) bool { return inside.setsUp(next, seen) })
+}
+
+// givesValue reports cart = NewCart() and cart.items = nil, not a value made of
+// the one before: cart.items = append(cart.items, item).
+func (x goFixture) givesValue(assign *ast.AssignStmt) bool {
+	return assign.Tok == token.ASSIGN && slices.ContainsFunc(assign.Lhs, func(target ast.Expr) bool {
+		_, ok := x.part(target)
+		return ok || isIdent(target, x.name)
+	}) && !slices.ContainsFunc(assign.Rhs, func(value ast.Expr) bool { return namesIdent(value, x.name) })
+}
+
+// goParameter returns the name of the i-th parameter; the last one of a
+// variadic function stands for the rest.
+func goParameter(fn *ast.FuncDecl, i int) string {
+	name := ""
+	for _, field := range fn.Type.Params.List {
+		for _, id := range field.Names {
+			if name = id.Name; i == 0 {
+				return name
+			}
+			i--
+		}
+	}
+	return name
 }
 
 func (x goFixture) clears(call *ast.CallExpr) bool {
@@ -389,7 +444,9 @@ func (x goFixture) parts(root ast.Node) []string {
 				return true
 			}
 			if len(node.Args) == 0 {
-				parts = append(parts, "")
+				if goContents.MatchString(selector.Sel.Name) {
+					parts = append(parts, "")
+				}
 				return false
 			}
 			parts = append(parts, keyPart(node.Args[0]))

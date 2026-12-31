@@ -237,36 +237,63 @@ func functionSpanAt(f patternkit.JsFlat, name string, pos int) (patternkit.JsSpa
 
 // functionDeclaration returns where the name that is seen at pos is declared:
 // as a function, or as a variable with a value. Of several the innermost block
-// wins; -1 when there is none.
+// wins; -1 when there is none, or it is a property taken from an object.
 func functionDeclaration(f patternkit.JsFlat, name string, pos int) (at int, function bool) {
 	at, block := -1, -2
-	consider := func(place int, isFunction bool) bool {
-		if pos < 0 {
-			at, function = place, isFunction
-			return false
-		}
-		brace := f.EnclosingBrace(place)
+	consider := func(place, brace int, isFunction bool) {
 		if brace >= 0 {
 			if end, ok := f.Closing(brace); !ok || brace > pos || end < pos {
-				return true // of another function
+				return // of another function
 			}
 		}
 		if brace > block {
 			at, function, block = place, isFunction, brace
 		}
-		return true
 	}
 	for place := range nameOffsets(f.Code, name) {
-		if strings.IndexByte(f.Code[place:], '(') >= 0 && strings.HasSuffix(strings.TrimRight(f.Code[max(0, place-20):place], " \t\r\n"), "function") && !consider(place, true) {
-			return at, function
+		if strings.IndexByte(f.Code[place:], '(') >= 0 && strings.HasSuffix(strings.TrimRight(f.Code[max(0, place-20):place], " \t\r\n"), "function") {
+			if pos < 0 {
+				return place, true
+			}
+			consider(place, f.EnclosingBrace(place), true)
+		} else if scope, ok := patternScope(f, place, name); ok && pos >= 0 {
+			consider(-1, scope, false)
 		}
 	}
 	for place := range variableOffsets(f.Code, name) {
-		if _, ok := jsAssignedValue(f.Code, place+len(name)); ok && !consider(place, false) {
-			return at, function
+		if _, ok := jsAssignedValue(f.Code, place+len(name)); ok {
+			if pos < 0 {
+				return place, false
+			}
+			consider(place, f.EnclosingBrace(place), false)
 		}
 	}
 	return at, function
+}
+
+var jsPatternEnd = regexp.MustCompile(`^[^{}()]*\}\s*(?:=[^=>]|:|\))`)
+
+// patternScope returns the block where a name taken from an object is seen:
+// const { submit } = useEditor(), ({ submit }: Props) => {.
+func patternScope(f patternkit.JsFlat, place int, name string) (int, bool) {
+	end := place + len(name)
+	before := strings.TrimRight(f.Code[max(0, place-declaringWord):place], " \t\r\n")
+	if !strings.HasSuffix(before, "{") && !strings.HasSuffix(before, ",") || !jsPatternEnd.MatchString(f.Code[end:min(len(f.Code), end+400)]) {
+		return 0, false
+	}
+	open := f.EnclosingBrace(place)
+	if open < 0 {
+		return 0, false
+	}
+	head := strings.TrimRight(f.Code[:open], " \t\r\n")
+	if rowDeclared.MatchString(head + " ") {
+		return f.EnclosingBrace(open), true
+	}
+	if !strings.HasSuffix(head, "(") {
+		return 0, false
+	}
+	body, ok := jsParametersBody(f, len(head)-1)
+	return body.Start, ok && f.Code[body.Start] == '{'
 }
 
 // jsAssignedValue returns where the value of a declaration starts, past the

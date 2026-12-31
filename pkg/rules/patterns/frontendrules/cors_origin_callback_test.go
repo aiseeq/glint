@@ -51,11 +51,13 @@ func TestCORSOriginCallbackThrows_MissingOrigin(t *testing.T) {
 	setup := func(module, answer string) string {
 		return "import cors from '" + module + "'\nawait app.register(cors, { origin: (origin, cb) => cb(null, " + answer + ") })\n"
 	}
-	for _, answer := range []string{"origin && allowed.has(origin)", "list.find((item) => item === origin)"} {
+	for _, answer := range []string{"origin && allowed.has(origin)", "origin?.endsWith('.example.com')", "list.find((item) => item === origin)"} {
 		assert.Equal(t, []string{"src/app.ts:2"}, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("@fastify/cors", answer)), answer)
 		assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("cors", answer)), "cors takes any falsy value")
 	}
-	for _, answer := range []string{"allowed.has(origin)", "origin === undefined || allowed.has(origin)", "!!origin && allowed.has(origin)", "Boolean(origin && allowed.has(origin))", "list.find((item) => item === origin) ?? false", "origin && allowed.has(origin) || false"} {
+	for _, answer := range []string{"allowed.has(origin)", "list.find((item) => item === origin) != null && enabled(origin)", "origin?.endsWith('.example.com') === true", "origin === undefined || allowed.has(origin)", "!!origin && allowed.has(origin)", "Boolean(origin && allowed.has(origin))", "list.find((item) => item === origin) ?? false", "origin && allowed.has(origin) || false"} {
 		assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", setup("@fastify/cors", answer)), answer)
 	}
+	asked := "import cors from '@fastify/cors'\nawait app.register(cors, { origin: (origin, cb) => { if (!origin) return cb(null, true); cb(null, origin && allowed.has(origin)) } })\n"
+	assert.Empty(t, patterntest.LinesOf(t, NewCORSOriginCallbackThrowsRule(), "src/app.ts", asked))
 }

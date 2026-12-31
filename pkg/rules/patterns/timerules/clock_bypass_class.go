@@ -42,10 +42,11 @@ func (r *ClockBypassRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
 		if clock == "" {
 			continue
 		}
+		readings := clockReadings(f.Code[class:end], clock)
 		for _, read := range jsClockRead.FindAllStringIndex(f.Code[class:end], -1) {
 			at := class + read[0]
 			body, ok := classMethod(f, class, at)
-			if !ok || measuresTime(f.Code[class:end], body.Start-class, read[0], read[1]) || asksForClock(f.Code[body.Start:body.End], clock) {
+			if !ok || readings.measures(patternkit.JsSpanRange{Start: body.Start - class, End: body.End - class}, read[0], read[1]) || asksForClock(f.Code[body.Start:body.End], clock) {
 				continue
 			}
 			violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(at),
@@ -64,7 +65,7 @@ var (
 	jsClockKept = regexp.MustCompile(`\bthis\s*\.\s*[_#]?[A-Za-z][\w$]*\s*=\s*[\w$]+\s*\.\s*([A-Za-z_$][\w$]*)`)
 	// jsClockUsed is a call of a clock in a field: this.now(), this.clock.now(),
 	// this.deps.now(). Other methods belong to other things: getDelta(), remove().
-	jsClockUsed = regexp.MustCompile(`\bthis\s*\.\s*([_#]?[A-Za-z$][\w$]*(?:\s*\.\s*[_#]?(?:now|getNow|clock)\b)?)\s*(?:\?\.\s*|\??\.\s*(?:now|today|date|currentTime|currentDate|getTime|utcNow|timestamp)\s*)?\(`)
+	jsClockUsed = regexp.MustCompile(`\bthis\s*\.\s*([_#]?[A-Za-z$][\w$]*(?:\s*\.\s*[_#]?(?:now|getNow|clock)\b)?)\s*(?:\?\.\s*|\??\.\s*(?:now\w*|today|date|current\w*|getTime|utcNow|timestamp|instant|millis|unix)\s*)?\(`)
 	jsReadInto  = regexp.MustCompile(`(?:\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?|\b(this\s*\.\s*[_#]?[A-Za-z$][\w$]*)\s*)=\s*$`)
 	jsAsNumber  = regexp.MustCompile(`^\s*\.\s*(?:getTime|valueOf)\s*\(\s*\)`)
 	jsCompared  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*[<>]=?\s*$`)
@@ -128,34 +129,72 @@ func classMethod(f patternkit.JsFlat, class, pos int) (patternkit.JsSpanRange, b
 	return patternkit.JsSpanRange{Start: brace, End: end}, ok
 }
 
-// measuresTime reports a read that is an end of a measured interval: it stands
+// classReadings is the code of a class and what holds a moment of the clock the
+// class takes: the clock itself and the names given its value.
+type classReadings struct {
+	class string
+	own   string // a pattern
+}
+
+func clockReadings(class, clock string) classReadings {
+	call := `\bthis\s*\.\s*` + regexp.QuoteMeta(clock) + `\b[\w$.?]*\s*\(\s*\)`
+	standard := make(map[string]bool)
+	for _, m := range regexp.MustCompile(jsMomentName+`\s*=\s*(?:`+jsStandardMoment+`)`).FindAllStringSubmatch(class, -1) {
+		standard[patternkit.JsCompact(m[1])] = true
+	}
+	own := []string{call}
+	for _, m := range regexp.MustCompile(jsMomentName+`\s*=\s*`+call).FindAllStringSubmatch(class, -1) {
+		if name := patternkit.JsCompact(m[1]); !standard[name] {
+			own = append(own, `(?:^|[^\w$.])`+regexp.QuoteMeta(name)+`\b`)
+		}
+	}
+	return classReadings{class: class, own: `(?:` + strings.Join(own, "|") + `)`}
+}
+
+const (
+	jsMomentName     = `((?:\bthis\s*\.\s*[_#]?)?[A-Za-z$][\w$]*)`
+	jsStandardMoment = `Date\s*\.\s*now\b|new\s+Date\s*(?:\(\s*\)|[^\s(\w$])`
+	// jsAsMillis turns a Date into a number.
+	jsAsMillis = `(?:\s*\.\s*(?:getTime|valueOf)\s*\(\s*\))?`
+	jsAgainst  = `\s*\)?\s*(?:-|[<>]=?)\s*`
+)
+
+// measures reports a read that is an end of a measured interval: it stands
 // beside a minus, or what it is kept in does, a variable of the method or a field
-// of the class. So is a wait: Date.now() < deadline.
-func measuresTime(class string, method, from, to int) bool {
-	if m := jsAsNumber.FindStringIndex(class[to:]); m != nil {
+// of the class. So is a wait: Date.now() < deadline. An interval whose other end
+// is a moment of the class's own clock is no measure: the two clocks differ.
+func (r classReadings) measures(method patternkit.JsSpanRange, from, to int) bool {
+	if m := jsAsNumber.FindStringIndex(r.class[to:]); m != nil {
 		to += m[1]
 	}
-	before := strings.TrimRight(class[method:from], " \t\r\n(")
-	after := strings.TrimLeft(class[to:], " \t\r\n)")
+	before := strings.TrimRight(r.class[max(method.Start, from-readAround):from], " \t\r\n(")
+	after := strings.TrimLeft(r.class[to:min(method.End, to+readAround)], " \t\r\n)")
 	if strings.HasSuffix(before, "-") || strings.HasPrefix(after, "-") {
-		return true
+		return !regexp.MustCompile(r.own+jsAsMillis+`\s*\)?\s*-$`).MatchString(before) && !regexp.MustCompile(`^-\s*`+r.own).MatchString(after)
 	}
+	body := r.class[method.Start:method.End]
 	for _, m := range [][]string{jsCompared.FindStringSubmatch(before), jsComparing.FindStringSubmatch(after)} {
-		if m != nil && regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(m[1])+`\s*=\s*(?:Date\s*\.\s*now|new\s+Date)\b`).MatchString(class[method:]) {
+		if m != nil && regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(m[1])+`\s*=\s*(?:Date\s*\.\s*now|new\s+Date)\b`).MatchString(body) {
 			return true
 		}
 	}
-	kept := jsReadInto.FindStringSubmatch(class[method:from])
+	kept := jsReadInto.FindStringSubmatch(r.class[max(method.Start, from-readAround):from])
 	if kept == nil {
 		return false
 	}
-	scope := class[method:]
+	scope := body
 	if kept[2] != "" {
-		scope = class
+		scope = r.class
 	}
 	name := regexp.QuoteMeta(kept[1] + kept[2])
-	return regexp.MustCompile(`(?:-|Date\s*\.\s*now\s*\(\s*\)\s*[<>]=?)\s*` + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + `\s*(?:-[^-]|[<>]=?\s*Date\s*\.\s*now\b)`).MatchString(scope)
+	if regexp.MustCompile(r.own + jsAsMillis + jsAgainst + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + jsAsMillis + jsAgainst + r.own).MatchString(scope) {
+		return false
+	}
+	return regexp.MustCompile(`(?:-|Date\s*\.\s*now\s*\(\s*\)\s*[<>]=?)\s*` + name + `(?:[^\w$]|$)|(?:^|[^\w$.])` + name + jsAsMillis + `\s*(?:-[^-]|[<>]=?\s*Date\s*\.\s*now\b)`).MatchString(scope)
 }
+
+// readAround is room for the expression a read stands in.
+const readAround = 200
 
 // asksForClock reports a method that asks whether the clock is set: the standard
 // one is its answer for a clock that is not.

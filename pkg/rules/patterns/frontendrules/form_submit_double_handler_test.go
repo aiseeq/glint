@@ -129,3 +129,15 @@ func TestFormSubmitDoubleHandler_HandlerOfItsComponent(t *testing.T) {
 	assert.Empty(t, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Editor.tsx", remove+edit))
 	assert.Equal(t, []string{"src/Editor.tsx:7"}, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Editor.tsx", edit+careless))
 }
+
+// A property of the component is not the function of the file named alike.
+func TestFormSubmitDoubleHandler_HandlerIsAProperty(t *testing.T) {
+	outer := "async function submit() { await api.save() }\n"
+	for _, component := range []string{
+		"export function Edit({ submit }: Props) {\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n",
+		"export function Edit() {\n  const { submit } = useEditor()\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n",
+	} {
+		assert.Empty(t, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Edit.tsx", outer+component), component)
+	}
+	assert.Equal(t, []string{"src/Edit.tsx:3"}, patterntest.LinesOf(t, NewFormSubmitDoubleHandlerRule(), "src/Edit.tsx", outer+"export function Edit() {\n  return <form onSubmit={submit}><button>Save</button></form>\n}\n"))
+}
