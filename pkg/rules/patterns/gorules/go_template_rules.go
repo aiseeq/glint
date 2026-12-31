@@ -1066,8 +1066,11 @@ func NewHtmxSwapTargetExcludesDependentFragmentRule() *HtmxSwapTargetRule {
 var (
 	htmxGetTag   = regexp.MustCompile(`<[a-zA-Z][^>]*\bhx-get\s*=[^>]*>`)
 	htmxTargetID = regexp.MustCompile(`\bhx-target\s*=\s*["']#([\w-]+)["']`)
-	listCounter  = regexp.MustCompile(`\{\{[^}]*\$?\.((?:\w+\.)*\w*(?:Total|Page|Pages|Count)\w*)\b[^}]*\}\}`)
 )
+
+// ReadsOtherFiles reports that the findings depend on the Go code beside the
+// template.
+func (r *HtmxSwapTargetRule) ReadsOtherFiles() bool { return true }
 
 // AnalyzeFile reports the hx-get elements of a template that swap a list
 // apart from its counters.
@@ -1075,34 +1078,31 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 	if !ctx.IsTemplate() {
 		return nil
 	}
-	text := string(ctx.Content)
-	var page *htmxTemplate
+	if !htmxGetTag.Match(ctx.Content) {
+		return nil
+	}
+	page := parseHtmxTemplate(string(ctx.Content))
+	counters := page.counters()
+	var raised map[string]bool
 	var violations []*core.Violation
-	for _, tag := range htmxGetTag.FindAllStringIndex(text, -1) {
-		open := text[tag[0]:tag[1]]
+	for _, tag := range htmxGetTag.FindAllStringIndex(page.text, -1) {
+		open := page.text[tag[0]:tag[1]]
 		m := htmxTargetID.FindStringSubmatch(open)
 		if m == nil || strings.Contains(open, "hx-select") {
 			continue
 		}
-		start, end := elementByID(text, m[1])
-		if start < 0 || !rendersList(text[start:end]) {
+		start, end := elementByID(page.text, m[1])
+		if start < 0 {
 			continue
 		}
-		var refresh *listRefresh
-		if trigger, ok := htmxAttributeValue(open, "hx-trigger"); ok {
-			if page == nil {
-				page = parseHtmxTemplate(text)
+		counter := page.staleCounter(tag[0], open, m[1], start, end, counters, nil)
+		if counter != "" && ctx.ProjectRoot != "" { // the Go code is read only for a finding
+			if raised == nil {
+				raised = serverEvents(filepath.Join(ctx.ProjectRoot, filepath.Dir(ctx.RelPath)))
 			}
-			refresh = page.refreshOf(tag[0], trigger)
+			counter = page.staleCounter(tag[0], open, m[1], start, end, counters, raised)
 		}
-		counter := ""
-		for _, c := range listCounter.FindAllStringSubmatchIndex(text, -1) {
-			if (c[1] <= start || c[0] >= end) && (refresh == nil || !refresh.covers(c[0])) {
-				counter = text[c[2]:c[3]]
-				break
-			}
-		}
-		line := strings.Count(text[:tag[0]], "\n") + 1
+		line := strings.Count(page.text[:tag[0]], "\n") + 1
 		if counter == "" || ctx.IsSuppressed(line, r.Name()) {
 			continue
 		}
@@ -1113,12 +1113,6 @@ func (r *HtmxSwapTargetRule) AnalyzeFile(ctx *core.FileContext) []*core.Violatio
 		violations = append(violations, v)
 	}
 	return violations
-}
-
-// rendersList reports an element that renders a list: a {{range}} or a
-// {{template}} of the rows.
-func rendersList(element string) bool {
-	return strings.Contains(element, "{{range") || strings.Contains(element, "{{template")
 }
 
 // HtmxSelectInheritedByDescendantRequestRule detects inherited hx-select

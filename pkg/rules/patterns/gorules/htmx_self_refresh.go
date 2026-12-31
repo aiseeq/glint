@@ -16,17 +16,22 @@ var (
 	actionOverDot    = regexp.MustCompile(`\{\{[^}]*[.$]`)
 	triggerDelay     = regexp.MustCompile(`\s+delay:\S+`)
 	triggerSource    = regexp.MustCompile(`\sfrom:\(?([^\s)]+)`)
+	notNewline       = regexp.MustCompile(`[^\n]`)
+	templateVariable = regexp.MustCompile(`\$\w+`)
 	retryEvent       = regexp.MustCompile(`^[\w:-]*retry$`)
 )
 
 // htmxTemplate is a template file read for the elements that reload
 // themselves.
 type htmxTemplate struct {
-	tags     []htmxHTMLTag
-	byID     map[string]int
-	sections []templateSection
-	loaders  []htmxLoader
-	calls    []fragmentCall
+	text      string // without its comments
+	tags      []htmxHTMLTag
+	byID      map[string]int
+	sections  []templateSection
+	loaders   []htmxLoader
+	calls     []fragmentCall
+	fragments map[string][][2]int // the bodies of {{define}} and {{block}}
+	outOfBand [][2]int            // the elements a response brings beside its target
 }
 
 // templateSection starts at start and lasts to the next one: the text in it
@@ -35,6 +40,10 @@ type templateSection struct {
 	start  int
 	branch int
 	define string
+	nested int      // how many {{if}}, {{with}} and {{range}} are around it in its {{define}}
+	row    bool     // the dot is an item of a {{range}}
+	items  []string // the variables of the {{range}}s around it
+	dot    string   // the fields from the data of the {{define}} to the dot
 }
 
 // htmxLoader is an element whose own request replaces the text from start to
@@ -50,13 +59,17 @@ type htmxLoader struct {
 type fragmentCall struct {
 	pos      int
 	fragment string
+	bare     bool // has no argument: the fragment gets no data
+	ofItem   bool // the argument is an item of a {{range}}
+	path     string
 	loads    string
 	events   []string
 }
 
 func parseHtmxTemplate(text string) *htmxTemplate {
-	text = templateComment.ReplaceAllStringFunc(text, func(comment string) string { return strings.Repeat(" ", len(comment)) })
-	t := &htmxTemplate{tags: parseHtmxHTMLTags(text), byID: map[string]int{}, sections: parseTemplateSections(text)}
+	text = templateComment.ReplaceAllStringFunc(text, func(comment string) string { return notNewline.ReplaceAllString(comment, " ") })
+	t := &htmxTemplate{text: text, tags: parseHtmxHTMLTags(text), byID: map[string]int{}}
+	t.sections, t.fragments = parseTemplateSections(text)
 	for i, tag := range t.tags {
 		if id, ok := htmxAttributeValue(tag.attrs, "id"); ok {
 			if _, known := t.byID[id]; !known {
@@ -74,8 +87,10 @@ func parseHtmxTemplate(text string) *htmxTemplate {
 		}
 	}
 	for _, m := range templateCall.FindAllStringSubmatchIndex(text, -1) {
-		call := fragmentCall{pos: m[0], fragment: text[m[2]:m[3]]}
-		for _, argument := range templateArgument.FindAllString(text[m[4]:m[5]], -1) {
+		arguments := templateArgument.FindAllString(text[m[4]:m[5]], -1)
+		around := t.around(m[0])
+		call := fragmentCall{pos: m[0], fragment: text[m[2]:m[3]], bare: len(arguments) == 0, ofItem: around.takesItem(arguments), path: around.pathOf(arguments)}
+		for _, argument := range arguments {
 			value := strings.Trim(argument, "\"`")
 			switch {
 			case value == argument:
@@ -88,36 +103,160 @@ func parseHtmxTemplate(text string) *htmxTemplate {
 		}
 		t.calls = append(t.calls, call)
 	}
+	t.outOfBand = t.elementsOutOfBand()
 	return t
 }
 
-func parseTemplateSections(text string) []templateSection {
+// elementsOutOfBand returns the elements that a response replaces by their id
+// wherever they are: the file has the id with hx-swap-oob.
+func (t *htmxTemplate) elementsOutOfBand() [][2]int {
+	swapped := make(map[string]bool)
+	for _, tag := range t.tags {
+		style, ok := htmxAttributeValue(tag.attrs, "hx-swap-oob")
+		style, selector, _ := strings.Cut(style, ":")
+		if !ok || !slices.Contains([]string{"true", "outerHTML", "innerHTML"}, style) {
+			continue
+		}
+		id, _ := htmxAttributeValue(tag.attrs, "id")
+		if target, isID := strings.CutPrefix(selector, "#"); isID {
+			id = target
+		}
+		swapped[id] = id != ""
+	}
+	return t.elementsWith(func(id string) bool { return swapped[id] })
+}
+
+// elementsWith returns the elements whose id is one of those.
+func (t *htmxTemplate) elementsWith(those func(id string) bool) [][2]int {
+	var elements [][2]int
+	for i, tag := range t.tags {
+		if id, ok := htmxAttributeValue(tag.attrs, "id"); ok && those(id) && t.closedInBranch(i) {
+			elements = append(elements, [2]int{tag.start, tag.end})
+		}
+	}
+	return elements
+}
+
+// parseTemplateSections returns the sections of a template in their order and
+// the bodies of the fragments it defines.
+func parseTemplateSections(text string) ([]templateSection, map[string][][2]int) {
+	type block struct {
+		name  string
+		body  int
+		outer templateSection
+	}
 	sections := []templateSection{{}}
-	var outer []templateSection
+	fragments := make(map[string][][2]int)
+	var open []block
 	branches := 0
 	for _, m := range templateControl.FindAllStringSubmatchIndex(text, -1) {
 		next := sections[len(sections)-1]
-		switch keyword := text[m[2]:m[3]]; keyword {
+		keyword := text[m[2]:m[3]]
+		action, _, _ := strings.Cut(text[m[3]:], "}}")
+		switch keyword {
 		case "end":
-			if len(outer) == 0 {
+			if len(open) == 0 {
 				continue
 			}
-			next = outer[len(outer)-1]
-			outer = outer[:len(outer)-1]
+			closed := open[len(open)-1]
+			open = open[:len(open)-1]
+			next = closed.outer
+			if closed.name != "" {
+				fragments[closed.name] = append(fragments[closed.name], [2]int{closed.body, m[0]})
+			}
+		case "else":
+			if len(open) > 0 { // {{range}}…{{else}} runs without an item
+				around := open[len(open)-1].outer
+				next.row, next.items, next.dot = around.row, around.items, around.dot
+			}
 		default:
-			if keyword != "else" {
-				outer = append(outer, next)
+			started := block{body: m[3] + len(action) + len("}}"), outer: next}
+			if (keyword == "define" || keyword == "block") && m[4] >= 0 {
+				started.name = text[m[4]:m[5]]
 			}
-			if keyword == "define" && m[4] >= 0 {
-				next.define = text[m[4]:m[5]]
-			}
+			open = append(open, started)
+			next = next.inside(keyword, started.name, action)
+		}
+		if keyword != "end" {
 			branches++
 			next.branch = branches
 		}
 		next.start = m[0]
 		sections = append(sections, next)
 	}
-	return sections
+	return sections, fragments
+}
+
+// inside returns the section that a control action opens in s.
+func (s templateSection) inside(keyword, name, action string) templateSection {
+	if keyword == "define" {
+		return templateSection{define: name}
+	}
+	s.nested++
+	pipeline := action
+	if declared, value, ok := strings.Cut(action, ":="); ok {
+		pipeline = value
+		if keyword == "range" {
+			s.items = append(slices.Clip(s.items), templateVariable.FindAllString(declared, -1)...)
+		}
+	}
+	if keyword == "if" {
+		return s
+	}
+	arguments := templateArgument.FindAllString(pipeline, -1)
+	s.row = keyword == "range" || s.takesItem(arguments)
+	s.dot = s.pathOf(arguments)
+	return s
+}
+
+// unknownPath is the path of data that is not a field.
+const unknownPath = "?"
+
+// pathOf returns the fields from the data of the {{define}} to the only data
+// among the arguments of an action in s: .Rows of {{index .Rows 0}} too.
+func (s templateSection) pathOf(arguments []string) string {
+	data := slices.DeleteFunc(slices.Clone(arguments), func(argument string) bool { return !strings.ContainsRune(".$", rune(argument[0])) })
+	if len(data) != 1 {
+		return unknownPath
+	}
+	switch argument := data[0]; {
+	case argument == ".":
+		return s.dot
+	case argument == "$":
+		return ""
+	case strings.HasPrefix(argument, "$."):
+		return argument[1:]
+	case strings.HasPrefix(argument, ".") && s.dot != unknownPath:
+		return s.dot + argument
+	}
+	return unknownPath
+}
+
+// takesItem reports arguments with the data of a {{range}} item and none of
+// the data around the {{range}}.
+func (s templateSection) takesItem(arguments []string) bool {
+	item := false
+	for _, argument := range arguments {
+		switch variable, _, _ := strings.Cut(argument, "."); {
+		case strings.HasPrefix(argument, "."):
+			if !s.row {
+				return false
+			}
+			item = true
+		case strings.HasPrefix(argument, "$"):
+			if !slices.Contains(s.items, variable) {
+				return false
+			}
+			item = true
+		}
+	}
+	return item
+}
+
+// around returns the section an action at pos is evaluated in: a control
+// action opens the next one.
+func (t *htmxTemplate) around(pos int) templateSection {
+	return t.sectionAt(max(0, pos-1))
 }
 
 func (t *htmxTemplate) sectionAt(pos int) templateSection {
@@ -193,31 +332,45 @@ func (t *htmxTemplate) inheritedAttribute(tag int, name string) (string, int) {
 	return "", -1
 }
 
-// listRefresh answers which places of a template get fresh on every event
-// that reloads its list.
+// listRefresh answers which places of a template get fresh on every request
+// that reloads its list, the element from start to end.
 type listRefresh struct {
 	*htmxTemplate
-	events    []string
-	branch    int
-	fragments map[string]bool
+	start, end int
+	replaced   [][2]int // the elements the response replaces: the list and those out of band
+	events     []string // none when no other element can follow the request
+	branch     int
+	fresh      map[string]bool
+	raised     map[string]bool // the events that come with the responses of the server
 }
 
-// refreshOf returns the refresh of the list that the element at pos reloads
-// on trigger; nil when no other element can follow its events.
-func (t *htmxTemplate) refreshOf(pos int, trigger string) *listRefresh {
-	events := listEvents(trigger)
-	if len(events) == 0 {
-		return nil
-	}
-	return &listRefresh{htmxTemplate: t, events: events, branch: t.sectionAt(pos).branch, fragments: map[string]bool{}}
+// refreshOf returns the refresh of the list from start to end that the
+// element at pos reloads on trigger. Another fragment may hold the list in
+// another state, with the same id.
+func (t *htmxTemplate) refreshOf(pos int, trigger, id string, start, end int) *listRefresh {
+	same := t.elementsWith(func(other string) bool { return other == id })
+	return &listRefresh{htmxTemplate: t, start: start, end: end, replaced: append(same, t.outOfBand...), events: listEvents(trigger), branch: t.sectionAt(pos).branch, fresh: map[string]bool{}}
 }
 
-// covers reports a place that a request reloads together with the list: an
-// element around it makes that request, or the page has its fragment only in
-// such places.
+// covers reports a place that a request reloads together with the list: it is
+// in the list, the response brings it or loads it, an element around it makes
+// a request on the same events, or the page has its fragment only in such
+// places.
 func (r *listRefresh) covers(pos int) bool {
+	if r.start <= pos && pos < r.end {
+		return true
+	}
+	for _, element := range r.replaced {
+		if element[0] <= pos && pos < element[1] {
+			return true
+		}
+	}
 	for _, loader := range r.loaders {
-		if loader.start <= pos && pos < loader.end && r.followed(loader.events, r.sectionAt(loader.pos).branch == r.branch) {
+		if pos < loader.start || loader.end <= pos {
+			continue
+		}
+		if r.followed(loader.events, r.sectionAt(loader.pos).branch == r.branch) ||
+			slices.Contains(loader.events, "load") && r.inEveryResponse(loader.pos, nil) {
 			return true
 		}
 	}
@@ -225,11 +378,24 @@ func (r *listRefresh) covers(pos int) bool {
 	return fragment != "" && r.coversFragment(fragment)
 }
 
+// inEveryResponse reports a place of the list that no condition hides: an
+// element there is new after each request.
+func (r *listRefresh) inEveryResponse(pos int, passed []string) bool {
+	section := r.sectionAt(pos)
+	if r.start <= pos && pos < r.end {
+		return section.branch == r.sectionAt(r.start).branch
+	}
+	return section.define != "" && section.nested == 0 && !slices.Contains(passed, section.define) &&
+		slices.ContainsFunc(r.calls, func(call fragmentCall) bool {
+			return call.fragment == section.define && r.inEveryResponse(call.pos, append(passed, section.define))
+		})
+}
+
 func (r *listRefresh) coversFragment(fragment string) bool {
-	if covered, known := r.fragments[fragment]; known {
+	if covered, known := r.fresh[fragment]; known {
 		return covered
 	}
-	r.fragments[fragment] = false // a fragment that calls itself proves nothing
+	r.fresh[fragment] = false // a fragment that calls itself proves nothing
 	used := false
 	for _, call := range r.calls {
 		switch fragment {
@@ -239,13 +405,13 @@ func (r *listRefresh) coversFragment(fragment string) bool {
 			}
 			used = true
 		case call.loads:
-			if !r.reloadedByPlace(call) {
+			if !r.reloadedByPlace(call) && !r.covers(call.pos) {
 				return false
 			}
 			used = true
 		}
 	}
-	r.fragments[fragment] = used
+	r.fresh[fragment] = used
 	return used
 }
 
@@ -266,10 +432,18 @@ func (r *listRefresh) reloadedByPlace(call fragmentCall) bool {
 	})
 }
 
-// followed reports that own has every event of the list. An expression over
+// afterList reports an event the server raises when the list has come. The
+// list does not follow it: it would reload itself for ever.
+func (r *listRefresh) afterList(event string) bool {
+	name, source, _ := strings.Cut(event, " ")
+	return r.raised[name] && slices.Contains([]string{"from:body", "from:document", "from:window"}, source)
+}
+
+// followed reports that own has every event of the list, or one the server
+// raises after it. An expression over
 // the dot has the same value only where the dot is the same.
 func (r *listRefresh) followed(own []string, sameDot bool) bool {
-	return !slices.ContainsFunc(r.events, func(event string) bool {
+	return slices.ContainsFunc(own, r.afterList) || len(r.events) > 0 && !slices.ContainsFunc(r.events, func(event string) bool {
 		return !slices.Contains(own, event) || !sameDot && actionOverDot.MatchString(event)
 	})
 }
