@@ -40,6 +40,7 @@ func TestSharedMutableTestFixture_FreshOrUnchanged(t *testing.T) {
 		"function empty() { cart.clear() }\n" + declared + "  afterEach(() => { empty() })\n" + addsToCart + emptyCart + "})\n",
 		declared + emptyCart + "  it('sizes', () => { expect(price(cart)).toBe(0) })\n})\n",
 		declared + addsToCart + "  it('other', () => { expect(price(1)).toBe(0) })\n})\n",
+		declared + addsToCart + "  it('other', () => { prepare(cart); expect(price(1)).toBe(0) })\n})\n",
 		declared + addsToCart + "})\ndescribe('fresh', () => {\n  const cart = new Cart()\n" + emptyCart + "})\n",
 		declared + addsToCart + "  it('own', () => { const cart = new Cart(); expect(cart.size).toBe(0) })\n})\n",
 		declared + addsToCart + "  it('again', () => { cart.reset(); expect(cart.size).toBe(0) })\n})\n",

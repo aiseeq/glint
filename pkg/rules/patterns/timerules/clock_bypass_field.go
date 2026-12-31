@@ -101,27 +101,41 @@ func holdsClock(typ types.Type) bool {
 	return hasNowMethod(types.NewMethodSet(typ))
 }
 
-// comparesWithNil reports a method that asks whether the clock is set: the
-// standard clock is its answer for a clock that is not.
+// comparesWithNil reports a method that asks whether the clock is set, the
+// field or a variable that holds it: the standard clock is its answer for a
+// clock that is not.
 func comparesWithNil(info *types.Info, body ast.Node, clock *types.Var) bool {
 	found := false
+	held := make(map[types.Object]bool)
+	isClock := func(expr ast.Expr) bool {
+		switch side := ast.Unparen(expr).(type) {
+		case *ast.SelectorExpr:
+			return info.Uses[side.Sel] == clock
+		case *ast.Ident:
+			return held[info.Uses[side]]
+		}
+		return false
+	}
 	ast.Inspect(body, func(node ast.Node) bool {
+		if assign, ok := node.(*ast.AssignStmt); ok && assign.Tok == token.DEFINE && len(assign.Lhs) == len(assign.Rhs) {
+			for i, left := range assign.Lhs {
+				if id, ok := left.(*ast.Ident); ok && info.Defs[id] != nil && isClock(assign.Rhs[i]) {
+					held[info.Defs[id]] = true
+				}
+			}
+		}
 		binary, ok := node.(*ast.BinaryExpr)
 		if !ok || binary.Op != token.EQL && binary.Op != token.NEQ {
 			return true
 		}
-		for _, side := range []ast.Expr{binary.X, binary.Y} {
-			if selector, ok := ast.Unparen(side).(*ast.SelectorExpr); ok && info.Uses[selector.Sel] == clock {
-				found = true
-			}
-		}
+		found = found || isClock(binary.X) || isClock(binary.Y)
 		return true
 	})
 	return found
 }
 
 // realTimeReads returns the reads that need the real clock: the ends of a
-// measured interval, a moment the runtime or the kernel waits for (the deadline
+// measured interval, also one a deferred call is given the start of, a moment the runtime or the kernel waits for (the deadline
 // of a connection or a context) and the end of a wait the method itself keeps:
 //
 //	deadline := time.Now().Add(wait)
@@ -138,7 +152,18 @@ func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
 	}
 	moments := localMoments(info, fn.Body)
 	waits := waitsOnTimer(info, fn.Body)
+	markArguments := func(call *ast.CallExpr) {
+		for _, arg := range call.Args {
+			mark(arg)
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && moments[info.Uses[id]] != nil {
+				mark(moments[info.Uses[id]])
+			}
+		}
+	}
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if deferred, ok := node.(*ast.DeferStmt); ok {
+			markArguments(deferred.Call)
+		}
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -149,12 +174,7 @@ func realTimeReads(info *types.Info, fn *ast.FuncDecl) map[*ast.CallExpr]bool {
 		}
 		switch called.Name() {
 		case "SetDeadline", "SetReadDeadline", "SetWriteDeadline", "WithDeadline", "WithDeadlineCause":
-			for _, arg := range call.Args {
-				mark(arg)
-				if id, ok := ast.Unparen(arg).(*ast.Ident); ok && moments[info.Uses[id]] != nil {
-					mark(moments[info.Uses[id]])
-				}
-			}
+			markArguments(call)
 		case "Before", "After", "Compare", "Sub", "Until", "Since":
 			if called.Pkg() == nil || called.Pkg().Path() != "time" || len(call.Args) != 1 {
 				return true

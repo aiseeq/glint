@@ -53,6 +53,8 @@ func TestEnvSetAfterInitRead_ReadLater(t *testing.T) {
 	for _, test := range []string{
 		"func TestUpload(t *testing.T) {\n\tt.Setenv(\"UPLOAD_BUCKET\", \"b\")\n\tbucket = os.Getenv(\"UPLOAD_BUCKET\")\n}\n",
 		"func TestUpload(t *testing.T) {\n\tt.Setenv(\"UPLOAD_BUCKET\", \"b\")\n\t_ = exec.Command(\"upload\").Run()\n}\n",
+		"func runUpload() { _ = exec.Command(\"upload\").Run() }\n\nfunc runTwice() { runUpload() }\n\nfunc TestUpload(t *testing.T) {\n\tt.Setenv(\"UPLOAD_BUCKET\", \"b\")\n\trunTwice()\n}\n",
+		"type cli struct{}\n\nfunc (cli) run() { _ = exec.Command(\"upload\").Run() }\n\nfunc TestUpload(t *testing.T) {\n\tt.Setenv(\"UPLOAD_BUCKET\", \"b\")\n\tcli{}.run()\n}\n",
 		"func TestUpload(t *testing.T) {\n\tif bucket != \"\" {\n\t\tt.Skip()\n\t}\n}\n",
 	} {
 		assert.Empty(t, envInitFindings(t, atInit, test), test)

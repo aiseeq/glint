@@ -25,10 +25,11 @@ func init() {
 //
 // The test passes while the text is there, whatever the code does with it, and
 // fails on a rename that changes nothing. Only a source in the language of the
-// test counts, since that code the test can call: a Go test that looks for a key in a
-// script holds the two sides of a contract together. So does a string the test
-// computes. Files that are the data of the test are left out too: testdata,
-// fixtures, generated code, and a source the test parses.
+// test counts, since that code the test can call: a Go test that looks for a
+// key in a script holds the two sides of a contract together. So does a string
+// the test computes. Files that are the data of the test are left out too:
+// testdata, fixtures, generated code, a source the test parses, and a file
+// under a directory the test file does not spell, such as t.TempDir().
 type SourceTextAssertionRule struct {
 	*rules.BaseRule
 }
@@ -49,8 +50,16 @@ var (
 	jsLiteral      = regexp.MustCompile("^\\s*(?:'[^'\n]*'|\"[^\"\n]*\"|`[^`$]*`|/[^\n]+/[a-z]*)\\s*$")
 	notSubjectPath = regexp.MustCompile(`(?i)(?:^|/)(?:testdata|__?fixtures?__?|fixtures?|snapshots?|dist|build|generated|gen)(?:/|$)|generated|\.gen\.|_gen\.|\.pb\.|\.d\.ts$|\.config\.`)
 	jsSourceRead   = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:fs\s*\.\s*(?:promises\s*\.\s*)?)?readFile(?:Sync)?\s*(\()`)
+	jsIdentifier   = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 	jsStringText   = regexp.MustCompile(`['"` + "`" + `]([^'"` + "`" + `\n]+)['"` + "`" + `]`)
 )
+
+// jsPathWords are the names a path to a file of the project is built with.
+var jsPathWords = map[string]bool{
+	"path": true, "posix": true, "join": true, "resolve": true, "normalize": true, "dirname": true,
+	"__dirname": true, "__filename": true, "process": true, "cwd": true,
+	"new": true, "URL": true, "url": true, "fileURLToPath": true, "import": true, "meta": true,
+}
 
 // AnalyzeFile reports the assertions of a test file on the text of a source.
 func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
@@ -67,9 +76,9 @@ func (r *SourceTextAssertionRule) AnalyzeFile(ctx *core.FileContext) []*core.Vio
 		if len(args) == 0 {
 			continue
 		}
-		var parts []string
-		for _, part := range jsStringText.FindAllStringSubmatch(f.Text[args[0].Start:args[0].End], -1) {
-			parts = append(parts, part[1])
+		parts, ok := jsPath(f, args[0].Start, args[0].End, 0)
+		if !ok {
+			continue
 		}
 		source, ok := projectSource(parts, jsSourceName)
 		if !ok {
@@ -126,6 +135,7 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 			continue
 		}
 		sources := make(map[string]string) // variable holding a text -> file name
+		values := goValues(ctx.GoAST, fn)
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.AssignStmt:
@@ -136,7 +146,7 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 				if !ok {
 					return true
 				}
-				if source, ok := goSourceRead(n.Rhs[0]); ok {
+				if source, ok := goSourceRead(n.Rhs[0], values); ok {
 					sources[id.Name] = source
 				} else if source, ok := goTextOf(n.Rhs[0], sources); ok {
 					sources[id.Name] = source
@@ -155,22 +165,127 @@ func (r *SourceTextAssertionRule) goTest(ctx *core.FileContext) []*core.Violatio
 	return violations
 }
 
-// goSourceRead reads os.ReadFile("../handler.go") and a path joined of literals.
-func goSourceRead(expr ast.Expr) (string, bool) {
+// goSourceRead returns the source of the project a call reads.
+func goSourceRead(expr ast.Expr, values map[string]ast.Expr) (string, bool) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 || !isPackageCall(call, "os", "ReadFile") && !isPackageCall(call, "ioutil", "ReadFile") {
 		return "", false
 	}
-	var parts []string
-	ast.Inspect(call.Args[0], func(node ast.Node) bool {
-		if literal, ok := node.(*ast.BasicLit); ok {
-			if text, ok := helpers.StringLiteral(literal); ok {
-				parts = append(parts, text)
+	parts, ok := goPath(call.Args[0], values, 0)
+	if !ok {
+		return "", false
+	}
+	return projectSource(parts, goSourceName)
+}
+
+// pathDepth bounds the variables followed through one another.
+const pathDepth = 5
+
+// goValues returns what the variables of a test and the constants and
+// variables of its file are given, nil for one that is given a value twice.
+func goValues(file *ast.File, fn *ast.FuncDecl) map[string]ast.Expr {
+	values := make(map[string]ast.Expr)
+	give := func(name string, value ast.Expr) {
+		if _, given := values[name]; given {
+			value = nil
+		}
+		values[name] = value
+	}
+	visit := func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.ValueSpec:
+			for i, name := range n.Names {
+				if len(n.Values) == len(n.Names) {
+					give(name.Name, n.Values[i])
+				} else {
+					give(name.Name, nil)
+				}
+			}
+		case *ast.AssignStmt:
+			for i, left := range n.Lhs {
+				if id, ok := left.(*ast.Ident); ok {
+					give(id.Name, n.Rhs[min(i, len(n.Rhs)-1)])
+				}
 			}
 		}
 		return true
-	})
-	return projectSource(parts, goSourceName)
+	}
+	for _, decl := range file.Decls {
+		if general, ok := decl.(*ast.GenDecl); ok {
+			ast.Inspect(general, visit)
+		}
+	}
+	ast.Inspect(fn.Body, visit)
+	return values
+}
+
+// goPath returns the literals a path is joined of; false when a part of it is
+// not known from the file.
+func goPath(expr ast.Expr, values map[string]ast.Expr, depth int) ([]string, bool) {
+	if depth > pathDepth {
+		return nil, false
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.BasicLit:
+		text, ok := helpers.StringLiteral(e)
+		return []string{text}, ok
+	case *ast.Ident:
+		if values[e.Name] == nil {
+			return nil, false
+		}
+		return goPath(values[e.Name], values, depth+1)
+	case *ast.BinaryExpr:
+		return goPaths([]ast.Expr{e.X, e.Y}, values, depth)
+	case *ast.CallExpr:
+		if isPackageCall(e, "runtime", "Caller") || isPackageCall(e, "os", "Getwd") {
+			return nil, true // the directory of the test
+		}
+		for _, name := range []string{"Join", "Dir", "Abs", "Clean", "FromSlash"} {
+			if isPackageCall(e, "filepath", name) || isPackageCall(e, "path", name) {
+				return goPaths(e.Args, values, depth)
+			}
+		}
+	}
+	return nil, false
+}
+
+func goPaths(exprs []ast.Expr, values map[string]ast.Expr, depth int) ([]string, bool) {
+	var parts []string
+	for _, expr := range exprs {
+		more, ok := goPath(expr, values, depth)
+		if !ok {
+			return nil, false
+		}
+		parts = append(parts, more...)
+	}
+	return parts, true
+}
+
+// jsPath returns the literals a path is joined of; false when a part of it is
+// not known from the file.
+func jsPath(f patternkit.JsFlat, start, end, depth int) ([]string, bool) {
+	if depth > pathDepth || strings.Contains(f.Text[start:end], "${") {
+		return nil, false
+	}
+	var parts []string
+	for _, id := range jsIdentifier.FindAllString(f.Code[start:end], -1) {
+		if jsPathWords[id] {
+			continue
+		}
+		given := regexp.MustCompile(`\b(?:const|let|var)\s+`+regexp.QuoteMeta(id)+`\s*=([^;\n]+)`).FindAllStringSubmatchIndex(f.Code, -1)
+		if len(given) != 1 {
+			return nil, false
+		}
+		more, ok := jsPath(f, given[0][2], given[0][3], depth+1)
+		if !ok {
+			return nil, false
+		}
+		parts = append(parts, more...)
+	}
+	for _, part := range jsStringText.FindAllStringSubmatch(f.Text[start:end], -1) {
+		parts = append(parts, part[1])
+	}
+	return parts, true
 }
 
 // goTextOf reports string(src) and src itself.

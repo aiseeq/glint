@@ -3,7 +3,9 @@ package dbrules
 import (
 	"testing"
 
+	"github.com/aiseeq/glint/pkg/sqlschema"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const taskMigration = `CREATE TABLE tasks (
@@ -63,6 +65,8 @@ func TestNotInNullableSubquery_NullKeptOut(t *testing.T) {
 		"SELECT id FROM tasks WHERE id IN (SELECT parent_id FROM tasks)",
 		"SELECT id FROM tasks WHERE NOT (id IN (1, 2)) AND id IN (SELECT parent_id FROM tasks)",
 		"SELECT id FROM tasks WHERE id = ALL (SELECT parent_id FROM tasks)",
+		"SELECT id FROM tasks WHERE id = ALL (SELECT parent_id FROM tasks) AND id NOT IN (1, 2)",
+		"SELECT id FROM tasks WHERE id IN (SELECT parent_id FROM tasks) AND id NOT IN (1, 2)",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT parent_id FROM tasks WHERE parent_id > 10)",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT parent_id FROM tasks WHERE parent_id IN (SELECT id FROM owners))",
 		"SELECT id FROM tasks WHERE id NOT IN (SELECT p.parent_id FROM tasks p JOIN owners o ON o.id = p.parent_id)",
@@ -84,7 +88,7 @@ func TestNotInNullableSubquery_NullKeptOut(t *testing.T) {
 func TestOrderByNullableWithoutNulls(t *testing.T) {
 	findings := func(sql string) int {
 		return len(moduleSQLRuleLines(t, NewOrderByNullableWithoutNullsRule(), map[string]string{
-			"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL, owner_id BIGINT, status TEXT, active BOOLEAN, seen_at TIMESTAMPTZ DEFAULT now());",
+			"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL, owner_id BIGINT, status TEXT, active BOOLEAN, seen_at TIMESTAMPTZ DEFAULT now(), reason TEXT, reviewed_at TIMESTAMPTZ, CHECK (status <> 'done' OR finished_at IS NOT NULL), CHECK ((reason IS NULL) = (reviewed_at IS NULL)));",
 			"storage/repo.go":            "package storage\n\nconst query = `" + sql + "`\n",
 		}, "storage/repo.go"))
 	}
@@ -97,6 +101,8 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT a.id FROM jobs a LEFT JOIN jobs b ON b.owner_id = a.id ORDER BY b.seen_at DESC LIMIT 1",
 		"SELECT id FROM jobs WHERE status = $1 ORDER BY finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status = 'done') ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE active = true ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE status = 'done' ORDER BY reviewed_at DESC LIMIT 20",
 		"SELECT a.id FROM jobs a JOIN jobs b ON b.id = a.owner_id WHERE b.status = 'done' ORDER BY a.finished_at DESC LIMIT 20",
 	} {
 		assert.Equal(t, 1, findings(sql), sql)
@@ -107,6 +113,7 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id FROM jobs ORDER BY (finished_at IS NULL), finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs ORDER BY created_at DESC, finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs ORDER BY finished_at LIMIT 20",
+		"SELECT id FROM jobs ORDER BY finished_at, id DESC LIMIT 20",
 		"SELECT id FROM jobs ORDER BY finished_at DESC",
 		"SELECT id FROM jobs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs WHERE finished_at < $1 ORDER BY finished_at DESC LIMIT 20",
@@ -115,9 +122,25 @@ func TestOrderByNullableWithoutNulls(t *testing.T) {
 		"SELECT id FROM unknown ORDER BY finished_at DESC LIMIT 20",
 		"SELECT id FROM jobs ORDER BY seen_at DESC LIMIT 20",
 		"SELECT id FROM jobs WHERE owner_id = $1 AND status = 'done' ORDER BY finished_at DESC LIMIT 20",
-		"SELECT id FROM jobs j WHERE j.active = true ORDER BY j.finished_at DESC LIMIT 20",
-		"SELECT id FROM jobs WHERE status IS NOT NULL ORDER BY finished_at DESC LIMIT 20",
+		"SELECT id FROM jobs j WHERE j.reason IS NOT NULL ORDER BY j.reviewed_at DESC LIMIT 20",
+		"SELECT id FROM jobs WHERE NOT (finished_at IS NULL) ORDER BY finished_at DESC LIMIT 20",
 	} {
 		assert.Zero(t, findings(sql), sql)
 	}
+}
+
+// The advice names the column as the query does, and a dropped constraint ties
+// nothing any more.
+func TestOrderByNullableWithoutNulls_Advice(t *testing.T) {
+	files := map[string]string{
+		"migrations/001_init.up.sql": "CREATE TABLE jobs (id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ, status TEXT, CONSTRAINT done_at CHECK (status <> 'done' OR finished_at IS NOT NULL));",
+		"storage/repo.go":            "package storage\n\nconst query = `SELECT j.id FROM jobs j WHERE j.status = 'done' ORDER BY j.finished_at DESC LIMIT 20`\n",
+	}
+	assert.Empty(t, moduleSQLRuleLines(t, NewOrderByNullableWithoutNullsRule(), files, "storage/repo.go"))
+	files["migrations/002_loose.up.sql"] = "ALTER TABLE jobs DROP CONSTRAINT done_at;"
+	assert.Len(t, moduleSQLRuleLines(t, NewOrderByNullableWithoutNullsRule(), files, "storage/repo.go"), 1)
+	schema := (*sqlschema.Schema)(nil).With([]string{"CREATE TABLE jobs (id BIGINT, finished_at TIMESTAMPTZ)"})
+	orders := schema.NullableOrders("SELECT j.id FROM jobs j ORDER BY j.finished_at DESC LIMIT 20")
+	require.Len(t, orders, 1)
+	assert.Equal(t, "j.finished_at", orders[0].Column)
 }

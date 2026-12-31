@@ -24,8 +24,11 @@ func TestTemplateTokenInComment(t *testing.T) {
 		"<!-- {{/* .DataJSON */}} -->" + body,
 		"<!-- built from {{ .Version }} -->" + body,
 		body + "<!-- end -->",
+		"<!--[if mso]>{{ .DataJSON }}<![endif]-->" + body,
+		"<!--[if mso]>{{ .DataJSON }}<![endif]--><!-- [IF IE]>{{ .DataJSON }}<![endif]-->" + body,
 	} {
 		assert.Empty(t, templateFindings(t, "text/template", page), page)
 	}
+	assert.Empty(t, templateFindings(t, "html/template\"\nimport plain \"text/template", "<!-- {{ .DataJSON }} is injected below -->"+body))
 	assert.Empty(t, templateFindings(t, "html/template", "<!-- {{ .DataJSON }} is injected below -->"+body))
 }

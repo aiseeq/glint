@@ -113,15 +113,19 @@ func markNotNull(qual *pgquery.Node, sources []targetSource) {
 	if qual == nil {
 		return
 	}
+	var operands []*pgquery.Node
 	if boolExpr := qual.GetBoolExpr(); boolExpr != nil {
-		if boolExpr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
+		switch boolExpr.GetBoolop() {
+		case pgquery.BoolExprType_AND_EXPR:
 			for _, arg := range boolExpr.GetArgs() {
 				markNotNull(arg, sources)
 			}
+		case pgquery.BoolExprType_NOT_EXPR: // NOT (at IS NULL)
+			if test := boolExpr.GetArgs()[0].GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NULL {
+				operands = append(operands, test.GetArg())
+			}
 		}
-		return
 	}
-	var operands []*pgquery.Node
 	if test := qual.GetNullTest(); test != nil && test.GetNulltesttype() == pgquery.NullTestType_IS_NOT_NULL {
 		operands = append(operands, test.GetArg())
 	}

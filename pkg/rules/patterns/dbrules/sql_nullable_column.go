@@ -85,8 +85,8 @@ func (r *OrderByNullableWithoutNullsRule) AnalyzeFile(ctx *core.FileContext) []*
 		var found []schemaFinding
 		for _, order := range schema.NullableOrders(sql) {
 			found = append(found, schemaFinding{order.Offset,
-				"Column " + order.Column + " can be NULL, and a descending order puts NULL first — the LIMIT takes the rows without a value",
-				"Say where they go: ORDER BY " + order.Column + " DESC NULLS LAST"})
+				"Column " + order.Column + " can be NULL, and PostgreSQL puts NULL first in a descending order — the LIMIT takes the rows without a value",
+				"Say where they go: ORDER BY " + order.Column + " DESC NULLS LAST, or leave them out: WHERE " + order.Column + " IS NOT NULL"})
 		}
 		return found
 	})

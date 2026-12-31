@@ -23,7 +23,8 @@ func init() {
 //
 // text/template does not know the comment: it writes the value there too, the
 // page carries it twice, and a value with --> in it ends the comment. A token
-// that stands only in the comment is meant to be there (a version, a date).
+// that stands only in the comment is meant to be there (a version, a date), and
+// what <!--[if mso]> holds is markup that Outlook shows.
 // html/template drops HTML comments, and {{/* */}} is a comment of its own.
 type TemplateTokenInCommentRule struct {
 	*rules.BaseRule
@@ -41,6 +42,7 @@ func NewTemplateTokenInCommentRule() *TemplateTokenInCommentRule {
 
 var (
 	htmlComment   = regexp.MustCompile(`(?s)<!--.*?-->`)
+	markupComment = regexp.MustCompile(`(?i)^<!--\s*\[if\b`)
 	templateValue = regexp.MustCompile(`\{\{-?\s*(\.[\w.]+)[^{}]*\}\}`)
 )
 
@@ -56,10 +58,13 @@ func (r *TemplateTokenInCommentRule) AnalyzeFile(ctx *core.FileContext) []*core.
 			return true
 		}
 		outside := make(map[string]bool)
-		for _, m := range templateValue.FindAllStringSubmatch(htmlComment.ReplaceAllString(literal.Value, ""), -1) {
+		for _, m := range templateValue.FindAllStringSubmatch(htmlComment.ReplaceAllStringFunc(literal.Value, withoutComment), -1) {
 			outside[m[1]] = true
 		}
 		for _, comment := range htmlComment.FindAllStringIndex(literal.Value, -1) {
+			if markupComment.MatchString(literal.Value[comment[0]:comment[1]]) {
+				continue
+			}
 			for _, m := range templateValue.FindAllStringSubmatchIndex(literal.Value[comment[0]:comment[1]], -1) {
 				name := literal.Value[comment[0]+m[2] : comment[0]+m[3]]
 				if !outside[name] {
@@ -74,4 +79,12 @@ func (r *TemplateTokenInCommentRule) AnalyzeFile(ctx *core.FileContext) []*core.
 		return true
 	})
 	return violations
+}
+
+// withoutComment drops a comment and keeps the markup of a conditional one.
+func withoutComment(comment string) string {
+	if markupComment.MatchString(comment) {
+		return comment
+	}
+	return ""
 }

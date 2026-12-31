@@ -19,6 +19,8 @@ func TestSourceTextAssertion(t *testing.T) {
 	for _, body := range []string{
 		"\tsrc, _ := os.ReadFile(\"../handler.go\")\n\tif !strings.Contains(string(src), \"ctx.Done()\") {\n\t\tt.Fatal(\"no\")\n\t}",
 		"\tsrc, err := os.ReadFile(filepath.Join(\"..\", \"web\", \"page.go\"))\n\tassert.NotContains(t, string(src), \"eval\")",
+		"\troot := \"..\"; src, _ := os.ReadFile(filepath.Join(root, \"api\", \"handler.go\"))\n\tassert.Contains(t, string(src), \"ctx.Done()\")",
+		"\t_, file, _, _ := runtime.Caller(0); dir := filepath.Dir(file); src, _ := os.ReadFile(filepath.Join(dir, \"handler.go\"))\n\tassert.Contains(t, string(src), \"ctx.Done()\")",
 		"\tsrc, err := os.ReadFile(\"handler.go\"); text := string(src)\n\trequire.Regexp(t, `ctx\\.Done`, text)",
 	} {
 		assert.Equal(t, []string{"api/handler_test.go:5"}, sourceTextGo(t, body), body)
@@ -27,6 +29,8 @@ func TestSourceTextAssertion(t *testing.T) {
 		"it('stops', () => {\n  const src = readFileSync(join(__dirname, '../src/app.ts'), 'utf8')\n  expect(src).toContain('signal.aborted')\n})\n"))
 	assert.Equal(t, []string{"src/app.test.ts:2"}, patterntest.LinesOf(t, NewSourceTextAssertionRule(), "src/app.test.ts",
 		"const src = await fs.promises.readFile('src/app.js', 'utf8')\nit('stops', () => { expect(src).not.toMatch(/eval/) })\n"))
+	assert.Equal(t, []string{"src/app.test.ts:4"}, patterntest.LinesOf(t, NewSourceTextAssertionRule(), "src/app.test.ts",
+		"const root = path.resolve(__dirname, '..')\nit('stops', () => {\n  const src = readFileSync(path.join(root, 'src/app.ts'), 'utf8')\n  expect(src).toContain('signal.aborted')\n})\n"))
 }
 
 func TestSourceTextAssertion_FileIsData(t *testing.T) {
@@ -40,6 +44,9 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"\tsrc, _ := os.ReadFile(\"static/app.js\")\n\tassert.Contains(t, string(src), \"storageKey\")",
 		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tassert.Contains(t, string(src), \"limit = \"+limit)",
 		"\tsrc, _ := os.ReadFile(\"handler.go\")\n\tstart := strings.Index(string(src), \"const query = \")",
+		"\tdir := t.TempDir()\n\tsrc, _ := os.ReadFile(filepath.Join(dir, \"models.go\"))\n\tassert.Contains(t, string(src), \"type User struct\")",
+		"\tout := filepath.Join(t.TempDir(), \"out\")\n\tsrc, _ := os.ReadFile(out + \"/models.go\")\n\tassert.Contains(t, string(src), \"type User struct\")",
+		"\tdir := \"..\"\n\tdir = generate(t)\n\tsrc, _ := os.ReadFile(filepath.Join(dir, \"models.go\"))\n\tassert.Contains(t, string(src), \"type User struct\")",
 		"\terr := handle(ctx, req)\n\trequire.ErrorIs(t, err, context.Canceled)",
 	} {
 		assert.Empty(t, sourceTextGo(t, body), body)
@@ -48,6 +55,9 @@ func TestSourceTextAssertion_FileIsData(t *testing.T) {
 		"package lint\n\nimport \"go/parser\"\n\nfunc TestA(t *testing.T) {\n\tsrc, _ := os.ReadFile(\"handler.go\")\n\tparser.ParseFile(nil, \"\", src, 0)\n\tassert.Contains(t, string(src), \"a\")\n}\n"))))
 	for _, source := range []string{
 		"it('a', () => {\n  const src = readFileSync('fixtures/app.ts', 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const dir = mkdtempSync('gen')\n  const src = readFileSync(path.join(dir, 'client.ts'), 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const src = readFileSync(path.join(outDir, 'src', 'client.ts'), 'utf8')\n  expect(src).toContain('a')\n})\n",
+		"it('a', () => {\n  const src = readFileSync(`${dir}/client.ts`, 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('../api/gift.go', 'utf8')\n  expect(src).toContain('a')\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(`\"${label}\"`)\n})\n",
 		"it('a', () => {\n  const src = readFileSync('src/app.ts', 'utf8')\n  expect(src).toContain(label)\n})\n",

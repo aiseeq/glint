@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,8 +28,8 @@ func init() {
 // The value is captured before the first test runs, so the test works with
 // whatever the machine has and passes or fails for a reason of its own. Not
 // reported: a variable any production code also names in a function (it may be
-// read again), a test that starts a process, which inherits the variable, and
-// one that assigns the package variable itself.
+// read again), a test that starts a process, itself or through a function of
+// its directory, since the process inherits the variable, and one that assigns the package variable itself.
 type EnvSetAfterInitReadRule struct {
 	rules.GoFileFindingRule
 	*rules.BaseRule
@@ -66,7 +67,7 @@ func (r *EnvSetAfterInitReadRule) AnalyzeGoProject(ctx *core.GoProjectContext) (
 		}
 		dir := filepath.Dir(file.RelPath)
 		if packages[dir] == nil {
-			packages[dir] = &envPackage{constants: make(map[string]string), readers: make(map[string]int), reads: make(map[string]envInitRead)}
+			packages[dir] = &envPackage{constants: make(map[string]string), readers: make(map[string]int), functions: make(map[string][]ast.Node), reads: make(map[string]envInitRead)}
 		}
 		packages[dir].declare(file)
 		if strings.HasSuffix(file.RelPath, "_test.go") {
@@ -78,6 +79,9 @@ func (r *EnvSetAfterInitReadRule) AnalyzeGoProject(ctx *core.GoProjectContext) (
 		if file != nil && file.HasGoAST() && !strings.HasSuffix(file.RelPath, "_test.go") {
 			packages[filepath.Dir(file.RelPath)].collect(file, named)
 		}
+	}
+	for _, pkg := range packages {
+		pkg.findStarters()
 	}
 	var violations []*core.Violation
 	for _, file := range tests {
@@ -93,7 +97,7 @@ func (r *EnvSetAfterInitReadRule) testFile(file *core.FileContext, pkg *envPacka
 	var violations []*core.Violation
 	for _, decl := range file.GoAST.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil || startsProcess(fn.Body) {
+		if !ok || fn.Body == nil || pkg.startsProcess(fn.Body) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -132,6 +136,22 @@ type envPackage struct {
 	constants map[string]string      // package-level string constants
 	readers   map[string]int         // functions that read the variable their parameter names, with its index
 	reads     map[string]envInitRead // variables read at initialization
+	functions map[string][]ast.Node  // bodies of the functions and methods, by name
+	starters  map[string]bool        // names of those that start a process
+}
+
+// findStarters names the functions that start a process, directly or through
+// another one.
+func (p *envPackage) findStarters() {
+	p.starters = make(map[string]bool)
+	for grown := true; grown; {
+		grown = false
+		for name, bodies := range p.functions {
+			if !p.starters[name] && slices.ContainsFunc(bodies, p.startsProcess) {
+				p.starters[name], grown = true, true
+			}
+		}
+	}
 }
 
 // declare records the constants of a file and its functions that read the
@@ -155,6 +175,9 @@ func (p *envPackage) declare(file *core.FileContext) {
 				}
 			}
 		case *ast.FuncDecl:
+			if d.Body != nil {
+				p.functions[d.Name.Name] = append(p.functions[d.Name.Name], d.Body)
+			}
 			if d.Recv != nil || d.Body == nil {
 				continue
 			}
@@ -286,10 +309,18 @@ func readsEnvNamed(body ast.Node, parameter string) bool {
 	})
 }
 
-// startsProcess reports a function that uses os/exec: the process it starts
-// reads the environment anew.
-func startsProcess(body ast.Node) bool {
-	return helpers.ContainsNode(body, func(selector *ast.SelectorExpr) bool {
+// startsProcess reports a function that uses os/exec or calls one that does:
+// the process it starts reads the environment anew.
+func (p *envPackage) startsProcess(body ast.Node) bool {
+	return helpers.ContainsNode(body, func(call *ast.CallExpr) bool {
+		switch called := call.Fun.(type) {
+		case *ast.Ident:
+			return p.starters[called.Name]
+		case *ast.SelectorExpr:
+			return p.starters[called.Sel.Name]
+		}
+		return false
+	}) || helpers.ContainsNode(body, func(selector *ast.SelectorExpr) bool {
 		pkg, ok := selector.X.(*ast.Ident)
 		return ok && (pkg.Name == "exec" || pkg.Name == "os" && (selector.Sel.Name == "Environ" || selector.Sel.Name == "StartProcess"))
 	})

@@ -104,6 +104,23 @@ func (s *Store) Bound(ctx context.Context) (context.Context, context.CancelFunc)
 	return context.WithDeadline(ctx, deadline)
 }
 
+func (s *Store) Load(log func(time.Duration)) {
+	defer func(begin time.Time) { log(time.Since(begin)) }(time.Now())
+	defer observe("load", time.Now())
+	start := time.Now()
+	defer observe("stat", start)
+}
+
+func observe(string, time.Time) {}
+
+func (s *Store) Moment() time.Time {
+	now := s.now
+	if now == nil {
+		return time.Now()
+	}
+	return now()
+}
+
 func (s *Store) Wait(limit time.Duration) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {

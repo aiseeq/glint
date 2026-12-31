@@ -2,10 +2,12 @@ package sqlschema
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/proto"
 )
 
 // ValueCheck is a CHECK constraint keeping a column within a set of values
@@ -75,9 +77,40 @@ func (t *Table) addCheck(name, column string, expr *pgquery.Node) {
 	target.Check = check
 }
 
+// columnCheck is a CHECK constraint over several columns:
+// status <> 'done' OR finished_at IS NOT NULL.
+type columnCheck struct {
+	name    string
+	columns []*Column
+}
+
+func (t *Table) addColumnCheck(name string, expr *pgquery.Node) {
+	check := columnCheck{name: strings.ToLower(cmp.Or(name, t.Name+"_check"))}
+	walk(expr.ProtoReflect(), func(message proto.Message) {
+		ref, ok := message.(*pgquery.ColumnRef)
+		if !ok || len(ref.GetFields()) == 0 {
+			return
+		}
+		if column := t.Column(ref.GetFields()[len(ref.GetFields())-1].GetString_().GetSval()); column != nil && !slices.Contains(check.columns, column) {
+			check.columns = append(check.columns, column)
+		}
+	})
+	if len(check.columns) > 1 {
+		t.checks = append(t.checks, check)
+	}
+}
+
+// tied reports two columns that one CHECK constraint names.
+func (t *Table) tied(a, b string) bool {
+	return slices.ContainsFunc(t.checks, func(c columnCheck) bool {
+		return slices.Contains(c.columns, t.Column(a)) && slices.Contains(c.columns, t.Column(b))
+	})
+}
+
 // dropCheck removes the CHECK constraint of that name.
 func (t *Table) dropCheck(name string) {
 	name = strings.ToLower(name)
+	t.checks = slices.DeleteFunc(t.checks, func(c columnCheck) bool { return c.name == name })
 	for _, column := range t.columns {
 		if column.Check != nil && column.Check.Name == name {
 			column.Check = nil

@@ -28,8 +28,8 @@ var ordersDescending = regexp.MustCompile(`(?is)\border\s+by\b.*\bdesc\b.*\b(?:l
 // query with a LIMIT counts: without one every row is returned, and the keys
 // after the first only order rows equal in it. A column with a default is empty
 // only where NULL was written on purpose, and a WHERE that holds the row in one
-// state (status = 'done', reviewed_by IS NOT NULL) usually fixes the column with
-// it: neither is reported.
+// state (status = 'done', reason IS NOT NULL) fixes the column when a CHECK
+// constraint ties the two: neither is reported.
 func (s *Schema) NullableOrders(sql string) []NullableOrder {
 	if !ordersDescending.MatchString(sql) {
 		return nil
@@ -66,25 +66,34 @@ func (s *Schema) NullableOrders(sql string) []NullableOrder {
 			markNotNull(qual, sources)
 		}
 		source, name, ok := resolveColumn(column, sources)
-		if !ok || source.table == nil || holdsState(sel.GetWhereClause(), source, sources) {
+		if !ok || source.table == nil || holdsState(sel.GetWhereClause(), source, name, sources) {
 			continue
 		}
 		if found := source.table.Column(name); found != nil && found.HasDefault && !source.outer {
 			continue
 		}
 		if nullableRead(key.GetNode(), sources) {
-			found = append(found, NullableOrder{Column: columnName(key.GetNode()), Offset: max(0, int(column.GetLocation())-shift)})
+			found = append(found, NullableOrder{Column: writtenName(column), Offset: max(0, int(column.GetLocation())-shift)})
 		}
 	}
 	return found
 }
 
+// writtenName returns a column as the query spells it: j.finished_at.
+func writtenName(column *pgquery.ColumnRef) string {
+	var names []string
+	for _, field := range column.GetFields() {
+		names = append(names, field.GetString_().GetSval())
+	}
+	return strings.Join(names, ".")
+}
+
 // holdsState reports a condition whose AND terms keep a column of the source at
-// a literal value or out of NULL. A parameter says whose rows are read, not
-// what state they are in.
-func holdsState(qual *pgquery.Node, source *targetSource, sources []targetSource) bool {
+// a literal value or out of NULL, when a CHECK constraint ties that column to
+// the one named.
+func holdsState(qual *pgquery.Node, source *targetSource, name string, sources []targetSource) bool {
 	if boolExpr := qual.GetBoolExpr(); boolExpr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
-		return slices.ContainsFunc(boolExpr.GetArgs(), func(arg *pgquery.Node) bool { return holdsState(arg, source, sources) })
+		return slices.ContainsFunc(boolExpr.GetArgs(), func(arg *pgquery.Node) bool { return holdsState(arg, source, name, sources) })
 	}
 	var column *pgquery.ColumnRef
 	if test := qual.GetNullTest(); test.GetNulltesttype() == pgquery.NullTestType_IS_NOT_NULL {
@@ -93,8 +102,8 @@ func holdsState(qual *pgquery.Node, source *targetSource, sources []targetSource
 	if expr := qual.GetAExpr(); expr.GetKind() == pgquery.A_Expr_Kind_AEXPR_OP && expr.GetRexpr().GetAConst() != nil && operatorName(expr) == "=" {
 		column = expr.GetLexpr().GetColumnRef()
 	}
-	held, _, ok := resolveColumn(column, sources)
-	return ok && held == source
+	held, state, ok := resolveColumn(column, sources)
+	return ok && held == source && source.table.tied(state, name)
 }
 
 // sortsByOutput reports a bare name that is an output column computed under
