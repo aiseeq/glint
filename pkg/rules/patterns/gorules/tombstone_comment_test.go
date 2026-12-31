@@ -749,9 +749,10 @@ func cleanTarget(target string) string {
 		"Prefix 'sk:' removed, 'pk:' stays":              1,
 		`The user's "legacy " removed, "new " stays`:     1,
 		`The note "legacy importer (deleted)" is stale.`: 1,
+		`The note "(deleted) legacy importer" is stale.`: 1,
 		`The note "cmd/legacy importer deleted."`:        1,
 	} {
-		code := "package procfs\n\n// " + comment + "\nvar x = 1\n"
+		code := "package procfs\n\n//" + comment + "\nvar x = 1\n"
 		if got := NewTombstoneCommentRule().AnalyzeFile(core.NewFileContext("procfs/a.go", ".", []byte(code), nil)); len(got) != want {
 			t.Errorf("%s: got %d findings, want %d", comment, len(got), want)
 		}
