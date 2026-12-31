@@ -81,6 +81,7 @@ func TestHtmxSwapTargetCounterOfTheList(t *testing.T) {
 		"another file without data, then with":   `<select hx-get="/items" hx-target="#items"></select><div id="items">{{template "rows"}}{{template "rows" .}}</div>{{.Total}}`,
 		"the shown rows of the next rows":        `<button hx-get="/items?after=9" hx-target="#items" hx-swap="beforeend">More</button><ul id="items">{{range .Rows}}{{end}}</ul>{{.ShownCount}} of {{.Total}}`,
 		"a pager beside the data":                `<select hx-get="/items" hx-target="#items"></select><div id="items">{{range .Items.Rows}}{{end}}</div>{{.Pager.TotalPages}}`,
+		"two fragments of other files":           `<select hx-get="/items" hx-target="#items"></select><div id="items">{{template "badge" .Filter.State}}{{template "rows" .}}</div>{{.Items.Total}}`,
 		"the page loads it once":                 filter + `<i hx-get="/total" hx-trigger="load" hx-target="#total"></i><b id="total">{{.Total}}</b>`,
 	}
 	for name, text := range stale {

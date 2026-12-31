@@ -150,21 +150,22 @@ func sameData(list, counter string) bool {
 // templateList is a list the template shows at pos, with the fields from the
 // data of the page to its rows.
 type templateList struct {
-	pos  int
-	path string
+	pos     int
+	path    string
+	guessed bool // a fragment of another file, which may have the list
 }
 
 // listsIn returns the lists in a part of the template: its {{range}}s and
 // those of the fragments in it. A {{range}} over a part of a row or over
 // constants counts only when there is no other. A fragment of another file may
 // have a list in the data it gets; one with all the data of the page counts
-// only when there is no other list.
+// only when the file has no other list.
 func (t *htmxTemplate) listsIn(start, end int) []templateList {
 	lists, doubtful := t.collectLists(start, end, map[string]bool{})
-	if len(lists) == 0 {
-		return doubtful
+	if slices.ContainsFunc(lists, func(list templateList) bool { return !list.guessed }) {
+		return lists
 	}
-	return lists
+	return append(lists, doubtful...)
 }
 
 func (t *htmxTemplate) collectLists(start, end int, visited map[string]bool) (lists, doubtful []templateList) {
@@ -210,7 +211,7 @@ func (t *htmxTemplate) collectLists(start, end int, visited map[string]bool) (li
 	for _, call := range given {
 		// The rows are somewhere in the data the fragment gets.
 		if data := t.pathInPage(call.pos, call.arguments, nil); data != unknownPath && data != "" {
-			lists = append(lists, templateList{pos: call.pos, path: data + ".?"})
+			lists = append(lists, templateList{pos: call.pos, path: data + ".?", guessed: true})
 		} else {
 			doubtful = append(doubtful, templateList{pos: call.pos, path: unknownPath})
 		}
