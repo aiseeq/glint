@@ -52,6 +52,7 @@ func remote(ctx context.Context, host, pid string) []*exec.Cmd {
 		exec.Command("sh", "-c", "kill -TERM -1"),                               // C1
 		exec.Command("ssh", "-l", "kill", "host", "uptime"),                     // N5
 		exec.Command("ssh", "host", "echo", "kill -TERM -1"),                    // N6
+		exec.Command("ssh", "host", "echo '; kill -9 -1'"),                      // N7
 	}
 }
 func main() {}

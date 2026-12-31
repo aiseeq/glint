@@ -185,6 +185,7 @@ func TestShellcheckCacheFollowsEverySourceForm(t *testing.T) {
 		"search directory":       {"external-sources=true\nsource-path=lib\n", `. env.sh`, "lib/env.sh"},
 		"search directory above": {"external-sources=true\nsource-path=SCRIPTDIR/../lib\n", `. env.sh`, "lib/env.sh"},
 		"options":                {rc, `. -p lib env.sh`, "bin/env.sh"},
+		"option end after -p":    {rc, `. -p lib -- env.sh`, "bin/--"}, // bash runs env.sh, shellcheck reads "--"
 		"backslash in quotes":    {rc, `. "./a\b.sh"`, `bin/a\b.sh`},
 		"escapes in quotes":      {rc, `. ./"my\$\\env.sh"`, `bin/my$\env.sh`},
 		"quoted option":          {rc, `. "--" env.sh`, "bin/env.sh"},

@@ -124,6 +124,9 @@ flock -n 9 # want
 		"flock -n 9 || exit 00",
 		"flock -n 9 || echo busy",
 		"flock -n 9 -c 'run' || true",
+		// source with no file, or with an option it does not know, runs nothing.
+		".\nflock -n 9 || echo busy",
+		"source -x remote.sh\nflock -n 9 || echo busy",
 	} {
 		shellWanted(t, lockRule, "deploy.sh", "#!/bin/bash\ndocker push app\n"+try+"\n")
 	}

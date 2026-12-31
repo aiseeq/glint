@@ -127,10 +127,15 @@ func (s *scriptFuncs) noteRunner(args []*syntax.Word) {
 		}
 	case name == "." || name == "source":
 		words := make([]string, 0, len(args)-1)
-		for _, arg := range args[1:] {
-			words = append(words, wordLit(arg))
+		expanded := len(args) // the first word bash expands, maybe to several
+		for i, arg := range args[1:] {
+			word, ok := shellcmd.WordValue(arg)
+			if !ok {
+				expanded = min(expanded, i)
+			}
+			words = append(words, word)
 		}
-		if file, ok := shellcmd.SourceFile(words); !ok || words[file] != "/dev/null" {
+		if file, ok := shellcmd.SourceFile(words); !ok || expanded < file || words[file] != "/dev/null" {
 			s.sourced, s.opaque = true, true
 		}
 	}

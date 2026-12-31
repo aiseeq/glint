@@ -204,6 +204,7 @@ timeout 10 bash bin/load-test.sh # want
     run:
       - timeout 30m npx playwright test # want
       - [timeout, 20m, npm, run, build] # want
+      - [timeout, 20m, sh, -c, 'cd web && npm run build'] # want
       - sh: timeout 1h bash tools/e2e.sh # want
       - timeout 5 curl -fsS localhost/health
 `)

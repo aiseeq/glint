@@ -813,7 +813,7 @@ while poll-once; do sleep 5; done
 trap 'echo bye' TERM
 f() { trap - TERM; }
 . -- /dev/null
-source -p "$dir" -- /dev/null
+source -p lib -- /dev/null
 f
 while poll-once; do sleep 5; done
 `,
@@ -821,6 +821,20 @@ while poll-once; do sleep 5; done
 f() { trap - TERM; }
 trap 'echo bye' TERM # want
 . -p /dev/null -- override.inc
+f
+while poll-once; do sleep 5; done
+`,
+		"source_no_file.sh": `#!/bin/bash
+f() { trap - TERM; }
+trap 'echo bye' TERM # want
+. --
+f
+while poll-once; do sleep 5; done
+`,
+		"source_options_expanded.sh": `#!/bin/bash
+f() { trap - TERM; }
+trap 'echo bye' TERM # want
+. -p $d /dev/null
 f
 while poll-once; do sleep 5; done
 `,
