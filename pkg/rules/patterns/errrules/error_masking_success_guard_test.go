@@ -462,6 +462,19 @@ func hosts(known map[string]string, raw string) {
 	}
 	return cfg.Home
 }`,
+		"variable inside the guard": `func hosts(aliases map[string]string, addr string) string {
+	if name, ok := aliases[addr]; ok {
+		return name
+	}
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		var name string
+		if port != "" {
+			name = port
+		}
+		addr = host + name
+	}
+	return addr
+}`,
 		"variable of the guard itself": `func hosts(addr string) string {
 	if addr, port, err := net.SplitHostPort(addr); err == nil {
 		addr = net.JoinHostPort(addr, port)

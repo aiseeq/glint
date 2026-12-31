@@ -539,7 +539,7 @@ func hasValueBefore(fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 //	h := ""
 //	if u, err := user.LookupId(id); err == nil { h = u.HomeDir }
 //
-// Своя переменная заведомо пуста, если объявлена пустой и впервые после этого
+// Своя переменная заведомо пуста, если выше guard'а объявлена пустой и впервые после этого
 // упомянута в самой записи guard'а. Любое упоминание раньше могло её заполнить.
 func valueOfNamesake(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, name string) bool {
 	scopes := patternkit.FileScopes(ctx)
@@ -555,13 +555,13 @@ func valueOfNamesake(ctx *core.FileContext, fn *ast.FuncDecl, stmt *ast.IfStmt, 
 					continue
 				}
 				if node.Tok == token.DEFINE {
-					untouched[scopes.Defs[ident]] = len(node.Lhs) == len(node.Rhs) && isZeroInit(node.Rhs[i])
+					untouched[scopes.Defs[ident]] = node.Pos() < stmt.Pos() && len(node.Lhs) == len(node.Rhs) && isZeroInit(node.Rhs[i])
 				}
 				written[ident] = node.Tok == token.ASSIGN && stmt.Body.Pos() <= node.Pos() && node.End() <= stmt.Body.End()
 			}
 		case *ast.ValueSpec:
 			for _, ident := range node.Names {
-				untouched[scopes.Defs[ident]] = len(node.Values) == 0
+				untouched[scopes.Defs[ident]] = node.Pos() < stmt.Pos() && len(node.Values) == 0
 			}
 		case *ast.Ident:
 			if obj := scopes.Uses[node]; obj != nil && untouched[obj] {
