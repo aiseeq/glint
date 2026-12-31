@@ -269,8 +269,8 @@ func (t *nameText) unescaped(expr ast.Expr, depth int) bool {
 	case *ast.BinaryExpr:
 		return e.Op == token.ADD && (t.carries(e.X, depth) || t.carries(e.Y, depth))
 	case *ast.Ident:
-		values, known := t.assigned(e)
-		return known && depth < maxNameDepth && slices.ContainsFunc(values, func(value ast.Expr) bool { return t.unescaped(value, depth+1) })
+		values, _ := t.assigned(e)
+		return depth < maxNameDepth && slices.ContainsFunc(values, func(value ast.Expr) bool { return t.unescaped(value, depth+1) })
 	}
 	return false
 }
@@ -300,8 +300,7 @@ func (t *nameText) carries(expr ast.Expr, depth int) bool {
 	if !ok || tv.Value != nil {
 		return false
 	}
-	_, generic := types.Unalias(tv.Type).(*types.TypeParam)
-	if basic, ok := tv.Type.Underlying().(*types.Basic); !generic && (!ok || basic.Kind() != types.String) {
+	if !mayBeString(tv.Type) {
 		return false
 	}
 	switch e := ast.Unparen(expr).(type) {
@@ -313,6 +312,16 @@ func (t *nameText) carries(expr ast.Expr, depth int) bool {
 		return depth >= maxNameDepth || t.variableCarries(e, depth+1)
 	}
 	return true
+}
+
+// mayBeString reports a string type or a type parameter that accepts string.
+func mayBeString(typ types.Type) bool {
+	if parameter, ok := types.Unalias(typ).(*types.TypeParam); ok {
+		constraint, ok := parameter.Constraint().Underlying().(*types.Interface)
+		return ok && types.Satisfies(types.Typ[types.String], constraint)
+	}
+	basic, ok := typ.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.String
 }
 
 // variableCarries reports a variable that may hold any text: one from outside

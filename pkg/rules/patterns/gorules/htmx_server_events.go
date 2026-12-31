@@ -8,11 +8,37 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aiseeq/glint/pkg/core"
 )
+
+// eventsBeside returns the events of the Go code beside a template file. It
+// lies in the module of the template, whatever part of it is checked.
+func eventsBeside(template string) (map[string]bool, error) {
+	template, err := filepath.Abs(template)
+	if err != nil {
+		return nil, fmt.Errorf("find the Go code beside a template: %w", err)
+	}
+	dir := filepath.Dir(template)
+	module, found, err := core.NearestGoModule(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		module = dir
+	}
+	inside, err := filepath.Rel(module, dir)
+	if err != nil {
+		return nil, fmt.Errorf("find the Go code beside a template: %w", err)
+	}
+	return serverEvents(os.DirFS(module), filepath.ToSlash(inside))
+}
 
 // serverEvents returns the events that the Go code beside a template, in its
 // directory or the one above, raises on the page with every response of a

@@ -65,8 +65,10 @@ type fragmentCall struct {
 	bare     bool // has no argument: the fragment gets no data
 	ofItem   bool // the argument is an item of a {{range}}
 	path     string
-	loads    string
-	events   []string
+	// arguments are those of the call as they are written.
+	arguments []string
+	loads     string
+	events    []string
 }
 
 func parseHtmxTemplate(text string) *htmxTemplate {
@@ -92,7 +94,7 @@ func parseHtmxTemplate(text string) *htmxTemplate {
 	for _, m := range templateCall.FindAllStringSubmatchIndex(text, -1) {
 		arguments := templateArgument.FindAllString(text[m[4]:m[5]], -1)
 		around := t.around(m[0])
-		call := fragmentCall{pos: m[0], fragment: text[m[2]:m[3]], bare: len(arguments) == 0, ofItem: around.takesItem(arguments), path: around.pathOf(arguments)}
+		call := fragmentCall{pos: m[0], fragment: text[m[2]:m[3]], bare: len(arguments) == 0, ofItem: around.takesItem(arguments), path: around.pathOf(arguments), arguments: arguments}
 		call.readPlace(arguments)
 		t.calls = append(t.calls, call)
 	}

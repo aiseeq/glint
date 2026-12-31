@@ -156,8 +156,9 @@ type templateList struct {
 
 // listsIn returns the lists in a part of the template: its {{range}}s and
 // those of the fragments in it. A {{range}} over a part of a row or over
-// constants counts only when there is no other, and so does a fragment of
-// another file, which may have a list unless it gets no data.
+// constants counts only when there is no other. A fragment of another file may
+// have a list in the data it gets; one with all the data of the page counts
+// only when there is no other list.
 func (t *htmxTemplate) listsIn(start, end int) []templateList {
 	lists, doubtful := t.collectLists(start, end, map[string]bool{})
 	if len(lists) == 0 {
@@ -183,23 +184,35 @@ func (t *htmxTemplate) collectLists(start, end int, visited map[string]bool) (li
 			doubtful = append(doubtful, list)
 		}
 	}
+	var given []fragmentCall // the calls of fragments of other files
 	for _, call := range t.calls {
 		if call.pos < start || end <= call.pos {
 			continue
 		}
 		for _, fragment := range []string{call.fragment, call.loads} {
-			bodies, known := t.fragments[fragment]
 			if fragment == "" || visited[fragment] {
 				continue
 			}
-			if !known && fragment == call.fragment && !call.bare {
-				doubtful = append(doubtful, templateList{pos: call.pos, path: unknownPath})
+			bodies, known := t.fragments[fragment]
+			if !known {
+				if fragment == call.fragment && !call.bare {
+					given = append(given, call)
+				}
+				continue
 			}
 			visited[fragment] = true
 			for _, body := range bodies {
 				inner, doubt := t.collectLists(body[0], body[1], visited)
 				lists, doubtful = append(lists, inner...), append(doubtful, doubt...)
 			}
+		}
+	}
+	for _, call := range given {
+		// The rows are somewhere in the data the fragment gets.
+		if data := t.pathInPage(call.pos, call.arguments, nil); data != unknownPath && data != "" {
+			lists = append(lists, templateList{pos: call.pos, path: data + ".?"})
+		} else {
+			doubtful = append(doubtful, templateList{pos: call.pos, path: unknownPath})
 		}
 	}
 	return lists, doubtful
@@ -245,7 +258,7 @@ var (
 	// wholeCount is a number of the whole list, whatever part of it is shown.
 	wholeCount = regexp.MustCompile(`(?:Total|Count)\w*$`)
 	// shownCount is a number of the rows on the page, which grows with them.
-	shownCount = regexp.MustCompile(`(?i)(?:shown|showing|loaded|visible|displayed|rendered|fetched)`)
+	shownCount = regexp.MustCompile(`(?:^|\.)(?:shown|loaded|visible|displayed|rendered|fetched)|Shown|Showing|Loaded|Visible|Displayed|Rendered|Fetched`)
 	// pagerFields is a struct beside the rows with the numbers of their list.
 	pagerFields = regexp.MustCompile(`\.(?:Pager|Pagination|Paging|Meta)\.$`)
 	// templatePath is the variable and the fields at the end of a text.

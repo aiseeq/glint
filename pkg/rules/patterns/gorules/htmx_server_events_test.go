@@ -18,14 +18,17 @@ import (
 func TestHtmxSwapTargetServerEvent(t *testing.T) {
 	const page = `<div id="items" hx-get="/items" hx-trigger="every 5s, items-changed from:body" hx-target="#items">{{range .Rows}}{{end}}</div>
 <b hx-get="/total" hx-trigger="items-changed from:body, items-listed from:body">{{.Total}}</b>`
-	found := func(page, handler, file string) []string {
+	foundFrom := func(from, page, handler, file string) []string {
 		root := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/shop\n"), 0o600))
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "web", "templates"), 0o700))
 		path := filepath.Join(root, "web", "templates", "items.html")
 		require.NoError(t, os.WriteFile(path, []byte(page), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(root, "web", file), []byte("package web\n\nconst listed = \"items-listed\"\n\nfunc list(w http.ResponseWriter, rows []row) {\n"+handler+"\n}\n"), 0o600))
-		return patterntest.FoundLines(NewHtmxSwapTargetExcludesDependentFragmentRule().AnalyzeFile(core.NewFileContext(path, root, []byte(page), nil)))
+		return patterntest.FoundLines(NewHtmxSwapTargetExcludesDependentFragmentRule().AnalyzeFile(core.NewFileContext(path, filepath.Join(root, from), []byte(page), nil)))
 	}
+	found := func(page, handler, file string) []string { return foundFrom(".", page, handler, file) }
+	assert.Empty(t, foundFrom("web/templates", page, `w.Header().Set("HX-Trigger", listed)`, "items.go"), "a check of the templates alone")
 	for _, handler := range []string{
 		`w.Header().Set("HX-Trigger", listed)`,
 		`w.Header().Set("HX-Trigger", "notice, items-listed")`,

@@ -192,10 +192,10 @@ func exportGrown(w http.ResponseWriter, holder string) { name := "a"; name += ho
 
 // A variable the function does not assign itself may hold any text.
 func TestContentDispositionNameGivenToVariable(t *testing.T) {
-	assert.Equal(t, []string{"api/export.go:13", "api/export.go:20", "api/export.go:7"}, patterntest.TypedRuleFindings(t, NewContentDispositionUnescapedRule(), map[string]string{
+	assert.Equal(t, []string{"api/export.go:13", "api/export.go:20", "api/export.go:37", "api/export.go:42", "api/export.go:7"}, patterntest.TypedRuleFindings(t, NewContentDispositionUnescapedRule(), map[string]string{
 		"api/export.go": `package api
 
-import "net/http"
+import ("fmt"; "net/http")
 
 func exportClosure(w http.ResponseWriter, r *http.Request) {
 	send := func(name string) {
@@ -219,6 +219,23 @@ func exportGeneric(w http.ResponseWriter, r *http.Request) {
 		name = "orders.csv"
 	}
 	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+}
+
+func exportNumber[T ~int | ~int64](w http.ResponseWriter, id T) {
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%v.csv", id))
+}
+
+func exportDefault(w http.ResponseWriter, value, name string) {
+	if value == "" {
+		value = "attachment; filename=" + name
+	}
+	w.Header().Set("Content-Disposition", value)
+}
+
+func exportNamed(w http.ResponseWriter, name string) (value string) {
+	value = "attachment; filename=" + name
+	w.Header().Set("Content-Disposition", value)
+	return value
 }
 `,
 	}))
