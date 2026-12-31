@@ -46,6 +46,7 @@ func (d Decimal) String() string                  { return "" }
 func (d Decimal) StringFixed(places int32) string { return "" }
 func (d Decimal) Equal(o Decimal) bool            { return d == o }
 func (d Decimal) IsZero() bool                    { return d.value == 0 }
+func (d *Decimal) UnmarshalText(text []byte) error { return nil }
 func (d Decimal) DivRound(o Decimal, p int32) Decimal { return d }
 func (d Decimal) Mod(o Decimal) Decimal             { return d }
 func (d Decimal) QuoRem(o Decimal, p int32) (Decimal, Decimal) { return d, d }
