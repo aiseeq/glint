@@ -4,10 +4,8 @@ import (
 	"go/ast"
 	"go/token"
 	"path"
-	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/aiseeq/glint/pkg/core"
@@ -183,12 +181,7 @@ func goTables(ctx *core.FileContext) Tables {
 				return true
 			}
 			for _, field := range st.Fields.List {
-				name := ""
-				if field.Tag != nil {
-					if tag, err := strconv.Unquote(field.Tag.Value); err == nil {
-						name, _, _ = strings.Cut(reflect.StructTag(tag).Get("json"), ",")
-					}
-				}
+				name, _, _ := strings.Cut(helpers.FieldTag(field).Get("json"), ",")
 				if name == "-" {
 					name = ""
 				}
