@@ -566,9 +566,7 @@ func (w *defsWalk) handsOut(n ast.Node) bool {
 	case *ast.UnaryExpr:
 		return node.Op == token.AND && w.is(node.X)
 	case *ast.SelectorExpr:
-		// Of a type FileScopes does not know, any method may be one with a
-		// pointer receiver.
-		return w.is(node.X) && (types.Unalias(w.v.Type()) == types.Typ[types.Invalid] || w.takesAddress(node))
+		return w.is(node.X) && w.takesAddress(node)
 	}
 	return false
 }
@@ -690,13 +688,17 @@ func (w *defsWalk) is(expr ast.Expr) bool {
 }
 
 // takesAddress reports a method of the variable that gets its address: one with
-// a pointer receiver, where the variable is not a pointer itself.
+// a pointer receiver, where the variable is not a pointer itself. One that
+// FileScopes does not know, of another package or of another file, may be such.
 func (w *defsWalk) takesAddress(sel *ast.SelectorExpr) bool {
-	selection := w.info.Selections[sel]
-	if selection == nil || selection.Kind() != types.MethodVal {
+	if _, pointer := w.v.Type().Underlying().(*types.Pointer); pointer {
 		return false
 	}
-	if _, pointer := w.v.Type().Underlying().(*types.Pointer); pointer {
+	selection := w.info.Selections[sel]
+	if selection == nil {
+		return true
+	}
+	if selection.Kind() != types.MethodVal {
 		return false
 	}
 	sig, ok := selection.Obj().Type().(*types.Signature)

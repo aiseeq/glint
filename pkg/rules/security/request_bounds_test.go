@@ -223,9 +223,9 @@ return 0
 }`))
 }
 
-// A text replaced unless it is one of the known sizes, or fits a check, is
-// bounded before it is parsed. One replaced only where it is empty or a value
-// of its own is not.
+// A text checked against the known sizes, by its length or by a pattern is
+// bounded before it is parsed, be it replaced or refused. One replaced only
+// where it is empty or a word of its own is not.
 func TestPaginationLimitUncapped_TextChecked(t *testing.T) {
 	lines := func(body string) []int {
 		return ruleLines(t, NewPaginationLimitUncappedRule(), `package api
@@ -235,7 +235,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
+
+func mobile(req *http.Request) bool { return strings.Contains(req.UserAgent(), "Mobile") }
 
 var sizes = map[string]bool{"10": true, "50": true}
 var two = regexp.MustCompile("^[0-9]{1,2}$")
@@ -259,20 +262,34 @@ func page(req *http.Request) int {
 		"length":                    `if len(raw) > 2 { raw = "25" }`,
 		"pattern":                   `if raw == "" || !two.MatchString(raw) { raw = "25" }`,
 		"parsed for the check":      `if n, err := strconv.Atoi(raw); err != nil || n > 100 { raw = "25" }`,
+		"refused by known sizes":    `if raw == "" { raw = "25" }; if !sizes[raw] { return 0 }`,
+		"refused in the else":       `if raw == "" { raw = "25" } else if !sizes[raw] { return 0 }`,
+		"refused by length":         `if raw == "" { raw = "25" }; if len(raw) > 2 { return 0 }`,
+		"refused by a pattern":      `if raw == "" { raw = "25" }; if !two.MatchString(raw) { return 0 }`,
+		"refused by a switch":       `if raw == "" { raw = "25" }; switch raw { case "10", "25": default: return 0 }`,
+		"refused by a parse":        `if raw == "" { raw = "25" }; n, err := strconv.Atoi(raw); if err != nil || n > 100 { return 0 }`,
+		"known sizes in a closure":  `func() { if sizes[raw] { return }; raw = "25" }()`,
+		"one of a list":             `ok := false; for _, s := range []string{"10", "50"} { if s == raw { ok = true } }; if !ok { raw = "25" }`,
+		"a number by the text":      `if len(two.FindString(raw)) == 0 { raw = "25" }`,
 		"empty, then checked":       `if raw == "" { raw = "10" } else if !sizes[raw] { raw = "25" }`,
 	} {
 		assert.Empty(t, lines(body), name)
 	}
 	for name, body := range map[string]string{
-		"empty":                       `if raw == "" { raw = "25" }`,
-		"empty by its length":         `if len(raw) == 0 { raw = "25" }`,
-		"not empty, in the else":      `if !(raw == "") { _ = raw } else { raw = "25" }`,
-		"empty and something else":    `if raw == "" && req.Method != "POST" { raw = "25" }`,
-		"a value of its own":          `if raw == "" || raw == "all" { raw = "25" }`,
-		"a case of its own":           `switch raw { case "", "all": raw = "25" }`,
-		"a condition of its own":      `switch { case raw == "": raw = "25" }`,
-		"read again after the check":  `if !sizes[raw] { raw = "25" }; if req.Method == "POST" { raw = req.FormValue("limit") }`,
-		"the check is of another way": `if req.Method != "POST" { raw = "25" } else { raw = req.FormValue("limit") }`,
+		"empty":                                   `if raw == "" { raw = "25" }`,
+		"empty by its length":                     `if len(raw) == 0 { raw = "25" }`,
+		"not empty, in the else":                  `if !(raw == "") { _ = raw } else { raw = "25" }`,
+		"empty and something else":                `if raw == "" && req.Method != "POST" { raw = "25" }`,
+		"empty but for spaces":                    `if strings.TrimSpace(raw) == "" { raw = "25" }`,
+		"no word, in the else":                    `if len(raw) > 0 { _ = raw } else { raw = "25" }`,
+		"zero":                                    `if raw == "" || raw == "0" { raw = "25" }`,
+		"a condition on the request":              `if req.FormValue("all") != "" { raw = "25" }`,
+		"replaced under no condition of the text": `if mobile(req) { raw = "25" }`,
+		"a value of its own":                      `if raw == "" || raw == "all" { raw = "25" }`,
+		"a case of its own":                       `switch raw { case "", "all": raw = "25" }`,
+		"a condition of its own":                  `switch { case raw == "": raw = "25" }`,
+		"read again after the check":              `if !sizes[raw] { raw = "25" }; if req.Method == "POST" { raw = req.FormValue("limit") }`,
+		"the check is of another way":             `if req.Method != "POST" { raw = "25" } else { raw = req.FormValue("limit") }`,
 	} {
 		assert.Len(t, lines(body), 1, name)
 	}

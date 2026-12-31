@@ -376,5 +376,8 @@ func TestReachingDefinitions_TypeNotLoaded(t *testing.T) {
 	assert.True(t, complete(`func f() { var x slog.LevelVar; use(x) }`))
 	assert.False(t, complete(`func f() { var x slog.LevelVar; x.Set(1); use(x) }`))
 	assert.False(t, complete(`func f() { var x slog.LevelVar; set := x.Set; set(1); use(x) }`))
+	assert.False(t, complete("type config struct { port int }\nfunc f() { var x config; x.load(); use(x) }"), "a method of another file")
+	assert.True(t, complete("type config struct { port int }\nfunc f() { x := config{}; print(x.port); use(x) }"))
+	assert.True(t, complete("type config struct { port int }\nfunc f() { x := &config{}; x.load(); use(x) }"))
 	assert.False(t, complete("type level = slog.LevelVar\nfunc f() { var x level; x.Set(1); use(x) }"))
 }
