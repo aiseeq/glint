@@ -479,7 +479,7 @@ func projectNamedType(typ types.Type, modules map[string]bool) bool {
 	}
 	switch value := typ.(type) {
 	case *types.Named:
-		return value.Obj().Pkg() != nil && modulePathFor(value.Obj().Pkg().Path(), modules) && hasNowMethod(types.NewMethodSet(value))
+		return value.Obj().Pkg() != nil && modulePathFor(value.Obj().Pkg().Path(), modules) && hasNowMethod(value)
 	case *types.Interface:
 		return hasProjectNowMethod(types.NewMethodSet(value.Complete()), modules)
 	}
@@ -496,13 +496,12 @@ func hasProjectNowMethod(methods *types.MethodSet, modules map[string]bool) bool
 	return false
 }
 
-func hasNowMethod(methods *types.MethodSet) bool {
-	for selection := range methods.Methods() {
-		if selection.Obj().Name() == "Now" && returnsTime(selection.Obj().Type()) {
-			return true
-		}
-	}
-	return false
+// hasNowMethod looks the one name up: the whole method set of a type with
+// embedded fields takes long to build.
+func hasNowMethod(typ types.Type) bool {
+	object, _, _ := types.LookupFieldOrMethod(typ, false, nil, "Now")
+	method, ok := object.(*types.Func)
+	return ok && returnsTime(method.Type())
 }
 
 func implementsClockHere(pkg *types.Package) bool {

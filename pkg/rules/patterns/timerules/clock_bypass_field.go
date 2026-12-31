@@ -30,7 +30,7 @@ func (r *ClockBypassRule) fieldClockBypasses(pkg *core.GoPackageContext, found [
 	for _, file := range productionClockFiles(pkg, false) {
 		for _, decl := range file.GoAST.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Recv == nil {
+			if !ok || fn.Body == nil || fn.Recv == nil || !readsRealClock(info, fn.Body) {
 				continue
 			}
 			clock := receiverClock(info, fn)
@@ -68,7 +68,7 @@ func receiverClock(info *types.Info, fn *ast.FuncDecl) *types.Var {
 		return nil
 	}
 	receiver := method.Signature().Recv().Type()
-	if hasNowMethod(types.NewMethodSet(receiver)) {
+	if hasNowMethod(receiver) {
 		return nil
 	}
 	if pointer, ok := receiver.(*types.Pointer); ok {
@@ -99,7 +99,7 @@ func holdsClock(typ types.Type) bool {
 	if signature, ok := typ.Underlying().(*types.Signature); ok {
 		return signature.Params().Len() == 0 && returnsTime(signature)
 	}
-	return hasNowMethod(types.NewMethodSet(typ))
+	return hasNowMethod(typ)
 }
 
 // comparesWithNil reports a method that asks whether the clock is set, the
@@ -263,7 +263,7 @@ func parameterName(called types.Object, index int) string {
 }
 
 // readsRealClock reports an expression that reads the standard clock.
-func readsRealClock(info *types.Info, expr ast.Expr) bool {
+func readsRealClock(info *types.Info, expr ast.Node) bool {
 	found := false
 	ast.Inspect(expr, func(node ast.Node) bool {
 		if read, ok := node.(*ast.CallExpr); ok && isStandardClockCall(info, read) {
