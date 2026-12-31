@@ -208,6 +208,7 @@ tasks:
       - sh: 'files=$(git ls-files -co --exclude-standard -- "*.go") && out=$(printf "%s\n" "$files" | xargs -r gofmt -l) && test -z "$out" || { echo "$out"; echo "Code is not formatted or the files could not be listed. Run graft fmt"; exit 1; }'
   vet:
     desc: go vet
+    heavy: true
     cache:
       commands: [[go, version]]
     env: {GOFLAGS: -tags=pgquery_cgo}
