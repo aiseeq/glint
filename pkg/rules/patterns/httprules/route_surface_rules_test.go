@@ -201,6 +201,18 @@ func TestCDNAssetWithoutIntegrity(t *testing.T) {
 	assert.Empty(t, NewCDNAssetWithoutIntegrityRule().AnalyzeFile(mockup))
 }
 
+// A page recorded as test data is read by a test and served to nobody, and an
+// added hash would change the recording.
+func TestCDNAssetWithoutIntegrity_RecordedPage(t *testing.T) {
+	page := `<script src="https://cdn.example.com/lib/1.0/lib.min.js"></script>`
+	for _, path := range []string{"testdata/page.html", "pkg/x/testdata/page.html", "tests/fixtures/recorded/page.html", "fixtures/page.html", "web/fixtures/page.html", "web/__fixtures__/page.html"} {
+		assert.Empty(t, NewCDNAssetWithoutIntegrityRule().AnalyzeFile(rulestest.TextFile(t, path, page)), path)
+	}
+	for _, path := range []string{"web/index.html", "web/fixtures-list/page.html", "web/fixtures.html"} {
+		assert.Equal(t, []string{path + ":1"}, patterntest.FoundLines(NewCDNAssetWithoutIntegrityRule().AnalyzeFile(rulestest.TextFile(t, path, page))), path)
+	}
+}
+
 // An admin panel or a mock provider switched on unless an environment
 // variable says otherwise: a deploy that forgets the variable exposes it.
 func TestPrivilegedSurfaceEnabledByDefault(t *testing.T) {

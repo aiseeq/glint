@@ -73,6 +73,8 @@ type Table struct {
 	// foreign are the columns of each named foreign key constraint, to undo
 	// the references when a migration drops it.
 	foreign map[string][]string
+	// checks are the CHECK constraints over more than one column.
+	checks []columnCheck
 	// stamped is the column a BEFORE UPDATE trigger sets to the current time
 	// on every update of a row, "" for none.
 	stamped string
@@ -230,6 +232,7 @@ func (t *Table) Column(name string) *Column {
 
 func (t *Table) dropColumn(name string) {
 	name = strings.ToLower(name)
+	t.checks = slices.DeleteFunc(t.checks, func(c columnCheck) bool { return slices.Contains(c.columns, t.Column(name)) })
 	t.columns = slices.DeleteFunc(t.columns, func(c *Column) bool { return c.Name == name })
 	t.unique = slices.DeleteFunc(t.unique, func(k uniqueKey) bool {
 		return slices.ContainsFunc(k.columns, func(c *Column) bool { return c.Name == name })
@@ -595,6 +598,7 @@ func (t *Table) applyConstraint(constraint *pgquery.Constraint) {
 		t.addForeign(constraint, attrs)
 	case pgquery.ConstrType_CONSTR_CHECK:
 		t.addCheck(constraint.GetConname(), "", constraint.GetRawExpr())
+		t.addColumnCheck(constraint.GetConname(), constraint.GetRawExpr())
 	}
 }
 
@@ -633,6 +637,7 @@ func (t *Table) addColumn(def *pgquery.ColumnDef) {
 			t.addForeign(constraint, []string{column.Name})
 		case pgquery.ConstrType_CONSTR_CHECK:
 			t.addCheck(constraint.GetConname(), column.Name, constraint.GetRawExpr())
+			t.addColumnCheck(constraint.GetConname(), constraint.GetRawExpr())
 		}
 	}
 }

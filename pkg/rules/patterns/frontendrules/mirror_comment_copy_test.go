@@ -4,12 +4,13 @@ import (
 	"go/ast"
 	"go/types"
 
+	"testing"
+
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules/duplication"
 	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patterntest"
 	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
-	"testing"
 )
 
 func TestMirrorCommentCopy(t *testing.T) {

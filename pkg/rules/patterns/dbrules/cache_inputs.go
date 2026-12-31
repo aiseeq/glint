@@ -141,3 +141,13 @@ func (r *TruncatedRandomIDAsUniqueNumberRule) CacheInputs(root string) (string, 
 func (r *StatusWriteSkipsStageTimestampRule) CacheInputs(root string) (string, error) {
 	return patternkit.SchemaInputsHash(root, r.BaseRule)
 }
+
+// CacheInputs identifies the migration bytes used by the rule.
+func (r *NotInNullableSubqueryRule) CacheInputs(root string) (string, error) {
+	return patternkit.SchemaInputsHash(root, r.BaseRule)
+}
+
+// CacheInputs identifies the migration bytes used by the rule.
+func (r *OrderByNullableWithoutNullsRule) CacheInputs(root string) (string, error) {
+	return patternkit.SchemaInputsHash(root, r.BaseRule)
+}

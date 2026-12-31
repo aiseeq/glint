@@ -156,19 +156,7 @@ func allocationResultChecked(call *ast.CallExpr, fn *ast.FuncDecl) bool {
 	if fn == nil || fn.Body == nil {
 		return false
 	}
-	parents := map[ast.Node]ast.Node{}
-	var stack []ast.Node
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		if node == nil {
-			stack = stack[:len(stack)-1]
-			return false
-		}
-		if len(stack) > 0 {
-			parents[node] = stack[len(stack)-1]
-		}
-		stack = append(stack, node)
-		return true
-	})
+	parents := helpers.ParentMap(fn.Body)
 	for parent := parents[call]; parent != nil; parent = parents[parent] {
 		switch node := parent.(type) {
 		case *ast.FuncLit:

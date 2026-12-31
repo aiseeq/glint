@@ -1,13 +1,14 @@
 package frontendrules
 
 import (
-	"github.com/aiseeq/glint/pkg/core"
-	"github.com/aiseeq/glint/pkg/rules"
-	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/aiseeq/glint/pkg/core"
+	"github.com/aiseeq/glint/pkg/rules"
+	"github.com/aiseeq/glint/pkg/rules/patterns/internal/patternkit"
 )
 
 func init() { rules.Register(NewTSDerivedFieldRecomputedRule()) }

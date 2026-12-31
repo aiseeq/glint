@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiseeq/glint/pkg/core"
 	"github.com/aiseeq/glint/pkg/rules"
@@ -585,7 +586,9 @@ func namesMissingValue(name string) bool {
 // A payload without the amount shows as a zero-amount operation, and the sum
 // over the list is wrong without a sign of it. Metric properties defaulted to
 // zero are also reported: stats?.requestCount ?? 0 presents missing data as a
-// measured count. A local value and a comparison against zero are left out.
+// measured count. A local value and a comparison against zero are left out, and
+// so is the zero a count or a sum begins with: (job.percent ?? 0) + 10,
+// totals.sum = (totals.sum ?? 0) + value.
 type MissingAmountCoercedToZeroRule struct {
 	*rules.BaseRule
 }
@@ -612,6 +615,12 @@ var (
 	jsMetricWords            = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 	jsConditionComparePrefix = regexp.MustCompile(`^(?:===?|!==?|<=|>=|<|>)`)
 	jsConditionCompareSuffix = regexp.MustCompile(`(?:===?|!==?|<=|>=|<|>)$`)
+	jsNumberAfterPlus        = regexp.MustCompile(`^\s*\+\s*(\d[\d_]*(?:\.\d+)?)\s*(?:[^\s\w.+\-*/%]|\n\s*[^\s.+\-*/%]|$)`)
+	jsTextOrZeroAfterPlus    = regexp.MustCompile("^\\+\\s*(?:['\"`]|0[0_.]*(?:[^\\w.]|$))")
+	jsTypeArgumentsEnd       = regexp.MustCompile(`[\w$]<[\w$.,|\[\] ]+>$`)
+	jsArithmeticSuffix       = regexp.MustCompile(`[+\-*/%]\s*$`)
+	jsAssignedBefore         = regexp.MustCompile(`([\w$\])])\s*=\s*$`)
+	jsKeywordBeforeParen     = regexp.MustCompile(`(?:^|[^\w$.])(?:return|case|await|yield|typeof|void|else|in|of)$`)
 )
 
 // Configure reads the optional metric_words setting (pipe-separated).
@@ -674,7 +683,87 @@ func metricFallbackIsCompared(f patternkit.JsFlat, start, end int) bool {
 		}
 		cursor--
 	}
-	return jsConditionCompareSuffix.MatchString(strings.TrimRight(code[:cursor], " \t\r\n"))
+	before := strings.TrimRight(code[:cursor], " \t\r\n")
+	return jsConditionCompareSuffix.MatchString(before[max(0, len(before)-len("===")):])
+}
+
+// metricFallbackStartsCount reports whether the zero at [start, end) is where a
+// count or a sum begins: a number is added to the fallback, or the sum goes back
+// into the property the fallback reads (added text makes a label, not a sum). The property lies at [name, nameEnd).
+func metricFallbackStartsCount(f patternkit.JsFlat, start, end, name, nameEnd int) bool {
+	first := memberChainStart(f.Code, start)
+	if name == start {
+		name = first
+	}
+	open, after := groupingParens(f.Code, first, end)
+	if open == first {
+		return false // x ?? 0 + 1 adds to the zero, not to the property
+	}
+	before := f.Text[max(0, open-longestAssignmentHead):open]
+	rest := f.Text[after:]
+	if m := jsNumberAfterPlus.FindStringSubmatch(rest); m != nil && !isZeroNumber(m[1]) && !jsArithmeticSuffix.MatchString(before) {
+		return true
+	}
+	restCode := strings.TrimLeft(rest, " \t\r\n")
+	if !strings.HasPrefix(restCode, "+") || jsTextOrZeroAfterPlus.MatchString(restCode) {
+		return false
+	}
+	return assignsTo(before, strings.ReplaceAll(strings.TrimSpace(f.Text[name:nameEnd]), "?.", "."))
+}
+
+// longestAssignmentHead bounds the text read back from a fallback in search of
+// the assignment it belongs to.
+const longestAssignmentHead = 300
+
+// memberChainStart moves back over what precedes a property in its own chain:
+// from total.sum to byDay[key].total.sum.
+func memberChainStart(code string, start int) int {
+	for start > 0 && code[start-1] == '.' {
+		start--
+		for start > 0 && (code[start-1] == '?' || code[start-1] == '!') {
+			start--
+		}
+		for start > 0 && code[start-1] == ']' {
+			open := strings.LastIndexByte(code[:start], '[')
+			if open < 0 {
+				return start
+			}
+			start = open
+		}
+		for start > 0 && core.IsScriptIdentRune(rune(code[start-1])) {
+			start--
+		}
+	}
+	return start
+}
+
+// groupingParens widens [start, end) over the parentheses that only group it.
+func groupingParens(code string, start, end int) (int, int) {
+	for {
+		open := len(strings.TrimRight(code[:start], " \t\r\n")) - 1
+		closing := len(code) - len(strings.TrimLeft(code[end:], " \t\r\n"))
+		if open < 0 || closing >= len(code) || code[open] != '(' || code[closing] != ')' || !isGroupingParen(code, open) {
+			return start, end
+		}
+		start, end = open, closing+1
+	}
+}
+
+// assignsTo reports whether the text ends with a plain assignment to the property.
+func assignsTo(before, property string) bool {
+	if !jsAssignedBefore.MatchString(before) {
+		return false
+	}
+	target := strings.TrimRight(before[:strings.LastIndexByte(before, '=')], " \t\r\n")
+	owner, ok := strings.CutSuffix(target, property)
+	if !ok {
+		return false
+	}
+	return owner == "" || owner[len(owner)-1] != '.' && !core.IsScriptIdentRune(rune(owner[len(owner)-1]))
+}
+
+func isZeroNumber(number string) bool {
+	return strings.Trim(number, "0_.") == ""
 }
 
 func matchingParenOpen(code string, close int) int {
@@ -698,17 +787,25 @@ func isGroupingParen(code string, open int) bool {
 	if before == "" {
 		return true
 	}
+	if jsKeywordBeforeParen.MatchString(before[max(0, len(before)-10):]) {
+		return true
+	}
+	if jsTypeArgumentsEnd.MatchString(before[max(0, len(before)-100):]) {
+		return false // useState<number>(x)
+	}
 	last := before[len(before)-1]
-	return (last < 'a' || last > 'z') && (last < 'A' || last > 'Z') && (last < '0' || last > '9') && last != '_' && last != '$' && last != ')' && last != ']'
+	return (last < 'a' || last > 'z') && (last < 'A' || last > 'Z') && (last < '0' || last > '9') && last != '_' && last != '$' && last != ')' && last != ']' &&
+		last != '.' && last < utf8.RuneSelf // call?.(x), a name of other letters
 }
 
 func (r *MissingAmountCoercedToZeroRule) metricFallbackViolations(ctx *core.FileContext, f patternkit.JsFlat) []*core.Violation {
 	var violations []*core.Violation
 	words := r.metricWords()
-	addMetric := func(start, end int, property string) {
+	addMetric := func(start, end, name, nameEnd int) {
+		property := f.Code[name:nameEnd]
 		last := property[strings.LastIndexAny(property, ".")+1:]
 		last = strings.TrimPrefix(last, "?")
-		if !isMetricProperty(last, words) || metricFallbackIsCompared(f, start, end) {
+		if !isMetricProperty(last, words) || metricFallbackIsCompared(f, start, end) || metricFallbackStartsCount(f, start, end, name, nameEnd) {
 			return
 		}
 		violations = patternkit.JsReport(violations, r.BaseRule, ctx, f.Line(start),
@@ -717,7 +814,7 @@ func (r *MissingAmountCoercedToZeroRule) metricFallbackViolations(ctx *core.File
 	}
 	if strings.Contains(f.Text, "??") || strings.Contains(f.Text, "||") {
 		for _, match := range jsMetricFallback.FindAllStringSubmatchIndex(f.Text, -1) {
-			addMetric(match[0], match[1], f.Code[match[2]:match[3]])
+			addMetric(match[0], match[1], match[2], match[3])
 		}
 	}
 	if strings.Contains(f.Text, "?") && strings.Contains(f.Text, ":") {
@@ -727,12 +824,12 @@ func (r *MissingAmountCoercedToZeroRule) metricFallbackViolations(ctx *core.File
 			if value != condition && !strings.HasPrefix(value, condition+".") {
 				continue
 			}
-			addMetric(match[0], match[1], f.Code[match[4]:match[5]])
+			addMetric(match[0], match[1], match[4], match[5])
 		}
 	}
 	if strings.Contains(f.Text, "??") || strings.Contains(f.Text, "||") {
 		for _, match := range jsMetricParserFallback.FindAllStringSubmatchIndex(f.Text, -1) {
-			addMetric(match[0], match[1], f.Code[match[2]:match[3]])
+			addMetric(match[0], match[1], match[2], match[3])
 		}
 	}
 	return violations

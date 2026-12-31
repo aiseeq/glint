@@ -191,6 +191,14 @@ func (f JsFlat) EnclosingFunction(pos int) (JsFunc, bool) {
 	return JsFunc{}, false
 }
 
+// SameFunction reports two places of one function: neither stands in a function
+// inside it.
+func (f JsFlat) SameFunction(first, second int) bool {
+	a, okA := f.EnclosingFunction(first)
+	b, okB := f.EnclosingFunction(second)
+	return okA && okB && a.Brace == b.Brace
+}
+
 // FunctionAtBrace reports whether brace opens a function body.
 func (f JsFlat) FunctionAtBrace(brace int) (JsFunc, bool) {
 	head, start := f.Header(brace)
