@@ -56,14 +56,24 @@ func (r *TokenPosOffsetRule) RequiresSSA() bool { return false }
 
 // AnalyzeGoProject inspects the analyzed files of every loaded package.
 func (r *TokenPosOffsetRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
-	return rules.AnalyzeTypedRunFiles(ctx, r.Name(), r.analyzeFile)
+	holders := map[*types.Info]*baseHolders{}
+	return rules.AnalyzeTypedRunFiles(ctx, r.Name(), func(fileCtx *core.FileContext, info *types.Info) []*core.Violation {
+		return r.analyzeFile(fileCtx, info, func(expr ast.Expr) bool {
+			if holders[info] == nil {
+				holders[info] = newBaseHolders(ctx, info)
+			}
+			return holders[info].holdsBase(expr, map[*types.Var]bool{})
+		})
+	})
 }
 
-func (r *TokenPosOffsetRule) analyzeFile(fileCtx *core.FileContext, info *types.Info) []*core.Violation {
+// analyzeFile reports the positions of one file used as offsets; holdsBase
+// tells a variable that holds the Base of a file.
+func (r *TokenPosOffsetRule) analyzeFile(fileCtx *core.FileContext, info *types.Info, holdsBase func(ast.Expr) bool) []*core.Violation {
 	var violations []*core.Violation
 
 	ast.Inspect(fileCtx.GoAST, func(n ast.Node) bool {
-		misuse, ok := offsetArithmeticOnPos(n, info)
+		misuse, ok := offsetArithmeticOnPos(n, info, holdsBase)
 		if !ok {
 			return true
 		}
@@ -89,8 +99,9 @@ func (r *TokenPosOffsetRule) analyzeFile(fileCtx *core.FileContext, info *types.
 // Converting a position to use it as a map key or to print it is not this
 // rule's business: the value stays an opaque identifier there. Neither is the
 // difference of two positions (a length, valid in any file set) nor a position
-// minus its file's Base (the in-file offset, as token.File.Offset computes it).
-func offsetArithmeticOnPos(n ast.Node, info *types.Info) (ast.Node, bool) {
+// minus its file's Base (the in-file offset, as token.File.Offset computes it),
+// written out or held in a variable.
+func offsetArithmeticOnPos(n ast.Node, info *types.Info, holdsBase func(ast.Expr) bool) (ast.Node, bool) {
 	switch node := n.(type) {
 	case *ast.BinaryExpr:
 		if node.Op != token.ADD && node.Op != token.SUB {
@@ -101,7 +112,7 @@ func offsetArithmeticOnPos(n ast.Node, info *types.Info) (ast.Node, bool) {
 		}
 		for _, operand := range []ast.Expr{node.X, node.Y} {
 			if call, ok := intConversionOfPos(operand, info); ok {
-				return call, true
+				return call, node.Op != token.SUB || !holdsBase(node.Y)
 			}
 		}
 	case *ast.IndexExpr:
@@ -152,7 +163,12 @@ func isPosRelativeSubtrahend(expr ast.Expr, info *types.Info) bool {
 	if helpers.IsSourcePosition(info.TypeOf(expr)) {
 		return true
 	}
-	call, ok := expr.(*ast.CallExpr)
+	return isFileBase(expr, info)
+}
+
+// isFileBase reports a call of token.File.Base.
+func isFileBase(expr ast.Expr, info *types.Info) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
 	if !ok {
 		return false
 	}
