@@ -160,7 +160,7 @@ func InitProvider() {
 			// Go is analyzed on the syntax tree only, as in the check flow.
 			ctx := rulestest.GoFile(t, tt.filename, tt.code)
 
-			violations := rule.AnalyzeFile(ctx)
+			violations := rule.analyze(ctx, nil)
 
 			if len(violations) != tt.wantCount {
 				t.Errorf("got %d violations, want %d", len(violations), tt.wantCount)
@@ -238,7 +238,7 @@ function getConfig() {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := core.NewFileContext(tt.filename, ".", []byte(tt.code), nil)
 
-			violations := rule.AnalyzeFile(ctx)
+			violations := rule.analyze(ctx, nil)
 
 			if len(violations) != tt.wantCount {
 				t.Errorf("got %d violations, want %d", len(violations), tt.wantCount)
@@ -361,7 +361,7 @@ func getValue() (int, error) {
 				ctx.SetGoAST(fset, astFile)
 			}
 
-			violations := rule.AnalyzeFile(ctx)
+			violations := rule.analyze(ctx, nil)
 
 			if len(violations) != tt.wantCount {
 				t.Errorf("got %d violations, want %d", len(violations), tt.wantCount)
@@ -456,7 +456,7 @@ func getValue() int {
 				ctx.SetGoAST(fset, astFile)
 			}
 
-			violations := rule.AnalyzeFile(ctx)
+			violations := rule.analyze(ctx, nil)
 
 			if len(violations) != tt.wantCount {
 				t.Errorf("got %d violations, want %d", len(violations), tt.wantCount)
@@ -489,7 +489,7 @@ func selectTransport(mode Mode) Transport {
 	}
 	ctx.SetGoAST(fset, astFile)
 
-	violations := rule.AnalyzeFile(ctx)
+	violations := rule.analyze(ctx, nil)
 	if len(violations) != 0 {
 		t.Fatalf("выбор режима — не error-fallback, got: %+v", violations)
 	}
@@ -516,7 +516,7 @@ func GetProvider() Provider {
 	}
 	ctx.SetGoAST(fset, astFile)
 
-	violations := rule.AnalyzeFile(ctx)
+	violations := rule.analyze(ctx, nil)
 	if len(violations) != 1 {
 		t.Fatalf("want ровно 1 находку на строку fallback-возврата, got %d: %+v", len(violations), violations)
 	}
@@ -537,7 +537,7 @@ func TestFallbackReturnRule_TSSingletonGetter(t *testing.T) {
 }
 `
 	ctx := core.NewFileContext("shared/config/test-environment.ts", ".", []byte(code), nil)
-	violations := rule.AnalyzeFile(ctx)
+	violations := rule.analyze(ctx, nil)
 	if len(violations) != 0 {
 		t.Fatalf("singleton getter must not be flagged, got: %+v", violations)
 	}
@@ -558,7 +558,7 @@ func TestFallbackReturnRule_TSPascalCaseClassIsNotFallback(t *testing.T) {
 }
 `
 	ctx := core.NewFileContext("shared/config/test-environment.ts", ".", []byte(code), nil)
-	violations := rule.AnalyzeFile(ctx)
+	violations := rule.analyze(ctx, nil)
 	if len(violations) != 0 {
 		t.Fatalf("PascalCase class access must not be flagged, got: %+v", violations)
 	}
@@ -578,8 +578,15 @@ func TestFallbackReturnRule_E2EDirIsException(t *testing.T) {
 }
 `
 	ctx := core.NewFileContext("e2e/utils/test-user-with-balance-helper.ts", ".", []byte(code), nil)
-	violations := rule.AnalyzeFile(ctx)
+	violations := rule.analyze(ctx, nil)
 	if len(violations) != 0 {
 		t.Fatalf("/e2e/ dir must be exempt, got: %+v", violations)
 	}
+}
+
+// fallbackReturnLines runs the rule over the syntax of one Go file, as the
+// check does for a file without type information.
+func fallbackReturnLines(t *testing.T, path, source string) []int {
+	t.Helper()
+	return rulestest.ViolationLines(NewFallbackReturnRule().analyze(rulestest.GoFile(t, path, source), nil))
 }

@@ -34,7 +34,7 @@ const DefaultCount = 3
 
 func parseInt(string) (int, error) { return 0, nil }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/parse.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "svc/parse.go", source))
 	assert.Equal(t, []int{8, 16}, typedFallbackLines(t, "svc/parse.go", source))
 }
 
@@ -191,7 +191,7 @@ func TestFallbackReturn_LiteralEachExclusion(t *testing.T) {
 func parse(string) (bool, error) { return false, nil }
 func check(s string) bool { value, err := parse(s); if err != nil { return false }; return value }
 `
-		assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/predicate.go", source))
+		assert.Empty(t, fallbackReturnLines(t, "svc/predicate.go", source))
 	})
 }
 
@@ -266,7 +266,7 @@ func single() int { err := setup(); if err != nil { return 3 }; return 1 }
 func setup() error { return nil }
 `
 	want := []int{4, 5, 6, 7}
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/blank.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "svc/blank.go", source))
 	assert.Equal(t, want, typedFallbackLines(t, "svc/blank.go", source))
 }
 
@@ -357,7 +357,7 @@ func TestFallbackReturn_LiteralIfInitOkDoesNotPanic(t *testing.T) {
 func pair() (int, bool) { return 0, false }
 func check() int { if v, ok := pair(); !ok { return 0 } else { return v } }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/panic.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "svc/panic.go", source))
 }
 
 func TestFallbackReturn_LiteralConditionsUseTheirOwnEnclosingSignature(t *testing.T) {
@@ -428,5 +428,5 @@ func typedFallbackLines(t *testing.T, path, source string) []int {
 	t.Helper()
 	project := rulestest.ProjectRunning(t, map[string]string{path: source}, path)
 	assert.NotNil(t, project.Files[0].GoTypesInfo)
-	return rulestest.ViolationLines(NewFallbackReturnRule().AnalyzeFile(project.Files[0]))
+	return rulestest.ViolationLines(NewFallbackReturnRule().analyze(project.Files[0], nil))
 }

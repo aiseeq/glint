@@ -4,8 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 )
 
 // A loop that adds only the items whose call succeeded, with no else and the
@@ -93,7 +91,7 @@ func Doubled(raw []string) int {
 	return total
 }
 `
-	assert.Equal(t, []int{19, 30, 40, 54, 64, 74}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Equal(t, []int{19, 30, 40, 54, 64, 74}, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // Any else is the author's answer to the failure, whatever it does.
@@ -169,7 +167,7 @@ func ElseIf(raw []string, verbose bool) int {
 	return total
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // A sum that is not returned is not the partial total this form is about.
@@ -266,7 +264,7 @@ func ClosureReturn(raw []string) func() int {
 	return func() int { total := 7; return total }
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // The failure is not silent: the then branch leaves the iteration so the code
@@ -342,7 +340,7 @@ func OuterErrorReturned(raw []string) (int, error) {
 	return total, err
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // Shapes that are out of the rule: no loop, a sum per item, a missing key, a
@@ -462,7 +460,7 @@ func GuardInSwitch(raw []string, on bool) int {
 	return total
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // A sum handed back with the failure dropped on the way: the error declared in
@@ -551,7 +549,7 @@ func GuardInClassicFor(raw []string) int {
 	return total
 }
 `
-	assert.Equal(t, []int{7, 18, 31, 45, 60, 75}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Equal(t, []int{7, 18, 31, 45, 60, 75}, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // The error is seen after the check, a named result is not what comes back, a
@@ -664,7 +662,7 @@ func OtherErrorChecked(raw []string, other error) int {
 	return total
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "metrics/metrics.go", source))
 }
 
 // Only an error declared by the if is out of scope at the return; one assigned
@@ -712,5 +710,5 @@ func AssignedInInit(raw []string) (int, error) {
 	return total, err
 }
 `
-	assert.Equal(t, []int{12}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "metrics/metrics.go", source))
+	assert.Equal(t, []int{12}, fallbackReturnLines(t, "metrics/metrics.go", source))
 }

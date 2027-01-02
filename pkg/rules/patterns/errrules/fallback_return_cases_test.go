@@ -3,7 +3,6 @@ package errrules
 import (
 	"testing"
 
-	"github.com/aiseeq/glint/pkg/rules/rulestest"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -35,7 +34,7 @@ func Provider() *PaymentProvider {
 	return cachedProvider
 }
 `
-	assert.Empty(t, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/svc.go", source))
+	assert.Empty(t, fallbackReturnLines(t, "svc/svc.go", source))
 }
 
 // A branch that records the failure in the result reads the error: that is
@@ -68,7 +67,7 @@ func Parse(s string) int {
 	return n
 }
 `
-	assert.Equal(t, []int{23}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/svc.go", source))
+	assert.Equal(t, []int{23}, fallbackReturnLines(t, "svc/svc.go", source))
 }
 
 // The middleware exception names whole words: GetRealIP and GetClientKey are
@@ -102,5 +101,5 @@ func GetRealIP() (string, error) {
 	return ip, nil
 }
 `
-	assert.Equal(t, []int{16}, rulestest.GoFileRuleLines(t, NewFallbackReturnRule(), "svc/svc.go", source))
+	assert.Equal(t, []int{16}, fallbackReturnLines(t, "svc/svc.go", source))
 }

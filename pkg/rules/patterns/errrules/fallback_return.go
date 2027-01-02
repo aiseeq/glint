@@ -1,6 +1,7 @@
 package errrules
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -41,19 +42,19 @@ func NewFallbackReturnRule() *FallbackReturnRule {
 	return r
 }
 
-// NeedsTypedGoProject asks the runner to load Go types for files this rule analyzes.
-func (r *FallbackReturnRule) NeedsTypedGoProject(files []*core.FileContext) bool {
-	return slices.ContainsFunc(files, func(file *core.FileContext) bool { return file.IsGoFile() })
-}
+var _ rules.NonGoFilesRule = (*FallbackReturnRule)(nil)
+
+// RequiresSSA reports that typed syntax is enough for this rule.
+func (r *FallbackReturnRule) RequiresSSA() bool { return false }
+
+// ReadsNonGoFiles lets the check flow give AnalyzeFile TypeScript and JavaScript.
+func (r *FallbackReturnRule) ReadsNonGoFiles() {}
 
 // ReportsOn reports whether FallbackReturnRule can report on this file: Go,
 // TypeScript or JavaScript outside tests, mocks and generated code.
 func (r *FallbackReturnRule) ReportsOn(ctx *core.FileContext) bool {
 	return (ctx.IsGoFile() || ctx.IsTypeScriptFile() || ctx.IsJavaScriptFile()) && !r.shouldSkipFile(ctx)
 }
-
-// TypedGoProjectImports lists no extra imports because fallback analysis uses each file's package load.
-func (r *FallbackReturnRule) TypedGoProjectImports() []string { return nil }
 
 // tsContextPatterns detect an error/failure context for TypeScript.
 var tsContextPatterns = []*regexp.Regexp{
@@ -97,13 +98,33 @@ var tsFallbackPatterns = []*regexp.Regexp{
 // не fallback.
 var tsSingletonReturn = regexp.MustCompile(`return\s+\w+\.instance\b`)
 
-// AnalyzeFile checks for fallback return patterns
+// AnalyzeFile checks a TypeScript or JavaScript file; Go goes through
+// AnalyzeGoProject.
 func (r *FallbackReturnRule) AnalyzeFile(ctx *core.FileContext) []*core.Violation {
+	if ctx.IsGoFile() {
+		return nil
+	}
+	return r.analyze(ctx, nil)
+}
+
+// AnalyzeGoProject checks the Go files of the run. What a failed call leaves
+// in its results is read from the callee, wherever the project declares it.
+func (r *FallbackReturnRule) AnalyzeGoProject(ctx *core.GoProjectContext) ([]*core.Violation, error) {
+	decls, err := patternkit.FuncDeclsByObject(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("index functions of the project: %w", err)
+	}
+	return rules.AnalyzeGoRunFiles(ctx, r.Name(), func(file *core.FileContext, _ *types.Info) []*core.Violation {
+		return r.analyze(file, decls)
+	})
+}
+
+func (r *FallbackReturnRule) analyze(ctx *core.FileContext, decls funcDecls) []*core.Violation {
 	if r.shouldSkipFile(ctx) {
 		return nil
 	}
-
-	return helpers.AnalyzeGoAndFrontend(ctx, r.analyzeGoFile, r.analyzeTSFile)
+	analyzeGo := func(ctx *core.FileContext) []*core.Violation { return r.analyzeGoFile(ctx, decls) }
+	return helpers.AnalyzeGoAndFrontend(ctx, analyzeGo, r.analyzeTSFile)
 }
 
 // shouldSkipFile checks if file should be excluded
@@ -143,16 +164,16 @@ func (r *FallbackReturnRule) shouldSkipFile(ctx *core.FileContext) bool {
 // analyzeGoFile analyzes Go file for fallback patterns. Only the syntax tree
 // tells an error branch apart from a lazy initializer or a comment that
 // happens to say "use"; line patterns cannot.
-func (r *FallbackReturnRule) analyzeGoFile(ctx *core.FileContext) []*core.Violation {
+func (r *FallbackReturnRule) analyzeGoFile(ctx *core.FileContext, decls funcDecls) []*core.Violation {
 	if !ctx.HasGoAST() {
 		return nil
 	}
-	return r.analyzeGoAST(ctx)
+	return r.analyzeGoAST(ctx, decls)
 }
 
 // analyzeGoAST walks every function once, with the name that decides its
 // exceptions.
-func (r *FallbackReturnRule) analyzeGoAST(ctx *core.FileContext) []*core.Violation {
+func (r *FallbackReturnRule) analyzeGoAST(ctx *core.FileContext, decls funcDecls) []*core.Violation {
 	var violations []*core.Violation
 
 	// First pass: detect implicit else fallback patterns at function level
@@ -174,7 +195,7 @@ func (r *FallbackReturnRule) analyzeGoAST(ctx *core.FileContext) []*core.Violati
 		})
 		// After the branch checks: where both see an assignment, their
 		// finding stays.
-		violations = append(violations, r.checkFailedCalls(ctx, body, functionType)...)
+		violations = append(violations, r.checkFailedCalls(ctx, body, functionType, decls)...)
 	})
 
 	return uniqueViolationLines(violations)
@@ -197,7 +218,7 @@ func uniqueViolationLines(violations []*core.Violation) []*core.Violation {
 // checkFailedCalls pairs every call with the check of its outcome that
 // follows it — `v, err := f()` with `if err != nil`, `v, ok := f()` with
 // `if !ok` — and reports what the rest of the function makes of a failure.
-func (r *FallbackReturnRule) checkFailedCalls(ctx *core.FileContext, body *ast.BlockStmt, functionType *ast.FuncType) []*core.Violation {
+func (r *FallbackReturnRule) checkFailedCalls(ctx *core.FileContext, body *ast.BlockStmt, functionType *ast.FuncType, decls funcDecls) []*core.Violation {
 	loopBodies := make(map[*ast.BlockStmt]bool)
 	ifLoopBodies := make(map[*ast.IfStmt]*ast.BlockStmt)
 	ast.Walk(failedCallLoopVisitor{loopBodies: loopBodies, ifLoopBodies: ifLoopBodies}, body)
@@ -208,7 +229,7 @@ func (r *FallbackReturnRule) checkFailedCalls(ctx *core.FileContext, body *ast.B
 			if !ok || ifStmt.Init != nil {
 				continue
 			}
-			violations = append(violations, r.checkFailedCallBranch(ctx, list, i, inLoop, ifStmt, list[i], ifLoopBodies[ifStmt], functionType, body)...)
+			violations = append(violations, r.checkFailedCallBranch(ctx, list, i, inLoop, ifStmt, list[i], ifLoopBodies[ifStmt], functionType, body, decls)...)
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -223,7 +244,7 @@ func (r *FallbackReturnRule) checkFailedCalls(ctx *core.FileContext, body *ast.B
 			check(node.Body, false)
 		case *ast.IfStmt:
 			if node.Init != nil {
-				violations = append(violations, r.checkFailedCallBranch(ctx, nil, -1, false, node, node.Init, ifLoopBodies[node], functionType, body)...)
+				violations = append(violations, r.checkFailedCallBranch(ctx, nil, -1, false, node, node.Init, ifLoopBodies[node], functionType, body, decls)...)
 			}
 		}
 		return true
@@ -260,11 +281,11 @@ func (v failedCallLoopVisitor) Visit(node ast.Node) ast.Visitor {
 }
 
 // checkFailedCallBranch checks a guard immediately following a fallible call.
-func (r *FallbackReturnRule) checkFailedCallBranch(ctx *core.FileContext, list []ast.Stmt, index int, inLoop bool, ifStmt *ast.IfStmt, callStmt ast.Stmt, loopBody *ast.BlockStmt, functionType *ast.FuncType, functionBody *ast.BlockStmt) []*core.Violation {
+func (r *FallbackReturnRule) checkFailedCallBranch(ctx *core.FileContext, list []ast.Stmt, index int, inLoop bool, ifStmt *ast.IfStmt, callStmt ast.Stmt, loopBody *ast.BlockStmt, functionType *ast.FuncType, functionBody *ast.BlockStmt, decls funcDecls) []*core.Violation {
 	if r.hasLegitimateComment(ctx.Lines, ctx.PositionFor(ifStmt).Line) {
 		return nil
 	}
-	failed := failedCall{list: list, index: index, inLoop: inLoop}
+	failed := failedCall{stmt: callStmt, list: list, index: index, inLoop: inLoop, decls: decls}
 	if results, errName := failedCallResultsForContext(ctx, callStmt); errName != "" {
 		if errorNilSuccessCheckName(ctx, ifStmt.Cond) == errName {
 			if v := r.detectInvertedPartialSum(ctx, list, index, ifStmt, results, errName, loopBody, functionType, functionBody); v != nil {
@@ -418,8 +439,11 @@ func expressionsReadIdent(exprs []ast.Expr, name string, skipErrorText bool) boo
 }
 
 // failedCall is a call whose outcome the next statement checks: the call is
-// list[index], its results and the error variable ("" for an ok flag).
+// stmt, at list[index], its results and the error variable ("" for an ok
+// flag). decls lead to the body of the called function.
 type failedCall struct {
+	stmt    ast.Stmt
+	decls   funcDecls
 	list    []ast.Stmt
 	index   int
 	inLoop  bool
@@ -485,7 +509,11 @@ func (r *FallbackReturnRule) detectUsedFailedResult(ctx *core.FileContext, ifStm
 	case exitNone:
 		switch elseBlock := ifStmt.Else.(type) {
 		case nil:
-			if name := firstReadBeforeAssign(rest, failed.results); name != "" {
+			results := failed.results
+			if failed.errName != "" {
+				results = resultsLostOnFailure(ctx, failed.stmt, results, failed.decls)
+			}
+			if name := firstReadBeforeAssign(rest, results); name != "" {
 				message = "The call failed, the branch goes on and " + name + " is used below as if the call had succeeded"
 			}
 		case *ast.BlockStmt:

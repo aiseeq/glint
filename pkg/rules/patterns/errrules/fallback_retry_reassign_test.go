@@ -58,7 +58,7 @@ func getValue() int {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := rulestest.GoFile(t, "retry.go", tt.code)
-			violations := rule.AnalyzeFile(ctx)
+			violations := rule.analyze(ctx, nil)
 			if len(violations) != tt.wantCount {
 				t.Errorf("got %d violations, want %d", len(violations), tt.wantCount)
 				for _, v := range violations {

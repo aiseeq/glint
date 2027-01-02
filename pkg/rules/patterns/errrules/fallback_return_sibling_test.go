@@ -44,7 +44,7 @@ func (s *Service) retry(ctx context.Context, address string, out *Balance) error
 	return nil
 }
 `
-	violations := NewFallbackReturnRule().AnalyzeFile(rulestest.GoFile(t, "svc/balance.go", source))
+	violations := NewFallbackReturnRule().analyze(rulestest.GoFile(t, "svc/balance.go", source), nil)
 	assert.Equal(t, []int{7}, rulestest.ViolationLines(violations))
 }
 
@@ -81,6 +81,6 @@ func tickerToCoinIDChecked(ticker string) (string, error) {
 	return "", fmt.Errorf("unknown ticker %s", ticker)
 }
 `
-	violations := NewFallbackReturnRule().AnalyzeFile(rulestest.GoFile(t, "prices/ids.go", source))
+	violations := NewFallbackReturnRule().analyze(rulestest.GoFile(t, "prices/ids.go", source), nil)
 	assert.Equal(t, []int{12}, rulestest.ViolationLines(violations))
 }
