@@ -15,7 +15,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/aiseeq/akit/v2/atomicfile"
@@ -397,9 +396,9 @@ func journalFingerprint(path string) (fingerprint string, retErr error) {
 	if err != nil {
 		return "", fmt.Errorf("stat %s: %w", path, err)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return "", fmt.Errorf("journal file identity unavailable")
+	dev, ino, err := journalFileIdentity(f)
+	if err != nil {
+		return "", fmt.Errorf("journal file identity: %w", err)
 	}
 	buf := make([]byte, 4096)
 	n, readErr := f.Read(buf)
@@ -407,7 +406,7 @@ func journalFingerprint(path string) (fingerprint string, retErr error) {
 		return "", fmt.Errorf("read fingerprint from %s: %w", path, readErr)
 	}
 	h := sha256.Sum256(buf[:n])
-	return fmt.Sprintf("%d:%d:%d:%s", stat.Dev, stat.Ino, info.Size(), hex.EncodeToString(h[:])), nil
+	return fmt.Sprintf("%d:%d:%d:%s", dev, ino, info.Size(), hex.EncodeToString(h[:])), nil
 }
 
 func foldRotatedJournal(path string) error {
